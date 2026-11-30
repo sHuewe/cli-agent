@@ -170,7 +170,7 @@ async def run_model_loop(
                 if not budget_notice:
                     messages.append({"role": "user", "content":
                         "The tool-call limit has been reached. No more tools are available. "
-                        "Return the required final answer now using the existing context and evidence. "
+                        "Return the required final answer now using the existing context. "
                         "State uncertainty rather than inventing missing information."})
                     budget_notice = True
             if phase == "main" and hasattr(agent, "_last_working_tools"):
@@ -486,6 +486,30 @@ async def run_model_loop(
                     if answer:
                         return answer
                     raise RuntimeError("The model repeatedly requested tools after the tool-call limit and did not provide an answer.")
+                continue
+        if tool_calls and phase in {"main", "sub"}:
+            # Internal calls bypass the MCP router. Enforce project capability
+            # flags even for hallucinated or stale tool calls.
+            disabled = set()
+            if not getattr(agent, "_evidence_enabled", True):
+                disabled.update({PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME,
+                                 UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, START_SUB_RUN})
+            if not getattr(agent, "_sub_run_enabled", True):
+                disabled.add(START_SUB_RUN)
+            retained = []
+            for tool_call in tool_calls:
+                name = (tool_call.get("function") or {}).get("name")
+                if isinstance(name, str) and name in disabled:
+                    calls += 1
+                    state.tool_calls = calls
+                    if calls > max_tool_calls:
+                        raise RuntimeError(f"Tool-call limit exceeded after rejecting {name!r}.")
+                    agent._append_tool_error(messages, tool_call, name,
+                                             f"Tool {name!r} is disabled by project configuration.")
+                else:
+                    retained.append(tool_call)
+            tool_calls = retained
+            if not tool_calls:
                 continue
         if tool_calls and phase in {"main", "sub", "knowledge"} and getattr(agent, "_flow_tool_allowlist", None) is not None:
             # Internal evidence, publication and sub-run calls bypass the

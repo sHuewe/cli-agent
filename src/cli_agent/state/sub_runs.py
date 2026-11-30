@@ -209,6 +209,8 @@ async def execute_sub_run(
     agent: Any, args: dict[str, Any], *,
     coordinator_messages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    if not getattr(agent, "_sub_run_enabled", True) or getattr(agent, "_evidence_state", None) is None:
+        raise ValueError("Sub-runs are disabled or require working memory.")
     if not isinstance(args, dict) or set(args) - {"task", "plan_step_id", "evidence_ids"}:
         raise ValueError("Invalid sub-run arguments.")
     task = args.get("task")

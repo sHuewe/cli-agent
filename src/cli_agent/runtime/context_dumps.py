@@ -172,7 +172,8 @@ class ContextDumpMixin:
         )
 
     def _dump_context(self, working_messages: list[dict[str, Any]], *, phase: str) -> None:
-        self._evidence_state.debug_enabled = bool(self.dump_llm_context)
+        if self._evidence_state is not None:
+            self._evidence_state.debug_enabled = bool(self.dump_llm_context)
         if not self.dump_llm_context:
             return
         model_history = messages_for_model(self.history)

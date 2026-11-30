@@ -755,7 +755,8 @@ class AgentApiService:
         try:
             agent = session.agent
             agent.history[:] = restored["history"]
-            agent._evidence_state = restored["evidence"]
+            if getattr(agent, "_evidence_enabled", True):
+                agent._evidence_state = restored["evidence"]
             # A freshly initialized agent might have performed startup
             # commands. Their working context is not from the saved session.
             # Clear it so the UI can show the reconstructed persisted state.
