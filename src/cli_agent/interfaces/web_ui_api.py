@@ -86,6 +86,8 @@ async def run_web_ui_via_api(
             logging_config=config.logging,
             agent_timezone=config.agent.timezone,
             system_prompt=system_prompt,
+            evidence_enabled=config.agent.evidence_enabled,
+            sub_runs_enabled=config.agent.sub_runs_enabled,
             config_file=config_file,
             dump_llm_context=False,
             network=admin_config.network,

@@ -95,7 +95,7 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
-    "context_length", "timezone", "system_prompt", "mcp_servers", "okf", "knowledge_vector",
+    "context_length", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "mcp_servers", "okf", "knowledge_vector",
     "logging", "dump_llm_context", "max_pdf_pages",
 }
 _RUN_OPTIONS = {
@@ -157,7 +157,7 @@ class AgentBuilder:
         model_opts = {k: overrides[k] for k in model_fields if k in overrides}
         if model_opts:
             config = replace(config, model=replace(config.model, **model_opts))
-        agent_opts = {key: overrides[key] for key in ("timezone", "system_prompt")
+        agent_opts = {key: overrides[key] for key in ("timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled")
                       if key in overrides}
         if agent_opts:
             config = replace(config, agent=replace(config.agent, **agent_opts))
@@ -176,8 +176,7 @@ class AgentBuilder:
             if _model_config(asdict(config.model)) != config.model:
                 raise ValueError("Invalid model configuration.")
         if agent_opts:
-            _agent_config({"timezone": config.agent.timezone,
-                           "system_prompt": config.agent.system_prompt})
+            _agent_config(asdict(config.agent))
         if "mcp_servers" in overrides:
             for server in config.mcp_servers:
                 if server.built_in:

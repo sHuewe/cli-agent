@@ -10,6 +10,8 @@ dump_llm_context = false
 # Without it, the local system timezone is used.
 # [agent]
 # timezone = "Europe/Berlin"
+# evidence_enabled = true  # false also disables sub-runs
+# sub_runs_enabled = true  # false disables delegation only
 
 [logging]
 enabled = true

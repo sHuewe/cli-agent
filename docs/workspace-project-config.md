@@ -56,6 +56,27 @@ base prompt.
 The configured base prompt applies to the main agent and delegated sub-runs.
 Knowledge-specific prompts remain unchanged.
 
+## Optional agent capabilities
+
+```toml
+# workspace/.cli-agent/project.toml
+[agent]
+evidence_enabled = true
+sub_runs_enabled = false
+```
+
+Both options default to `true`. They may also be set in the global config
+and overridden by the project. Set `evidence_enabled = false` to disable
+the built-in Evidence and plan tools, their generated system instructions,
+source-reference annotation and evidence projection. Sub-runs require the
+existing source-backed Evidence handoff, so disabling Evidence also disables
+sub-runs, even if `sub_runs_enabled = true`. Set only
+`sub_runs_enabled = false` to disable delegation and its generated instructions
+while keeping Evidence and plan available. Disabled internal calls are rejected
+at runtime, not merely omitted from the tool list. Existing MCP permissions
+and Flow tool policies still apply. Custom system prompts and external MCP
+instructions are not rewritten.
+
 ### Workspace access and checkpoints
 
 The prompt file and `project.toml` are read by the **host-side configuration

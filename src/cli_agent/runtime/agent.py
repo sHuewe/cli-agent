@@ -130,13 +130,16 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = 2) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = 2, evidence_enabled: bool = True, sub_runs_enabled: bool = True) -> None:
         self.workspace_directory = workspace_directory.resolve()
-        # Evidence is an agent capability, not a per-entry-point configuration.
-        # No model request uses it unless relevant tools are available.
-        self._evidence_state = EvidenceState()
+        for name, value in (("evidence_enabled", evidence_enabled), ("sub_runs_enabled", sub_runs_enabled)):
+            if type(value) is not bool:
+                raise ValueError(f"{name} must be a boolean.")
+        self._evidence_enabled = evidence_enabled
+        self._evidence_state = EvidenceState() if evidence_enabled else None
         self._sub_runs = []
-        self._sub_run_enabled = True
+        # Delegation requires the existing source-backed evidence handoff.
+        self._sub_run_enabled = evidence_enabled and sub_runs_enabled
         self.model_client = model_client
         self.mcp_servers = mcp_servers
         for name, value in (("request_tool_limit", request_tool_limit),
@@ -159,7 +162,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self.agent_timezone = agent_timezone
         self._timezone = ZoneInfo(agent_timezone) if agent_timezone is not None else None
         self.dump_llm_context = dump_llm_context
-        self._evidence_state.debug_enabled = bool(dump_llm_context)
+        if self._evidence_state is not None:
+            self._evidence_state.debug_enabled = bool(dump_llm_context)
         if dump_file_prefix is not None:
             if (
                 not dump_file_prefix
@@ -593,7 +597,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         if available_mcp_tools or getattr(self, "_agui_frontend_tools", None):
             if self._sub_run_enabled:
                 tools.append(copy.deepcopy(SUB_RUN_TOOL))
-            tools.extend(self._evidence_state.tool_definitions())
+            if self._evidence_state is not None:
+                tools.extend(self._evidence_state.tool_definitions())
             tools.append(PUBLISH_TOOL)
         if getattr(self, "_flow_tool_allowlist", None) is not None:
             tools = [
