@@ -53,6 +53,26 @@ def test_project_config_overrides_only_explicit_nested_fields(tmp_path: Path):
     )
 
 
+@pytest.mark.parametrize("evidence,sub_runs", [(True, True), (True, False), (False, True), (False, False)])
+def test_project_capability_flags(tmp_path, evidence, sub_runs):
+    global_config = tmp_path / "global.toml"
+    global_config.write_text("[agent]\nevidence_enabled = false\nsub_runs_enabled = false\n")
+    _project(tmp_path, f"[agent]\nevidence_enabled = {str(evidence).lower()}\n"
+             f"sub_runs_enabled = {str(sub_runs).lower()}\n")
+    config = load_config(global_config, workspace=tmp_path)
+    assert config.agent.evidence_enabled is evidence
+    assert config.agent.sub_runs_enabled is sub_runs
+
+
+@pytest.mark.parametrize("key", ["evidence_enabled", "sub_runs_enabled"])
+def test_project_capability_flags_require_boolean(tmp_path, key):
+    global_config = tmp_path / "global.toml"
+    global_config.write_text("")
+    _project(tmp_path, f'[agent]\n{key} = "false"\n')
+    with pytest.raises(ValueError, match="must be a boolean"):
+        load_config(global_config, workspace=tmp_path)
+
+
 def test_absent_project_config_preserves_global_config(tmp_path: Path):
     global_config = tmp_path / "config.toml"
     global_config.write_text("[model]\nmodel = 'unchanged'\n", encoding="utf-8")

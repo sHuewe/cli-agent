@@ -1,6 +1,8 @@
 """Deterministic prompt-contract checks; live LLM behaviour needs separate evals."""
 
 import json
+
+import pytest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,6 +22,28 @@ def _agent(tmp_path: Path, *, agent_timezone: str | None = None) -> CliAgent:
         agent_timezone=agent_timezone,
     )
 
+
+
+@pytest.mark.parametrize("evidence,sub_runs", [(True, True), (True, False), (False, True), (False, False)])
+def test_capability_flags_control_tools_and_generated_prompt(tmp_path, evidence, sub_runs):
+    agent = CliAgent(
+        tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"), (),
+        evidence_enabled=evidence, sub_runs_enabled=sub_runs,
+    )
+    agent._active_servers = {"example"}
+    agent._server_tools = {"example": [{"function": {"name": "example__history"}}]}
+    names = {tool["function"]["name"] for tool in agent._model_tools()}
+    prompt = agent._build_system_prompt()
+    for name in ("agent__update_plan", "agent__add_evidence",
+                 "agent__update_evidence", "agent__remove_evidence"):
+        assert (name in names) is evidence
+        assert (name in prompt) is evidence
+    assert ("agent__start_sub_run" in names) is (evidence and sub_runs)
+    assert ("agent__start_sub_run" in prompt) is (evidence and sub_runs)
+    assert ("Evaluate EARLY" in prompt) is (evidence and sub_runs)
+    assert (agent._evidence_state is not None) is evidence
+    assert "example__history" in names
+    assert "agent__publish_artifact" in names
 
 
 def test_built_in_agent_prompts_use_english_instructions() -> None:
