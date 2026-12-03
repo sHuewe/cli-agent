@@ -1083,24 +1083,46 @@ def test_sdk_inline_system_prompt_validations():
 
 
 def test_sdk_inline_prompt_reaches_runtime_without_loading_file(monkeypatch, tmp_path):
-    """Use the SDK worker's real prepare_agent; stub only expensive host setup."""
+    """Exercise the actual host prompt selection and runtime handoff."""
     from cli_agent.platform import execution
+    import cli_agent.settings.project_config as project_config
 
-    # Verify the host's selection rule without requiring any live LLM.
     calls = []
+    captured = []
+
     def fake_reader(workspace, name):
         calls.append((workspace, name))
         return "From file"
 
-    import cli_agent.settings.project_config as project_config
+    class FakeRuntime:
+        def __init__(self, workspace, model_client, servers, **kwargs):
+            captured.append(kwargs["system_prompt"])
+
     monkeypatch.setattr(project_config, "read_project_system_prompt", fake_reader)
-    # The file reader is only reachable in prepare_agent; source check guards
-    # against silently ignoring the SDK override in future runtime rewiring.
-    import inspect
-    source = inspect.getsource(execution.prepare_agent)
-    assert "system_prompt_override if system_prompt_override is not None" in source
-    assert "else read_project_system_prompt(workspace, config.agent.system_prompt)" in source
-    assert not calls
+    sdk = AgentBuilder().with_project_config(
+        model="test", system_prompt="system.md",
+    ).build()
+    deps = execution.ExecutionDependencies(
+        load_admin_config=AdminConfig,
+        configure_logging=lambda *args, **kwargs: None,
+        create_model_client=lambda *args, **kwargs: object(),
+        agent_type=FakeRuntime,
+    )
+    options = execution.OneShotRunOptions(workspace=tmp_path, prompt="work")
+
+    execution.prepare_agent(
+        options, dependencies=deps, project_config=sdk._config,
+        admin_config=sdk._policy, system_prompt_override="Inline SDK prompt",
+    )
+    assert captured == ["Inline SDK prompt"]
+    assert calls == []
+
+    execution.prepare_agent(
+        options, dependencies=deps, project_config=sdk._config,
+        admin_config=sdk._policy,
+    )
+    assert captured == ["Inline SDK prompt", "From file"]
+    assert calls == [(tmp_path.resolve(), "system.md")]
 
 
 

@@ -38,6 +38,7 @@ from cli_agent.context.file_context import (
     prepare_file_options,
     prepare_output_target,
     prepare_prompt_file,
+    _prepare_llm_input_file,
     read_existing_output_text,
 )
 from cli_agent.workflows.flow_json_operations import transform_json
@@ -57,6 +58,8 @@ from cli_agent.platform.telemetry import (
     configure_telemetry, telemetry_scope,
 )
 from cli_agent.settings.config import TelemetryConfig
+from cli_agent.settings.project_config import MAX_SYSTEM_PROMPT_BYTES
+from cli_agent.workflows.flow_models import FlowSystemPrompt
 from cli_agent.models.prompt_template import PromptTemplate
 from cli_agent.interfaces.terminal_output import sanitize_terminal_text
 from cli_agent.state.agent_types import UserMessageCallback
@@ -713,6 +716,9 @@ def _reserved_flow_input_paths(
     reserved: dict[str, Path] = {
         _filesystem_path_key(flow.source): flow.source,
     }
+    if flow.system_prompt is not None:
+        path = flow.system_prompt.path
+        reserved[_filesystem_path_key(path)] = path
     # Only unconditional invocations and steps have static read protection.
     # Conditional invocations are protected by the runtime frontier scan.
     if reserve_checkpoint_inputs:
@@ -725,6 +731,9 @@ def _reserved_flow_input_paths(
             phase="validate-reserved-input", flow=flow.source,
             step=step.step_id,
         )
+        if step.system_prompt is not None:
+            path = step.system_prompt.path
+            reserved[_filesystem_path_key(path)] = path
         if step.flow is not None:
             subflow_path = _resolve_subflow_path(
                 step,
@@ -1123,6 +1132,53 @@ def _evaluate_when(
     return any(equal(value, part) for part in condition["in"])
 
 
+def _load_flow_system_prompt(
+    values: dict[str, Any], *, workspace: Path, label: str,
+) -> FlowSystemPrompt | None:
+    raw = values.get("system_prompt_file")
+    if raw is None:
+        if "system_prompt_mode" in values:
+            raise ValueError(f"{label}.system_prompt_mode requires system_prompt_file.")
+        return None
+    if (not isinstance(raw, str) or not raw.strip() or raw != raw.strip()
+            or "${" in raw or "{{" in raw or "\x00" in raw or ":" in raw
+            or raw.startswith("~")):
+        raise ValueError(f"{label}.system_prompt_file must be a static workspace-relative path.")
+    mode = values.get("system_prompt_mode", "replace")
+    if mode not in ("replace", "append"):
+        raise ValueError(f"{label}.system_prompt_mode must be replace or append.")
+    path = Path(raw)
+    windows = PureWindowsPath(raw)
+    if path.is_absolute() or windows.drive or windows.root or ".." in path.parts or ".." in windows.parts:
+        raise ValueError(f"{label}.system_prompt_file must be a static workspace-relative path.")
+    current = workspace
+    for part in path.parts:
+        current = current / part
+        if path_entry_is_symlink_or_reparse(current):
+            raise ValueError(f"{label}.system_prompt_file contains a symlink or reparse point.")
+    try:
+        _, resolved, content, _ = _prepare_llm_input_file(
+            workspace, path, purpose="System prompt file",
+            max_input_bytes=MAX_SYSTEM_PROMPT_BYTES,
+        )
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{label}.system_prompt_file is invalid: {exc}") from exc
+    if not content.strip() or "\x00" in content:
+        raise ValueError(f"{label}.system_prompt_file must be nonempty UTF-8 text.")
+    # Frozen at flow load. No template evaluation or interpolation.
+    return FlowSystemPrompt(resolved, mode, content)
+
+
+def _extend_system_prompt(
+    inherited: tuple[tuple[str, str], ...], spec: FlowSystemPrompt | None,
+) -> tuple[tuple[str, str], ...]:
+    if spec is None:
+        return inherited
+    if spec.mode == "replace":
+        return ((spec.mode, spec.text),)
+    return (*inherited, (spec.mode, spec.text))
+
+
 def _parse_flow_root(values: dict[str, Any]) -> tuple[Any, ...]:
     """Validate top-level TOML options independently from step parsing."""
     allowed_root = {
@@ -1138,6 +1194,8 @@ def _parse_flow_root(values: dict[str, Any]) -> tuple[Any, ...]:
         "inputs",
         "result",
         "result_fallback",
+        "system_prompt_file",
+        "system_prompt_mode",
     }
     unknown_root = set(values) - allowed_root
     if unknown_root:
@@ -1357,6 +1415,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         checkpoint_preserve_steps,
         max_foreach_items,
     ) = _parse_flow_root(values)
+    flow_system_prompt = _load_flow_system_prompt(values, workspace=workspace, label="flow")
 
     steps: list[FlowStep] = []
     known_ids: set[str] = set()
@@ -1365,6 +1424,8 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         "config",
         "model",
         "prompt_file",
+        "system_prompt_file",
+        "system_prompt_mode",
         "context_file",
         "add_file_context",
         "add_web_context",
@@ -1437,6 +1498,14 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 "not contain dynamic flow placeholders."
             )
         prompt_value = raw.get("prompt_file")
+        if {"system_prompt_file", "system_prompt_mode"} & raw.keys() and any(
+            raw.get(name) is not None
+            for name in ("python_script", "json_operation", "filesystem_operation")
+        ):
+            raise ValueError("Deterministic steps cannot configure a system_prompt_file or system_prompt_mode.")
+        step_system_prompt = _load_flow_system_prompt(
+            raw, workspace=workspace, label=f"steps[{index}]",
+        )
         raw_python_script = raw.get("python_script")
         if raw_python_script is not None:
             if (not isinstance(raw_python_script, dict)
@@ -2553,6 +2622,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 iteration_id=iteration_id,
                 excluded_paths=step_excluded_paths,
                 when=when,
+                system_prompt=step_system_prompt,
             )
         )
 
@@ -2584,6 +2654,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         retain_intermediate=retain_intermediate,
         checkpoint_preserve_steps=checkpoint_preserve_steps,
         max_foreach_items=max_foreach_items,
+        system_prompt=flow_system_prompt,
     )
 
 
@@ -5903,6 +5974,7 @@ async def _execute_model_iteration(
     reserved_inputs: dict[str, Path],
     initial_checkpoint_paths: tuple[Path, ...],
     case_colliding_step_ids: frozenset[str],
+    system_prompt_layers: tuple[tuple[str, str], ...] = (),
 ) -> str:
     """Run one prepared model/conversation iteration with current security guards.
 
@@ -6060,6 +6132,7 @@ async def _execute_model_iteration(
                         mutation_protected_paths=mutation_protected_paths,
                         excluded_paths=excluded_paths,
                         dump_file_prefix=dump_file_prefix,
+                        system_prompt_layers=system_prompt_layers,
                     ),
                     dependencies=context.dependencies,
                 )
@@ -6088,6 +6161,7 @@ async def _execute_model_iteration(
                         mutation_protected_paths=mutation_protected_paths,
                         excluded_paths=excluded_paths,
                         dump_file_prefix=dump_file_prefix,
+                        system_prompt_layers=system_prompt_layers,
                     ),
                     dependencies=context.dependencies,
                 )
@@ -6376,6 +6450,7 @@ async def _execute_subflow_iteration(
     case_colliding_step_ids: frozenset[str],
     effective_flow_excluded_paths: tuple[Path, ...],
     effective_retry_policy: ModelRetryPolicy | None,
+    system_prompt_layers: tuple[tuple[str, str], ...] = (),
 ) -> _FlowResultValue:
     """Execute a prepared child with fresh sibling protections.
 
@@ -6455,6 +6530,7 @@ async def _execute_subflow_iteration(
         inherited_excluded_paths=effective_flow_excluded_paths,
         inherited_retry_policy=effective_retry_policy,
         inherited_protected_inputs=child_inherited_inputs,
+        inherited_system_prompt_layers=system_prompt_layers,
     )
     if child_result is None:
         raise ValueError(
@@ -6617,6 +6693,7 @@ async def _run_flow_internal(
     inherited_excluded_paths: tuple[Path, ...],
     inherited_retry_policy: ModelRetryPolicy | None,
     inherited_protected_inputs: dict[str, Path] | None = None,
+    inherited_system_prompt_layers: tuple[tuple[str, str], ...] = (),
 ) -> _FlowResultValue | None:
     flow_key = _filesystem_path_key(flow.source)
     if flow_key in call_stack:
@@ -6696,6 +6773,9 @@ async def _run_flow_internal(
         if flow.retry_policy is not None
         else inherited_retry_policy
     )
+    flow_system_prompt_layers = _extend_system_prompt(
+        inherited_system_prompt_layers, flow.system_prompt,
+    )
     statuses: dict[str, str] = {}
     completed_child_invocations: set[tuple[str, str | None]] = set()
     for step in flow.steps:
@@ -6740,6 +6820,9 @@ async def _run_flow_internal(
         )
         effective_retry_policy = _effective_step_retry_policy(
             step, flow_retry_policy,
+        )
+        step_system_prompt_layers = _extend_system_prompt(
+            flow_system_prompt_layers, step.system_prompt,
         )
         items, iteration_ids = _eligible_step_iterations(
             step, outputs=outputs, statuses=statuses,
@@ -6841,6 +6924,7 @@ async def _run_flow_internal(
                     case_colliding_step_ids=case_colliding_step_ids,
                     effective_flow_excluded_paths=effective_flow_excluded_paths,
                     effective_retry_policy=effective_retry_policy,
+                    system_prompt_layers=step_system_prompt_layers,
                 )
                 record_iteration_answer(
                     child_result.text, child_result.is_json, iteration_id,
@@ -6959,6 +7043,7 @@ async def _run_flow_internal(
                 reserved_inputs=reserved_inputs,
                 initial_checkpoint_paths=initial_checkpoint_paths,
                 case_colliding_step_ids=case_colliding_step_ids,
+                system_prompt_layers=step_system_prompt_layers,
             )
             record_iteration_answer(
                 answer, step.response_format == "json", iteration_id,

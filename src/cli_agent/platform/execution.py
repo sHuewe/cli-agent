@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import logging
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
@@ -96,6 +96,8 @@ class OneShotRunOptions:
     max_additional_knowledge_calls: int | None = None
     scoped_write_files: tuple[Path, ...] | None = None
     scoped_mkdir_dirs: tuple[Path, ...] | None = None
+    # Trusted, literal base-prompt transformations; never a full system message.
+    system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,8 @@ class ConversationRunOptions:
     max_additional_knowledge_calls: int | None = None
     scoped_write_files: tuple[Path, ...] | None = None
     scoped_mkdir_dirs: tuple[Path, ...] | None = None
+    # Trusted, literal base-prompt transformations; never a full system message.
+    system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -512,6 +516,40 @@ class PreparedAgent:
     output_target: OutputTarget | None
 
 
+def _resolve_base_system_prompt(
+    workspace: Path, project_filename: str | None, override: str | None,
+    layers: tuple[tuple[str, str], ...],
+) -> str | None:
+    from cli_agent.settings.project_config import (
+        MAX_SYSTEM_PROMPT_BYTES, read_project_system_prompt,
+    )
+    if not layers:
+        return override if override is not None else read_project_system_prompt(
+            workspace, project_filename,
+        )
+    if override is not None:
+        raise ValueError("Explicit SDK prompt override and flow prompt layers cannot be combined.")
+    # A replacement does not require the discarded project prompt to exist.
+    for mode, text in layers:
+        if mode not in ("append", "replace") or not isinstance(text, str) or not text.strip() or "\x00" in text:
+            raise ValueError("Invalid system prompt layer.")
+        if len(text.encode("utf-8")) > MAX_SYSTEM_PROMPT_BYTES:
+            raise ValueError("System prompt layer exceeds the size limit.")
+    last_replace = max((i for i, (mode, _) in enumerate(layers) if mode == "replace"), default=-1)
+    if last_replace >= 0:
+        base = layers[last_replace][1]
+    else:
+        from cli_agent.runtime.agent import BASE_SYSTEM_PROMPT
+        base = read_project_system_prompt(workspace, project_filename)
+        if base is None:
+            base = BASE_SYSTEM_PROMPT
+    for _, text in layers[last_replace + 1:]:
+        base += "\n\n" + text
+        if len(base.encode("utf-8")) > MAX_SYSTEM_PROMPT_BYTES:
+            raise ValueError("Combined base system prompt exceeds the size limit.")
+    return base
+
+
 def prepare_agent(
     options: OneShotRunOptions | ConversationRunOptions,
     *,
@@ -639,10 +677,9 @@ def prepare_agent(
     )
     if options.retry_policy is not None:
         model_client = RetryingModelClient(model_client, options.retry_policy)
-    from cli_agent.settings.project_config import read_project_system_prompt
-    project_system_prompt = (
-        system_prompt_override if system_prompt_override is not None
-        else read_project_system_prompt(workspace, config.agent.system_prompt)
+    project_system_prompt = _resolve_base_system_prompt(
+        workspace, config.agent.system_prompt, system_prompt_override,
+        options.system_prompt_layers,
     )
     agent = deps.agent_type(
         workspace,
