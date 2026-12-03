@@ -1,6 +1,6 @@
 """Validated Flow definition value objects and run-start snapshot data."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from cli_agent.models.model import ModelRetryPolicy
@@ -9,6 +9,13 @@ from cli_agent.models.model import ModelRetryPolicy
 class JsonInputSpec:
     path: str
     iterate: str | None = None
+
+
+@dataclass(frozen=True)
+class FlowSystemPrompt:
+    path: Path
+    mode: str
+    text: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,7 @@ class FlowStep:
     when: dict[str, Any] | None = None
     json_restart_attempts: int = 0
     tool_policy: dict[str, Any] | None = None
+    system_prompt: FlowSystemPrompt | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +74,7 @@ class FlowDefinition:
     retain_intermediate: bool = True
     checkpoint_preserve_steps: tuple[str, ...] = ()
     max_foreach_items: int = 1000
+    system_prompt: FlowSystemPrompt | None = None
 
 
 @dataclass(frozen=True)
