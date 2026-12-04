@@ -243,7 +243,9 @@ class SandboxRuntime:
 
     async def execute(self, runtime: RuntimeConfig, argv: Sequence[str],
                       files: Mapping[str, bytes]) -> ExecutionResult:
-        if not argv or not argv[0].startswith("/") or any(
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", runtime.image):
+            raise SandboxError("A complete local image ID is required.")
+        if not argv or not isinstance(argv[0], str) or not argv[0].startswith("/") or any(
             not isinstance(arg, str) or "\x00" in arg or len(arg) > 65536 for arg in argv
         ) or len(argv) > 128:
             raise SandboxError("Invalid sandbox command.")
