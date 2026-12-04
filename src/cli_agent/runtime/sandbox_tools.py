@@ -5,6 +5,7 @@ bounded byte snapshots and outputs become registered session artifacts.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -20,8 +21,9 @@ from cli_agent.security.filesystem_security import (
 from cli_agent.settings.sandbox_config import SandboxConfig
 
 EXECUTE_SKILL_SCRIPT = "agent__execute_skill_script"
-EXECUTE_PYTHON = "agent__execute_python"
-SANDBOX_TOOL_NAMES = frozenset({EXECUTE_SKILL_SCRIPT, EXECUTE_PYTHON})
+EXECUTE_CODE = "agent__execute_code"
+EXECUTE_PYTHON = "agent__execute_python"  # Reserved legacy spelling; not offered.
+SANDBOX_TOOL_NAMES = frozenset({EXECUTE_SKILL_SCRIPT, EXECUTE_CODE, EXECUTE_PYTHON})
 MAX_ARGUMENTS = 64
 MAX_CODE_BYTES = 64_000
 MAX_INPUTS = 64
@@ -46,17 +48,35 @@ def _tool(name, description, properties):
     }}
 
 
+_LANGUAGE = {"type": "string", "description": "Administrator-configured interpreter language"}
+_ARGS = {"type": "array", "items": {"type": "string"}, "maxItems": MAX_ARGUMENTS}
 SKILL_SCRIPT_TOOL = _tool(
     EXECUTE_SKILL_SCRIPT,
-    "Run an installed Python script from an active, administrator-authorized skill in an offline container. Skill files are under /work/skill, inputs under /work/input; write result files to /output. Outputs are registered artifacts. No direct host paths or network.",
-    {"skill": {"type": "string"}, "script": {"type": "string", "description": "Path under scripts/, ending in .py"},
-     "args": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_ARGUMENTS}},
+    "Run an installed script from an active administrator-authorized skill. Skill files are under /work/skill, inputs under /work/input; write results to /output. Language is inferred from .py, .js, .cjs, .mjs, .sh or .bash unless explicitly supplied.",
+    {"skill": {"type": "string"}, "script": {"type": "string", "description": "Relative path under scripts/"},
+     "args": _ARGS},
 )
-PYTHON_TOOL = _tool(
-    EXECUTE_PYTHON,
-    "Execute generated Python in the administrator-approved offline sandbox. Inputs are under /work/input; write files to /output for artifact registration. No direct host paths or network. Print concise results.",
-    {"code": {"type": "string"}},
+SKILL_SCRIPT_TOOL["function"]["parameters"]["properties"]["language"] = _LANGUAGE
+CODE_TOOL = _tool(
+    EXECUTE_CODE,
+    "Execute generated code with an approved language in the selected active skill's offline sandbox. Omit skill only when a general interpreter is authorized. Inputs are under /work/input; write files to /output. No direct host paths or network. Print concise results.",
+    {"language": _LANGUAGE, "code": {"type": "string"}},
 )
+CODE_TOOL["function"]["parameters"]["properties"].update({"skill": {"type": "string"}, "args": _ARGS})
+_SUFFIX_LANGUAGES = {".py": "python", ".js": "javascript", ".cjs": "javascript",
+                     ".mjs": "javascript", ".sh": "bash", ".bash": "bash"}
+_LANGUAGE_SUFFIXES = {"python": ".py", "javascript": ".cjs", "bash": ".sh"}
+
+
+def _argv(config, language: str, script: str, args: Any) -> list[str]:
+    if not isinstance(language, str) or language not in config.language_interpreters():
+        raise SandboxError("Language is not authorized for this runtime.")
+    if not isinstance(args, list) or len(args) > MAX_ARGUMENTS or any(
+        not isinstance(arg, str) or len(arg) > 4096 or "\x00" in arg for arg in args
+    ):
+        raise SandboxError("Invalid script argv.")
+    return [config.language_interpreters()[language],
+            *(["-B", "-u"] if language == "python" else []), script, *args]
 
 
 def _read_pinned(path: Path, limit: int) -> bytes:
@@ -107,10 +127,32 @@ class SandboxTools:
         if not self.policy.enabled:
             return []
         result = []
-        if any(self.policy.skill_runtime(name) is not None for name in active_skills):
-            result.append(SKILL_SCRIPT_TOOL)
-        if self.allow_interpreter and self.policy.code_interpreter:
-            result.append(PYTHON_TOOL)
+        mapped = {name: runtime for name in active_skills
+                  if (runtime := self.policy.skill_runtime(name)) is not None}
+        general = self.policy.runtime(self.policy.code_interpreter) if (
+            self.allow_interpreter and self.policy.code_interpreter
+        ) else None
+        if mapped:
+            tool = copy.deepcopy(SKILL_SCRIPT_TOOL)
+            properties = tool["function"]["parameters"]["properties"]
+            properties["skill"]["enum"] = sorted(mapped)
+            properties["language"]["enum"] = sorted({lang for rt in mapped.values()
+                                                        for lang in rt.language_interpreters()})
+            result.append(tool)
+        if mapped or general:
+            tool = copy.deepcopy(CODE_TOOL)
+            parameters = tool["function"]["parameters"]
+            properties = parameters["properties"]
+            if mapped:
+                properties["skill"]["enum"] = sorted(mapped)
+            else:
+                properties.pop("skill")
+            if general is None:
+                parameters["required"].append("skill")
+            runtimes = list(mapped.values()) + ([general] if general else [])
+            properties["language"]["enum"] = sorted({lang for rt in runtimes
+                                                        for lang in rt.language_interpreters()})
+            result.append(tool)
         return result
 
     @staticmethod
@@ -165,37 +207,49 @@ class SandboxTools:
         if name not in {t["function"]["name"] for t in self.tools(agent._skills.active)}:
             raise SandboxError("Sandbox tool is not authorized.")
         if name == EXECUTE_SKILL_SCRIPT:
-            if set(arguments) - {"skill", "script", "args", "inputs"} or not {"skill", "script", "args"} <= set(arguments):
+            if set(arguments) - {"skill", "script", "args", "inputs", "language"} or not {"skill", "script", "args"} <= set(arguments):
                 raise SandboxError("Invalid skill script arguments.")
             skill, script, args = arguments["skill"], arguments["script"], arguments["args"]
             if not isinstance(skill, str) or skill not in agent._skills.active:
                 raise SandboxError("Activate the skill first.")
             script = safe_relative_path(script)
-            if not script.startswith("scripts/") or not script.endswith(".py"):
-                raise SandboxError("Only installed Python scripts under scripts/ are supported.")
-            if not isinstance(args, list) or len(args) > MAX_ARGUMENTS or any(
-                not isinstance(arg, str) or len(arg) > 4096 or "\x00" in arg for arg in args
-            ):
-                raise SandboxError("Invalid skill script argv.")
+            if not script.startswith("scripts/"):
+                raise SandboxError("Only installed scripts under scripts/ are supported.")
             config = self.policy.skill_runtime(skill)
             if config is None:
                 raise SandboxError("No approved runtime for this skill.")
+            language = arguments.get("language", _SUFFIX_LANGUAGES.get(Path(script).suffix))
+            argv = _argv(config, language, "/work/skill/" + script, args)
             files = snapshot_skill(agent._skills.catalog[skill].root)
             if "skill/" + script not in files:
                 raise SandboxError("Unknown installed skill script.")
-            argv = [config.interpreter, "-B", "-u", "/work/skill/" + script, *args]
-        elif name == EXECUTE_PYTHON:
-            if set(arguments) - {"code", "inputs"} or "code" not in arguments:
-                raise SandboxError("Invalid Python arguments.")
-            code = arguments["code"]
+        elif name == EXECUTE_CODE:
+            if set(arguments) - {"code", "language", "skill", "args", "inputs"} or not {"code", "language"} <= set(arguments):
+                raise SandboxError("Invalid code arguments.")
+            code, language = arguments["code"], arguments["language"]
             if not isinstance(code, str) or len(code) > MAX_CODE_BYTES:
-                raise SandboxError("Python source exceeds quota.")
+                raise SandboxError("Code exceeds quota.")
             payload = code.encode("utf-8")
             if len(payload) > MAX_CODE_BYTES:
-                raise SandboxError("Python source exceeds quota.")
-            config = self.policy.runtime(self.policy.code_interpreter)
-            files = {"main.py": payload}
-            argv = [config.interpreter, "-B", "-u", "/work/main.py"]
+                raise SandboxError("Code exceeds quota.")
+            skill = arguments.get("skill")
+            if "skill" in arguments:
+                if not isinstance(skill, str) or skill not in agent._skills.active:
+                    raise SandboxError("Activate the skill first.")
+                config = self.policy.skill_runtime(skill)
+                if config is None:
+                    raise SandboxError("No approved runtime for this skill.")
+                files = snapshot_skill(agent._skills.catalog[skill].root)
+            else:
+                if not self.allow_interpreter or not self.policy.code_interpreter:
+                    raise SandboxError("General code execution is not authorized.")
+                config = self.policy.runtime(self.policy.code_interpreter)
+                files = {}
+            if not isinstance(language, str):
+                raise SandboxError("Invalid language.")
+            script = "main" + _LANGUAGE_SUFFIXES.get(language, ".code")
+            argv = _argv(config, language, "/work/" + script, arguments.get("args", []))
+            files[script] = payload
         else:
             raise SandboxError("Unknown sandbox tool.")
         self._inputs(agent, arguments.get("inputs", []), files)
