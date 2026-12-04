@@ -160,9 +160,10 @@ Dateizugriffsgrenze, nicht die Authentizität der Instruktionen.
 Nutzung bereits gewährter Fähigkeiten bewegen. Instruktionsvertrauen erweitert
 keine MCP-, Netzwerk-, Workspace- oder Flow-Berechtigungen und umgeht keine
 Approvals. Diese Grenzen werden weiterhin unabhängig vom LLM technisch
-durchgesetzt. Skriptausführung wird derzeit nicht unterstützt; eine zukünftige
-Ausführung benötigt eine separate administrative Freigabe. Siehe
-[Agent Skills](skills.md).
+durchgesetzt. Skriptausführung benötigt eine separate maschinenweite
+Sandbox-Freigabe pro Skill-Name und bleibt standardmäßig deaktiviert. Die Freigabe
+ist kein Hash-Pinning eines konkreten Skripts. Siehe [Agent Skills](skills.md)
+und [Sandbox](sandbox.md).
 
 ### Unkontrollierte Tool-Ausführung / MCP-Identität
 
@@ -237,6 +238,20 @@ Der Knowledge-Lauf erhält ausschließlich die beiden internen Read-only-Tools `
 **Problem:** Prompts, Toolargumente, Toolresultate und vollständige Modellkontexte können vertrauliche Daten enthalten und dürfen nicht versehentlich zum Standard-Logging werden.
 
 **Gelöst:** Inhaltliches Logging für Prompts, Toolargumente, Modellnachrichten und Toolresultate ist standardmäßig deaktiviert; Context Dumps sind ebenfalls opt-in. `.cli-agent/`, `.env*` und Logs sind in `.gitignore` ausgeschlossen, und die OS-MCP-Schutzlogik blockiert Lese-/Mutationszugriffe auf diese internen/sensiblen Artefakte. Diagnoseoptionen bleiben bewusst als privilegierte Debug-Funktion dokumentiert.
+
+### Core-Sandbox-Ausführung
+
+Die optionale Core-Sandbox verwendet ausschließlich administrativ freigegebene lokale
+Image-IDs sowie einen vertrauenswürdigen lokalen Docker-Client und -Daemon. Netzwerkzugriff
+ist immer deaktiviert; Root-Dateisystem read-only, unprivilegierter Benutzer, keine zusätzlichen
+Capabilities oder Host-Bind-Mounts, Ressourcenlimits und Prüfung der effektiven Konfiguration
+vor dem Start. Dateien werden über begrenzte TAR-Snapshots übertragen, Ausgaben als nicht
+vertrauenswürdige Bytes validiert und niemals auf dem Host entpackt. Binäre Ergebnisse bleiben
+als registrierte Artefakte im Speicher; sie verleihen keine Workspace-Schreibberechtigung.
+Workspace-Importe benötigen die aktive OS-Lesefähigkeit und beachten Pfadschutz und Flow-Allowlists.
+Der generische Python-Interpreter steht Flows und Sub-Runs nicht zur Verfügung. Docker ist keine
+VM-Sicherheitsgrenze; Daemon-/Kernel-Kompromittierung und fehlgeschlagenes Cleanup bleiben
+Restrisiken. Details: [Sandbox](sandbox.md).
 
 ### Docker-/Code-Execution-Angriffsfläche
 
