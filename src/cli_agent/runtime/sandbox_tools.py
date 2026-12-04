@@ -12,7 +12,7 @@ from typing import Any
 
 from cli_agent.sandbox.runtime import (
     MAX_FILE_BYTES, MAX_FILES, MAX_TRANSFER_BYTES,
-    SandboxError, SandboxRuntime, safe_relative_path,
+    DockerBackend, SandboxError, SandboxRuntime, safe_relative_path,
 )
 from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse, read_bounded_regular_file,
@@ -98,7 +98,7 @@ class SandboxTools:
                  runtime: SandboxRuntime | None = None):
         self.policy = policy
         self.allow_interpreter = allow_interpreter
-        self.runtime = runtime or SandboxRuntime()
+        self.runtime = runtime or SandboxRuntime(DockerBackend(policy.docker_executable))
 
     def tools(self, active_skills: dict) -> list[dict]:
         if not self.policy.enabled:
@@ -180,7 +180,7 @@ class SandboxTools:
             files = snapshot_skill(agent._skills.catalog[skill].root)
             if "skill/" + script not in files:
                 raise SandboxError("Unknown installed skill script.")
-            argv = [config.interpreter, "/work/skill/" + script, *args]
+            argv = [config.interpreter, "-B", "-u", "/work/skill/" + script, *args]
         elif name == EXECUTE_PYTHON:
             if set(arguments) - {"code", "inputs"} or "code" not in arguments:
                 raise SandboxError("Invalid Python arguments.")
@@ -192,7 +192,7 @@ class SandboxTools:
                 raise SandboxError("Python source exceeds quota.")
             config = self.policy.runtime(self.policy.code_interpreter)
             files = {"main.py": payload}
-            argv = [config.interpreter, "/work/main.py"]
+            argv = [config.interpreter, "-B", "-u", "/work/main.py"]
         else:
             raise SandboxError("Unknown sandbox tool.")
         self._inputs(agent, arguments.get("inputs", []), files)
