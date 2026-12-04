@@ -18,6 +18,10 @@ class RuntimeConfig:
     cpus: float = 1.0
     pids: int = 64
     storage_mb: int = 64
+    interpreters: tuple[tuple[str, str], ...] = ()
+
+    def language_interpreters(self) -> dict[str, str]:
+        return dict(self.interpreters) if self.interpreters else {"python": self.interpreter}
 
 
 @dataclass(frozen=True)
@@ -125,15 +129,24 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
         if not _name(name):
             raise ValueError("Invalid sandbox runtime name.")
         label = f"sandbox.runtimes.{name}"
-        raw = _table(raw, {"image", "interpreter", "timeout_seconds", "memory_mb", "cpus", "pids", "storage_mb"}, label)
+        raw = _table(raw, {"image", "interpreter", "interpreters", "timeout_seconds", "memory_mb", "cpus", "pids", "storage_mb"}, label)
         image = raw.get("image")
         if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
             raise ValueError(f"{label}.image must be a complete local image ID.")
         interpreter = raw.get("interpreter", "/usr/local/bin/python")
-        if not isinstance(interpreter, str) or not re.fullmatch(r"/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+", interpreter) or any(
-            part in {".", ".."} for part in interpreter.split("/")
+        raw_interpreters = raw.get("interpreters")
+        if "interpreters" in raw and "interpreter" in raw:
+            raise ValueError(f"{label} cannot combine interpreter and interpreters.")
+        if "interpreters" in raw and (
+            not isinstance(raw_interpreters, dict) or not 1 <= len(raw_interpreters) <= 16
         ):
-            raise ValueError(f"{label}.interpreter must be an absolute container executable path.")
+            raise ValueError(f"{label}.interpreters must be a nonempty table of at most 16 languages.")
+        interpreters = raw_interpreters if raw_interpreters is not None else {"python": interpreter}
+        for language, executable in interpreters.items():
+            if not _name(language) or not isinstance(executable, str) or not re.fullmatch(
+                r"/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+", executable
+            ) or any(part in {".", ".."} for part in executable.split("/")):
+                raise ValueError(f"{label}.interpreter must be an absolute container executable path with a valid language name.")
         cpus = raw.get("cpus", 1.0)
         if type(cpus) not in (int, float) or not 0.1 <= cpus <= 8:
             raise ValueError(f"{label}.cpus must be in [0.1, 8].")
@@ -143,6 +156,7 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
             _int(raw.get("memory_mb", 512), 64, 8192, label + ".memory_mb"),
             float(cpus), _int(raw.get("pids", 64), 8, 512, label + ".pids"),
             _int(raw.get("storage_mb", 64), 16, 512, label + ".storage_mb"),
+            tuple(interpreters.items()) if raw_interpreters is not None else (),
         ))
     mappings = values.get("skills", {})
     if not isinstance(mappings, dict) or len(mappings) > 100:
