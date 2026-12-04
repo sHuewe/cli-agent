@@ -12,9 +12,9 @@ import tarfile
 import uuid
 from dataclasses import dataclass
 from typing import Mapping, Sequence
-from pathlib import Path
+from pathlib import PurePosixPath, PureWindowsPath
 
-from cli_agent.settings.sandbox_config import RuntimeConfig, SandboxConfig
+from cli_agent.settings.sandbox_config import RuntimeConfig, resolve_docker_settings, _host_platform
 
 logger = logging.getLogger(__name__)
 MAX_FILE_BYTES = 20_000_000
@@ -125,17 +125,35 @@ class CommandResult:
 class DockerBackend:
     """Fixed local daemon, bounded CLI I/O, no shell or model-selected Docker flags."""
 
-    def __init__(self, executable: str | None = None):
-        self.executable = Path(executable or SandboxConfig().docker_executable)
-        if not self.executable.is_absolute() or ".." in self.executable.parts:
-            raise SandboxError("Docker executable must be an absolute local path.")
+    def __init__(self, executable: str | None = None, *, backend: str = "docker",
+                 wsl_distribution: str | None = None, wsl_executable: str | None = None):
+        try:
+            docker, distribution, launcher = resolve_docker_settings(
+                backend, executable, wsl_distribution, wsl_executable,
+            )
+        except ValueError as exc:
+            raise SandboxError(str(exc)) from exc
+        self.executable = docker
+        if backend == "docker-wsl":
+            # Never invoke a shell or rely on WSL's default distro, cwd,
+            # PATH, Docker context or inherited Linux environment.
+            self.command_prefix = (
+                launcher, "--distribution", distribution, "--cd", "/", "--exec",
+                "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent",
+                docker, "--host", "unix:///var/run/docker.sock",
+            )
+            self.cwd = str(PureWindowsPath(launcher).parent)
+        else:
+            windows = _host_platform() == "win32"
+            endpoint = "npipe:////./pipe/docker_engine" if windows else "unix:///var/run/docker.sock"
+            self.command_prefix = (docker, "--host", endpoint)
+            self.cwd = str((PureWindowsPath if windows else PurePosixPath)(docker).parent)
 
     async def command(self, *args: str, data: bytes = b"", limit: int = MAX_LOG_BYTES) -> CommandResult:
-        endpoint = "npipe:////./pipe/docker_engine" if sys.platform == "win32" else "unix:///var/run/docker.sock"
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("DOCKER_")}
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("DOCKER_", "WSLENV", "WSL_"))}
         process = await asyncio.create_subprocess_exec(
-            str(self.executable), "--host", endpoint, *args, env=env,
-            cwd=str(self.executable.parent),
+            *self.command_prefix, *args, env=env, cwd=self.cwd,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
