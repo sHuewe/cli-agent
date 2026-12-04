@@ -105,8 +105,8 @@ def test_global_config_and_cli(tmp_path):
     (workspace / ".cli-agent" / "project.toml").write_text(
         '[skills]\nenabled = false\n', encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="global"):
-        load_config(config, workspace=workspace)
+    assert not load_config(config, workspace=workspace).skills.enabled
+    assert load_config(config).skills.enabled
     assert build_parser().parse_args(["--skill", "development", "--skill", "review"]).skill == ["development", "review"]
 
 
@@ -153,3 +153,108 @@ async def test_no_mcp_dynamic_skill_tools(tmp_path):
         assert any(m.get("content") == "Use tests." for m in model.seen[2][0])
         assert await agent.ask("Continue") == "Finished"
         assert "before coding" in model.seen[3][0][0]["content"]
+
+
+def test_project_restrictions_are_monotonic(tmp_path):
+    from cli_agent.settings.config import load_config
+
+    config = tmp_path / "config.toml"
+    config.write_text('[skills]\nenabled = true\ndisabled = ["global-off"]\n', encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    (workspace / ".cli-agent").mkdir(parents=True)
+    project = workspace / ".cli-agent" / "project.toml"
+    project.write_text('[skills]\ndisabled = ["development", "global-off"]\n', encoding="utf-8")
+    base = load_config(config).skills
+    effective = load_config(config, workspace=workspace).skills
+    assert effective.enabled
+    assert effective.paths == base.paths
+    assert effective.disabled == ("global-off", "development")
+    project.write_text('[skills]\nenabled = false\n', encoding="utf-8")
+    assert not load_config(config, workspace=workspace).skills.enabled
+    config.write_text('[skills]\nenabled = false\n', encoding="utf-8")
+    project.write_text('[skills]\ndisabled = ["development"]\n', encoding="utf-8")
+    assert not load_config(config, workspace=workspace).skills.enabled
+
+
+@pytest.mark.parametrize("setting", [
+    "enabled = true", 'enabled = "false"', 'paths = ["/tmp/skills"]',
+    'disabled = ["../development"]', 'disabled = ["development", "development"]',
+    'disabled = "development"', 'disabled = [1]', 'disabled = [{}]',
+])
+def test_project_cannot_expand_or_misconfigure_skills(tmp_path, setting):
+    from cli_agent.settings.config import load_config
+
+    config = tmp_path / "config.toml"
+    config.write_text("[skills]\nenabled = false\n", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    (workspace / ".cli-agent").mkdir(parents=True)
+    (workspace / ".cli-agent" / "project.toml").write_text(
+        "[skills]\n" + setting + "\n", encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="skills"):
+        load_config(config, workspace=workspace)
+
+
+def test_explicit_selection_and_disabled_names(tmp_path):
+    root, _, workspace = setup_skill(tmp_path)
+    review = root / "review"
+    review.mkdir()
+    (review / "SKILL.md").write_text(
+        "---\nname: review\ndescription: Review software.\n---\nReview instructions.", encoding="utf-8",
+    )
+    manager = SkillManager((root,), workspace, disabled=("development",))
+    assert set(manager.catalog) == {"review"}
+    with pytest.raises(ValueError):
+        manager.activate("development")
+    selected = SkillManager((root,), workspace, selected=("development",))
+    selected.initialize(("development",))
+    assert names(selected.tools()) == {READ_SKILL_RESOURCE}
+    assert "before coding" in selected.prompt_section(can_activate=True)
+    assert "Review software" not in selected.prompt_section(can_activate=True)
+    assert "Available skills" not in selected.prompt_section(can_activate=True)
+    with pytest.raises(ValueError):
+        selected.call(ACTIVATE_SKILL, {"name": "review"})
+    empty = SkillManager((root,), workspace, selected=())
+    assert not empty.tools()
+    assert not empty.prompt_section(can_activate=True)
+    disabled = SkillManager((root,), workspace, disabled=("development",), selected=("development",))
+    with pytest.raises(ValueError):
+        disabled.initialize(("development",))
+
+
+@pytest.mark.asyncio
+async def test_flow_style_explicit_selection_with_no_mcp(tmp_path):
+    from cli_agent.runtime.agent import CliAgent
+    from cli_agent.settings.config import SkillsConfig
+
+    root, _, workspace = setup_skill(tmp_path)
+
+    class Model:
+        model = "test"
+        base_url = "test://model"
+
+        def __init__(self):
+            self.seen = []
+
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((messages, tools))
+            return {"role": "assistant", "content": "Finished"}
+
+    config = SkillsConfig(True, (root,))
+    for selected in ((), ("development",)):
+        model = Model()
+        agent = CliAgent(workspace, model, (), skills=config,
+                         initial_skills=selected, automatic_skills=False)
+        async with agent:
+            assert await agent.ask("Work") == "Finished"
+        messages, tools = model.seen[0]
+        if selected:
+            assert names(tools) == {READ_SKILL_RESOURCE}
+            assert "before coding" in messages[0]["content"]
+        else:
+            assert not tools
+            assert "Agent Skills" not in messages[0]["content"]
+        assert ACTIVATE_SKILL not in names(tools)
+    with pytest.raises(ValueError):
+        CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,), ("development",)),
+                 initial_skills=("development",), automatic_skills=False)
