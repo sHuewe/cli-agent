@@ -77,6 +77,17 @@ at runtime, not merely omitted from the tool list. Existing MCP permissions
 and Flow tool policies still apply. Custom system prompts and external MCP
 instructions are not rewritten.
 
+### Agent Skills
+
+Unlike the agent capability flags above, `[skills]` is not a project-overridable
+table. Its presence in workspace `project.toml` causes a configuration error,
+even when it only contains `enabled = false`. There is currently no per-project
+skill filter. To disable skills for a particular invocation, explicitly select
+a replacement configuration using `--config` with `[skills].enabled = false`
+(or omit the skills section). The selected file replaces the global config;
+the machine-wide administrator policy remains in effect. See
+[Agent Skills](skills.md) for the local instruction trust model.
+
 ### Workspace access and checkpoints
 
 The prompt file and `project.toml` are read by the **host-side configuration
