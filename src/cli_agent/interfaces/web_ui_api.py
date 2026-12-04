@@ -104,6 +104,8 @@ async def run_web_ui_via_api(
             file_contexts=tuple(file_contexts),
             response_format=getattr(args, "response_format", "text"),
             workspace_access=args.os_access,
+            **({"skills": config.skills, "initial_skills": tuple(getattr(args, "skill", ()) or ())}
+               if config.skills.enabled or getattr(args, "skill", ()) else {}),
         )
         agent.telemetry_config = telemetry_config
         agent.event_callback = session.on_agent_event
