@@ -613,6 +613,10 @@ async def process_tool_calls(
                     metadata = json.loads(model_result_text)
                 except (TypeError, ValueError):
                     metadata = None
+            if phase == "sub" and isinstance(metadata, dict) and isinstance(metadata.get("workspace_path"), str):
+                scope = getattr(agent, "_sub_run_artifact_refs", None)
+                if scope is not None:
+                    scope.add(metadata["workspace_path"])
             source_ref = evidence.register_result(
                 tool_call_id, tool_name=str(exposed_name), artifact_metadata=metadata,
             )
