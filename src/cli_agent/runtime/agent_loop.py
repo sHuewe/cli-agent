@@ -15,6 +15,7 @@ from cli_agent.context.agent_knowledge import (
     _validate_knowledge_selection,
 )
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
@@ -150,6 +151,10 @@ async def run_model_loop(
                 })
         offered_tools = tools
         if phase in {"main", "sub"}:
+            offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES]
+            if phase == "main" and hasattr(agent, "_skill_tools"):
+                offered_tools.extend(agent._skill_tools())
+        if phase in {"main", "sub"}:
             knowledge_limit = getattr(agent, "max_additional_knowledge_calls", 2)
             knowledge_exhausted = getattr(agent, "_knowledge_reentry_calls", 0) >= knowledge_limit
             reentry_available = (
@@ -175,6 +180,13 @@ async def run_model_loop(
                     budget_notice = True
             if phase == "main" and hasattr(agent, "_last_working_tools"):
                 agent._last_working_tools = offered_tools
+        if phase == "main" and messages and messages[0].get("role") == "system" and hasattr(agent, "_skill_prompt_section"):
+            system = messages[0]
+            section = agent._skill_prompt_section()
+            if section or "skill_base_prompt" in system.get("_meta", {}):
+                meta = system.setdefault("_meta", {})
+                base = meta.setdefault("skill_base_prompt", system["content"])
+                system["content"] = base + ("\n\n" + section if section else "")
         agent._dump_context(messages, phase=phase)
         # Model lifecycle telemetry is an SDK opt-in. Existing CLI/API event
         # consumers use a tool-only protocol and must remain unchanged.
@@ -490,7 +502,7 @@ async def run_model_loop(
         if tool_calls and phase in {"main", "sub"}:
             # Internal calls bypass the MCP router. Enforce project capability
             # flags even for hallucinated or stale tool calls.
-            disabled = set()
+            disabled = set(SKILL_TOOL_NAMES) - {t["function"]["name"] for t in offered_tools}
             if not getattr(agent, "_evidence_enabled", True):
                 disabled.update({PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME,
                                  UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, START_SUB_RUN})
