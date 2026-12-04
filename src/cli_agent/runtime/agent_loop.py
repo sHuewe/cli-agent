@@ -153,11 +153,15 @@ async def run_model_loop(
         offered_tools = tools
         if phase in {"main", "sub"}:
             offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES]
-            if phase == "main" and hasattr(agent, "_skill_tools"):
+            if phase in {"main", "sub"} and hasattr(agent, "_skill_tools"):
                 dynamic = agent._skill_tools()
+                # Sub-runs use the immutable explicitly delegated skill scope.
+                if phase == "sub":
+                    allowed = {t["function"]["name"] for t in tools}
+                    dynamic = [t for t in dynamic if t["function"]["name"] in allowed]
                 offered_tools.extend(dynamic)
                 # A skill may have been activated only in the preceding call.
-                if (any(t["function"]["name"] in SANDBOX_TOOL_NAMES for t in dynamic)
+                if (phase == "main" and any(t["function"]["name"] in SANDBOX_TOOL_NAMES for t in dynamic)
                         and agent._tool_is_enabled(PUBLISH_TOOL_NAME)
                         and not any(t["function"]["name"] == PUBLISH_TOOL_NAME for t in offered_tools)):
                     from cli_agent.platform.artifact_publication import PUBLISH_TOOL
