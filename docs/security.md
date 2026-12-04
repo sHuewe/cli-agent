@@ -92,7 +92,8 @@ Web content and any future script output are not trusted system instructions.
 
 The current configuration is user-controlled (default global configuration or
 an explicit `--config` replacement), not machine-wide admin policy. The workspace
-`project.toml` cannot configure skills, and roots must not overlap the workspace.
+`project.toml` can only restrict skills (`enabled = false` or a list of disabled
+names), never enable them or select new roots. Roots must not overlap the workspace.
 Only reviewed skills in controlled directories should be installed; an enabled
 root trusts subsequently discovered additions and updates as well. There is
 no signature or content-hash pinning. Filesystem containment and bounded reads
