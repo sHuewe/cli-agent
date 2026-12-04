@@ -146,11 +146,12 @@ async def test_no_mcp_dynamic_skill_tools(tmp_path):
     agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)))
     async with agent:
         assert await agent.ask("Develop software") == "Finished"
-        assert names(model.seen[0][1]) == {ACTIVATE_SKILL}
-        assert names(model.seen[1][1]) == {ACTIVATE_SKILL, READ_SKILL_RESOURCE}
+        assert {ACTIVATE_SKILL, "agent__start_sub_run", "agent__add_evidence"} <= names(model.seen[0][1])
+        assert READ_SKILL_RESOURCE not in names(model.seen[0][1])
+        assert {ACTIVATE_SKILL, READ_SKILL_RESOURCE} <= names(model.seen[1][1])
         assert "before coding" not in model.seen[0][0][0]["content"]
         assert "before coding" in model.seen[1][0][0]["content"]
-        assert any(m.get("content") == "Use tests." for m in model.seen[2][0])
+        assert any(m.get("content", "").endswith("Use tests.") for m in model.seen[2][0])
         assert await agent.ask("Continue") == "Finished"
         assert "before coding" in model.seen[3][0][0]["content"]
 
@@ -249,7 +250,7 @@ async def test_flow_style_explicit_selection_with_no_mcp(tmp_path):
             assert await agent.ask("Work") == "Finished"
         messages, tools = model.seen[0]
         if selected:
-            assert names(tools) == {READ_SKILL_RESOURCE}
+            assert READ_SKILL_RESOURCE in names(tools)
             assert "before coding" in messages[0]["content"]
         else:
             assert not tools

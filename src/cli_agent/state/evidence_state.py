@@ -174,7 +174,9 @@ class EvidenceState(EvidenceOperationsMixin):
         *,
         tool_name: str,
         artifact_metadata: dict[str, Any] | None = None,
-    ) -> None:
+        sandbox_artifacts: list[dict[str, Any]] | None = None,
+        sandbox_exit_code: int | None = None,
+    ) -> str | None:
         if not isinstance(call_id, str) or not call_id or len(call_id) > 128:
             return
         if call_id in self.tool_results:
@@ -211,6 +213,11 @@ class EvidenceState(EvidenceOperationsMixin):
             columns = artifact_metadata.get("columns")
             if isinstance(columns, list):
                 source["columns"] = [v for v in columns[:24] if isinstance(v, str)]
+        # Separate trusted internal channel: never accept sandbox references from raw MCP metadata.
+        if sandbox_artifacts:
+            source["sandbox_artifacts"] = copy.deepcopy(sandbox_artifacts)
+        if type(sandbox_exit_code) is int:
+            source["sandbox_exit_code"] = sandbox_exit_code
         self.tool_results[call_id] = source
         self._refresh_live_tool_definition()
         self.refresh_model_tools()

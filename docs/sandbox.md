@@ -1,0 +1,334 @@
+# Offline sandbox runtime
+
+The Core provides an optional, language-independent container execution
+interface. Its first consumers are installed Agent Skill scripts and an
+interpreter for generated code in approved runtimes. Ordinary agent use requires
+neither Docker nor a sandbox configuration. The existing Flow Python-script
+subprocess and Code-Validator MCP are unchanged; they can adopt the generic
+runtime separately.
+
+## Administrator configuration
+
+Only the machine-wide admin configuration can authorize execution. For example:
+
+```toml
+[sandbox]
+enabled = true
+backend = "docker" # default; use docker-wsl for Windows -> WSL
+# Linux default: /usr/bin/docker
+# Windows default: C:\Program Files\Docker\Docker\resources\bin\docker.exe
+# docker_executable = "/usr/bin/docker"
+# Optional, independent grant for code without a skill:
+code_interpreter = "python-data"
+
+[sandbox.runtimes.python-data]
+image = "sha256:<complete-local-image-id>"
+interpreter = "/usr/local/bin/python"
+timeout_seconds = 60
+memory_mb = 1024
+cpus = 1.0
+pids = 64
+storage_mb = 64
+
+[sandbox.skills]
+pdf = "python-data"
+data-analysis = "python-data"
+```
+
+The example image ID must be replaced with a real 64-hex-character local
+image ID. The runtime never pulls, builds or installs dependencies. An
+administrator prepares a Linux image containing the desired interpreter,
+libraries, /bin/sleep and /bin/tar; images declaring VOLUME are rejected.
+For instance, an administrator could prepare a Python image separately and
+obtain its ID with:
+
+```bash
+docker image inspect python:3.13-slim --format '{{.Id}}'
+```
+
+The Docker CLI executable is an absolute administrator-controlled local path,
+not a PATH-resolved command. The backend is selected explicitly in the
+machine-wide configuration; there is no probing, autodetection or fallback.
+
+For native Docker on Linux, Docker Desktop on Windows (Linux containers,
+including its WSL2 backend), or cli-agent itself running inside WSL:
+
+```toml
+[sandbox]
+enabled = true
+backend = "docker" # default
+```
+
+For cli-agent running natively on Windows with a Docker Engine installed
+directly in a WSL distribution:
+
+```toml
+[sandbox]
+enabled = true
+backend = "docker-wsl"
+wsl_distribution = "Ubuntu"
+docker_executable = "/usr/bin/docker" # default, path inside the distribution
+# wsl_executable = 'C:\Windows\System32\wsl.exe' # optional Windows launcher
+```
+
+The configured distribution must exist, and its default user must have
+permission to access /var/run/docker.sock without sudo or interactive prompts.
+The Docker Engine must be running in that distribution. Images must be
+prepared in the selected daemon; Docker Desktop images are not automatically
+available to a separate WSL Docker Engine. For example, from PowerShell:
+
+```powershell
+wsl.exe -d Ubuntu --exec /usr/bin/docker --host unix:///var/run/docker.sock image inspect python:3.13-slim --format '{{.Id}}'
+```
+
+The WSL transport uses a fixed absolute launcher, an explicitly selected
+distribution, Linux working directory /, direct execution without a shell,
+and a cleared Linux command environment. The daemon endpoint is fixed:
+unix:///var/run/docker.sock on Linux/WSL, and the Docker Engine named pipe
+on native Windows. Both transports use binary stdin/stdout pipes, the same
+container policy, and the same TAR transfer and cleanup implementation.
+No workspace mount or Windows-to-Linux workspace path translation is needed.
+
+Remote daemons and custom rootless socket endpoints are not supported.
+The selected distribution, its default user, Docker daemon, executables,
+images and host-side administrative setup are trusted and must not contain
+credentials or unreviewed host-side configuration.
+
+Runtimes are reusable across skills. There is deliberately no default skill
+execution grant. A mapping authorizes isolated execution for the skill NAME;
+it is not a signature, script hash pin, or approval of specific script contents.
+Administrators must assume arbitrary code execution inside the sandbox:
+both installed scripts and LLM-generated code can use the mapped runtime.
+The distinction between installed and generated code is an API convenience,
+not a security boundary. The runtime can invoke other installed executables
+from within the container; language configuration is a functional selection,
+not an additional isolation mechanism.
+
+Configure one or more interpreters in a runtime:
+
+```toml
+[sandbox.runtimes.office]
+image = "sha256:<complete-local-image-id>"
+memory_mb = 2048
+timeout_seconds = 120
+
+[sandbox.runtimes.office.interpreters]
+python = "/usr/local/bin/python"
+javascript = "/usr/bin/node"
+bash = "/bin/bash"
+
+[sandbox.skills]
+docx = "office"
+pptx = "office"
+```
+
+The legacy singular interpreter setting remains a shorthand for a Python-only
+runtime; it cannot be combined with interpreters. Images must supply the
+configured executables and their dependencies. Python, JavaScript and Bash
+have standard generated source suffixes; other interpreter names can be
+configured if they accept a source file as their first argument.
+
+No model arguments, user config, project config, or skill metadata can select
+an image, executable, resource limits or Docker options. The general
+code interpreter (without an active skill) is enabled only by explicitly
+configuring code_interpreter. It is not exposed in Flow steps or sub-runs.
+Explicit selected skills can execute both installed scripts and generated code
+in their approved runtimes, subject to step tool allowlists. Knowledge phases
+never receive sandbox tools. Existing flows with no selected skills still
+have no sandbox tools.
+
+## Agent tools
+
+A skill must already be active and have a runtime mapping before its execution
+tool is offered. Only regular installed files below scripts/ are accepted. Supply a configured
+language or omit it for recognized .py, .js, .cjs, .mjs, .sh and .bash suffixes.
+
+```json
+{
+  "skill": "pdf",
+  "script": "scripts/fill.py",
+  "args": ["/work/input/form.pdf", "/work/input/values.json", "/output/result.pdf"],
+  "inputs": [
+    {"name": "form.pdf", "workspace_path": "form.pdf"},
+    {"name": "values.json", "text": "{\"field\":\"value\"}"}
+  ]
+}
+```
+
+The tool name is agent__execute_skill_script. The complete bounded skill
+snapshot, including binary assets and reference files, is under /work/skill.
+The working directory is /work. Scripts can locate adjacent resources using
+their own __file__ path. Inputs are placed below /work/input. Output files must
+be written below /output. No direct host path is visible.
+
+For generated code, use agent__execute_code. Select an active skill (using its
+mapped runtime) or omit skill to use the independently authorized general runtime:
+
+```json
+{
+  "code": "import pathlib; pathlib.Path('/output/result.txt').write_text('hello')",
+  "inputs": []
+}
+```
+
+For example, with the office runtime above, a DOCX skill may generate JavaScript:
+
+```json
+{
+  "skill": "docx",
+  "language": "javascript",
+  "code": "const fs = require('fs'); fs.writeFileSync('/output/test.txt', 'hello');",
+  "inputs": []
+}
+```
+
+Generated code can also access the selected skill snapshot under /work/skill.
+The old agent__execute_python spelling is reserved but no longer offered.
+
+Each input has a unique relative name and exactly one of:
+
+- text: UTF-8 data passed explicitly by the model.
+- artifact: an exact current-question registered reference returned by an MCP
+  metadata-only result or a previous sandbox call.
+- workspace_path: explicit regular file imported using the current built-in
+  OS read capability, workspace access, exclusions, and protected-path policy.
+  The OS server and its read tool must be active and allowed by any step policy.
+
+No automatic workspace snapshot is taken. In particular, workspace access
+"none" still permits local computations and already registered in-memory
+sandbox artifacts, not arbitrary workspace imports. No arbitrary host
+directory, remote URL, or user-specified output destination is accepted.
+
+The result includes exit_code, stdout, stderr and metadata-only artifact
+references (name, artifact, size). Nonzero exit codes do not export partial
+files. The model can pass an artifact reference as the next call's input
+without reading the bytes. The existing agent__publish_artifact tool can
+publish that reference as a download in the API/Web UI or SDK. For example:
+
+```json
+{"path": "sandbox-artifact/<returned-id>", "filename": "result.pdf"}
+```
+
+Sandbox files are registered in memory in the existing Core session artifact
+registry; they never create files in the real workspace implicitly. MCP
+metadata-only artifacts remain in their existing workspace-backed registry
+and are accepted by the same input mechanism. Artifacts expire on the next
+regular question, reset or session close, just as existing MCP artifacts do.
+There is not yet a direct sandbox-output-to-workspace export tool or generic
+MCP access to in-memory binary sandbox artifacts. The standalone terminal can
+use textual stdout and chain artifact references during the question;
+download publication is intended for the Web UI/API and SDK.
+
+## Sub-runs and evidence
+
+The coordinator delegates already activated skills with the optional skills list
+in agent__start_sub_run:
+
+```json
+{
+  "task": "Create and validate the Word report using the selected evidence.",
+  "skills": ["docx"],
+  "evidence_ids": ["report-data"]
+}
+```
+
+Without skills the delegated agent receives no skill catalog, instructions or
+sandbox tools. With skills it receives exactly the selected SKILL.md instructions
+in its system prompt, the resource reader and any authorized sandbox tools.
+It cannot activate additional skills or access the general code interpreter.
+Hints about resources belong in task or evidence, not a separate contract.
+The existing evidence and sub-run result schemas remain unchanged.
+
+Completed sandbox executions, including nonzero exit codes, receive a
+backend-generated source_ref. The model cites that source in agent__add_evidence
+to record the actual operational result. Multiple registered binary output
+references are carried as trusted source metadata, not model-supplied paths.
+The coordinator sees the promoted evidence and its artifact references under
+source_artifacts. A sub-run can import artifact references from selected
+evidences or artifacts produced within that sub-run; the session registry
+checks ownership and quotas. Existing MCP metadata-only artifacts follow
+the same explicit artifact input rule. No new sub-run result type is needed.
+A failed document creation can be reported as partial with a verified evidence
+of the failure; the existing blocked/failed sub-run promotion rules stay intact.
+Artifact metadata expires with the current question; the evidence statement
+can remain as a historical finding.
+
+## Security boundary
+
+Each execution creates a fresh Linux container from an approved local image ID
+with --pull never. The Core checks its effective configuration before starting:
+
+- Network none; no host bind mounts, image-declared volumes or Docker socket.
+- Non-root user 65532:65532; all capabilities dropped; no-new-privileges;
+  no privileged mode, host IPC/PID or device access.
+- Read-only root filesystem; bounded tmpfs at /work, /output and /tmp.
+  These tmpfs mounts are nosuid,nodev,noexec.
+- CPU, memory including swap, PID and wall-clock limits; no persistent Docker
+  logging. Captured stdout and stderr are separately limited.
+- No host environment values are forwarded into the container; image-defined
+  environment plus fixed HOME is checked. Docker's own managed internal
+  mounts/devices and loopback are not arbitrary host bind mounts.
+
+The Core sends regular file bytes as an in-memory TAR through the fixed
+Docker CLI; it never binds the workspace or skill root. Output TARs are treated
+as untrusted data and never extracted onto the host. Only bounded regular file
+bytes are registered, with checks against traversal, duplicate entries,
+symlinks, hardlinks, special files, and quotas. Paths use a conservative
+ASCII relative-name format; hidden files and link-containing skill trees are
+not accepted for execution. Per-file limit: 20 MB, total transfer: 32 MB,
+archive limit: 36 MB, file/entry limit: 512, stdout/stderr: 64 KB each.
+The session artifact registry has a combined 200 MB quota and 512 in-memory
+artifact limit.
+
+The container is forcibly removed after each execution, including ordinary
+errors, timeouts and cancellation. If the daemon is unavailable or cleanup
+fails, the operation reports failure and a container may remain; operators
+can identify it by the cli-agent-sandbox- name prefix. A malicious script can
+still generate misleading results and can race its own output files within
+the disposable container. Outputs remain untrusted tool results.
+
+Docker is a practical isolation layer, not a VM-grade security guarantee.
+Linux containers share a kernel, and the Core's connection to the Docker
+daemon is privileged. Kernel, daemon, runtime image and host compromise are
+outside the isolation guarantee. The administrator must patch and constrain
+the daemon. Do not configure this capability on hosts where the resulting
+residual risk is unacceptable.
+
+## Reuse and tests
+
+The generic SandboxRuntime.execute(runtime, argv, files) consumes a validated
+administrator runtime, an internal host-chosen absolute argv and a mapping of
+relative names to bytes. It returns an ExecutionResult. It has no dependencies
+on SkillManager, MCP, workspace policy, Flow or the LLM. Only trusted host
+adapters can supply argv; this interface is not a model-facing generic command
+tool.
+
+Unit tests exercise configuration, sandbox policy inspection, archive
+validation, artifact ownership, tool availability and data transfer with
+fake Docker backends. A real Docker test is explicitly opt-in:
+
+```bash
+export CLI_AGENT_SANDBOX_TEST_IMAGE="$(docker image inspect python:3.13-slim --format '{{.Id}}')"
+uv run --frozen --extra dev python -m pytest tests/test_sandbox_runtime.py -q
+```
+
+Prepare the image before running this command. No test or runtime code
+automatically downloads images.
+
+
+### Opt-in Windows/WSL integration test
+
+Prepare an approved test image in the WSL Docker Engine, then run from the
+native Windows PowerShell environment:
+
+```powershell
+$env:CLI_AGENT_SANDBOX_TEST_WSL_DISTRO = 'Ubuntu'
+$env:CLI_AGENT_SANDBOX_TEST_IMAGE = (wsl.exe -d Ubuntu --exec /usr/bin/docker --host unix:///var/run/docker.sock image inspect python:3.13-slim --format '{{.Id}}').Trim()
+uv run --frozen --extra dev python -m pytest tests/test_sandbox_runtime.py -q
+```
+
+Set `CLI_AGENT_SANDBOX_TEST_DOCKER_EXECUTABLE` if the Docker CLI is installed
+at a different absolute path. Omit the WSL distribution variable for native
+Docker Desktop. The ordinary CI tests mock the Windows launch and binary
+streams; the dedicated Linux integration workflow exercises actual Docker.
+A real Windows/WSL integration test requires a locally prepared WSL installation.

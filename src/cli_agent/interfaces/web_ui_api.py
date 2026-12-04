@@ -107,6 +107,7 @@ async def run_web_ui_via_api(
             file_contexts=tuple(file_contexts),
             response_format=getattr(args, "response_format", "text"),
             workspace_access=args.os_access,
+            **({"sandbox_policy": admin_config.sandbox} if getattr(getattr(admin_config, "sandbox", None), "enabled", False) else {}),
             **({"skills": skills, "initial_skills": initial_skills}
                if skills.enabled or initial_skills else {}),
         )

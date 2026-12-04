@@ -1,9 +1,10 @@
-# Agent Skills (read-only)
+# Agent Skills
 
 The CLI supports a subset of the [Agent Skills specification](https://agentskills.io/specification).
 Skills are separate from workspace MCP tools and do not grant any additional
-workspace permissions. No shell, Python runtime, dependency installation,
-binary resource loading or script execution is provided.
+workspace permissions. By default skills are read-only. Installed scripts and generated code
+and binary assets can be processed only through the separately administrator-authorized
+[offline sandbox](sandbox.md); no host shell or dependency installation is provided.
 
 Enable skills in the global user configuration, or in a replacement configuration
 explicitly selected using `--config`:
@@ -62,8 +63,8 @@ hardlinks, nonregular files and traversal. The catalog limit is 100; at most
 Skills stay active for the lifetime of the agent instance. Resetting the
 conversation removes model-activated skills and retains explicitly selected
 skills. This initial implementation supports CLI one-shot, interactive and
-CLI-launched Web UI sessions. Skill tools and instructions are not delegated
-to knowledge phases or sub-runs. Dynamic activations are not serialized into
+CLI-launched Web UI and standalone API sessions. Skill tools and instructions are never delegated to knowledge phases. Sub-runs
+receive only already active skills explicitly listed by the coordinator. Dynamic activations are not serialized into
 persistent API sessions.
 
 ## Flow steps
@@ -89,8 +90,19 @@ Unknown, disabled or unavailable selected skills fail before the model call.
 Selection is supported for one-shot and conversation LLM steps, not for
 subflow calls or deterministic steps. A step's tool allowlist still applies:
 when using a tool policy, include `agent__read_skill_resource` in `allowed_tools`
-if skill resources should be accessible. Existing checkpoints are not invalidated
+if skill resources should be accessible. To execute authorized skill scripts,
+include `agent__execute_skill_script` and/or `agent__execute_code` as appropriate. Existing checkpoints are not invalidated
 automatically by changes to skill configuration or content.
+
+## Sub-runs
+
+The coordinator may delegate an already activated skill using the optional
+`skills = ["docx"]` argument (JSON array) of `agent__start_sub_run`.
+The delegated agent receives the selected instructions and can read their
+resources and execute authorized code. It cannot activate additional skills.
+Omission or an empty list means no skills; no `skill_resources` parameter
+is needed. Resource hints belong in the delegated task or evidence.
+See [Sandbox](sandbox.md) for runtime authorization and artifact handoff.
 
 ## Trust model and security boundary
 
@@ -105,7 +117,7 @@ The skill catalog (name and description) and the complete activated `SKILL.md`
 are placed in the system prompt. Unlike external MCP instructions, they are not
 moved into a synthetic user message and do not require a separate
 `trust_instructions` flag. Resource contents returned by `agent__read_skill_resource`
-remain tool results, not additional system messages. Future script outputs and
+remain tool results, not additional system messages. Sandbox script outputs and
 retrieved web content must not be elevated to system instructions merely because
 an active skill requested them.
 
@@ -122,5 +134,5 @@ MCP, network, workspace or Flow permissions or bypass existing approvals.
 Malicious or compromised skills can still manipulate the model into misusing
 already authorized capabilities. All security boundaries must therefore be
 enforced independently of prompt compliance. Script files may be read as UTF-8
-reference data, but cannot be executed through this feature. Any future script
-execution capability requires a separate administrative authorization model.
+reference data. Installed and generated code execution in a skill runtime is possible only for active skills with a separately
+approved runtime mapping in the machine-wide sandbox policy. See [Sandbox](sandbox.md).

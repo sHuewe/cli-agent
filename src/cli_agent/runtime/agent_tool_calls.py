@@ -19,7 +19,8 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, ACTIVATE_SKILL
+from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.evidence_tools import annotate_source_result
@@ -152,22 +153,51 @@ async def process_tool_calls(
             transient_rejections.append((assistant_message, tool_call, tool_message))
             continue
 
-        if isinstance(exposed_name, str) and exposed_name in SKILL_TOOL_NAMES:
+        if isinstance(exposed_name, str) and exposed_name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES:
             callback = getattr(agent, "event_callback", None)
             event_id = tool_call["id"]
             if callback is not None:
                 await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
             status = "success"
             try:
-                if phase != "main" or exposed_name not in {
+                if (phase == "sub" and (exposed_name == ACTIVATE_SKILL
+                        or getattr(agent, "_sub_run_artifact_refs", None) is None)):
+                    raise ValueError("Skill tool is not available in this delegated scope.")
+                if phase not in {"main", "sub"} or exposed_name not in {
                     t["function"]["name"] for t in agent._skill_tools()
                 }:
                     raise ValueError("Skill tool is not available in this phase.")
-                result = agent._skills.call(exposed_name, arguments)
+                if exposed_name in SANDBOX_TOOL_NAMES:
+                    result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
+                    metadata = json.loads(result)
+                    artifacts = metadata["artifacts"]
+                    for item in artifacts:
+                        payload = agent._result_artifacts.read_registered(item["artifact"])
+                        if len(payload) != item["size"]:
+                            raise ValueError("Invalid registered sandbox artifact.")
+                    evidence = getattr(agent, "_evidence_state", None)
+                    if evidence is not None:
+                        source_ref = evidence.register_result(
+                            event_id, tool_name=exposed_name, sandbox_artifacts=artifacts,
+                            sandbox_exit_code=metadata["exit_code"],
+                        )
+                        if source_ref:
+                            result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+                    if metadata["exit_code"] != 0:
+                        status = "error"
+                else:
+                    result = agent._skills.call(exposed_name, arguments)
+                    evidence = getattr(agent, "_evidence_state", None)
+                    if exposed_name == READ_SKILL_RESOURCE and evidence is not None:
+                        source_ref = evidence.register_result(event_id, tool_name=exposed_name)
+                        if source_ref:
+                            result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
             except Exception:
                 # Do not expose host paths from filesystem errors.
                 status = "error"
-                result = "Skill operation failed: invalid, unavailable or unreadable skill/resource."
+                result = ("Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
+                          if exposed_name in SANDBOX_TOOL_NAMES else
+                          "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
@@ -586,6 +616,10 @@ async def process_tool_calls(
                     metadata = json.loads(model_result_text)
                 except (TypeError, ValueError):
                     metadata = None
+            if phase == "sub" and isinstance(metadata, dict) and isinstance(metadata.get("workspace_path"), str):
+                scope = getattr(agent, "_sub_run_artifact_refs", None)
+                if scope is not None:
+                    scope.add(metadata["workspace_path"])
             source_ref = evidence.register_result(
                 tool_call_id, tool_name=str(exposed_name), artifact_metadata=metadata,
             )

@@ -282,6 +282,8 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             knowledge_vector=config.knowledge_vector,
             model_credential_rules=admin.model_credentials,
             workspace_access=args.os_access,
+            **({"sandbox_policy": admin.sandbox} if getattr(getattr(admin, "sandbox", None), "enabled", False) else {}),
+            **({"skills": config.skills} if getattr(getattr(config, "skills", None), "enabled", False) else {}),
         )
         agent.telemetry_config = config.telemetry
         agent.event_callback = session.on_agent_event
