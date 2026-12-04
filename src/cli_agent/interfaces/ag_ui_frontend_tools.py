@@ -10,6 +10,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES
+
 MAX_FRONTEND_TOOLS = 32
 MAX_TOOL_DEFINITION_BYTES = 64 * 1024
 MAX_FRONTEND_RESULTS_BYTES = 256 * 1024
@@ -50,7 +52,7 @@ def normalize_frontend_tools(
             or not all(c.isalnum() or c in "_-" for c in name)
         ):
             raise ValueError("Invalid frontend tool name.")
-        if name in normalized or name in server_names:
+        if name in normalized or name in server_names or name in SKILL_TOOL_NAMES:
             raise ValueError("Duplicate or MCP-colliding tool name.")
         description = item["description"]
         if len(description) > 4096:
