@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from cli_agent.settings.sandbox_config import SandboxConfig, parse_sandbox_config
 from cli_agent.security.mcp_contracts import validate_tool_contract_fingerprint
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig
 from cli_agent.platform.workspace_access import is_reserved_workspace_environment_name
@@ -131,6 +132,7 @@ class AdminConfig:
     model_credentials: tuple[ModelCredentialRule, ...] = ()
     web: WebPolicy = WebPolicy()
     mcp: McpPolicy = McpPolicy()
+    sandbox: SandboxConfig = SandboxConfig()
 
 
 def default_admin_config_file() -> Path:
@@ -448,4 +450,5 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         model_credentials=model_credentials,
         web=WebPolicy(providers=web_providers),
         mcp=McpPolicy(trusted_servers=trusted_servers),
+        sandbox=parse_sandbox_config(values.get("sandbox", {})),
     )
