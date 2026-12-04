@@ -12,8 +12,9 @@ import tarfile
 import uuid
 from dataclasses import dataclass
 from typing import Mapping, Sequence
+from pathlib import Path
 
-from cli_agent.settings.sandbox_config import RuntimeConfig
+from cli_agent.settings.sandbox_config import RuntimeConfig, SandboxConfig
 
 logger = logging.getLogger(__name__)
 MAX_FILE_BYTES = 20_000_000
@@ -124,11 +125,17 @@ class CommandResult:
 class DockerBackend:
     """Fixed local daemon, bounded CLI I/O, no shell or model-selected Docker flags."""
 
+    def __init__(self, executable: str | None = None):
+        self.executable = Path(executable or SandboxConfig().docker_executable)
+        if not self.executable.is_absolute() or ".." in self.executable.parts:
+            raise SandboxError("Docker executable must be an absolute local path.")
+
     async def command(self, *args: str, data: bytes = b"", limit: int = MAX_LOG_BYTES) -> CommandResult:
         endpoint = "npipe:////./pipe/docker_engine" if sys.platform == "win32" else "unix:///var/run/docker.sock"
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("DOCKER_")}
         process = await asyncio.create_subprocess_exec(
-            "docker", "--host", endpoint, *args, env=env,
+            str(self.executable), "--host", endpoint, *args, env=env,
+            cwd=str(self.executable.parent),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -203,7 +210,7 @@ class SandboxRuntime:
         config = container.get("Config") or {}
         image_config = image.get("Config") or {}
         expected_env = dict(e.split("=", 1) for e in image_config.get("Env") or [])
-        expected_env.update(HOME="/tmp", PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
+        expected_env.update(HOME="/tmp")
         actual_env = config.get("Env") or []
         if (
             container.get("Image") != runtime.image
@@ -268,8 +275,7 @@ class SandboxRuntime:
                 "--memory", f"{runtime.memory_mb}m", "--memory-swap", f"{runtime.memory_mb}m",
                 "--cpus", str(runtime.cpus), "--pids-limit", str(runtime.pids),
                 "--log-driver", "none", "--no-healthcheck",
-                "--workdir", "/work", "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1",
-                "--env", "PYTHONUNBUFFERED=1", "--entrypoint", "/bin/sleep",
+                "--workdir", "/work", "--env", "HOME=/tmp", "--entrypoint", "/bin/sleep",
             ]
             for path, opts in tmpfs.items():
                 flags.extend(("--tmpfs", path + ":" + opts))
