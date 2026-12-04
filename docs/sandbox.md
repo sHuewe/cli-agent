@@ -1,8 +1,8 @@
 # Offline sandbox runtime
 
 The Core provides an optional, language-independent container execution
-interface. Its first consumers are installed Agent Skill Python scripts and an
-independently authorized Python code interpreter. Ordinary agent use requires
+interface. Its first consumers are installed Agent Skill scripts and an
+interpreter for generated code in approved runtimes. Ordinary agent use requires
 neither Docker nor a sandbox configuration. The existing Flow Python-script
 subprocess and Code-Validator MCP are unchanged; they can adopt the generic
 runtime separately.
@@ -18,7 +18,7 @@ backend = "docker" # default; use docker-wsl for Windows -> WSL
 # Linux default: /usr/bin/docker
 # Windows default: C:\Program Files\Docker\Docker\resources\bin\docker.exe
 # docker_executable = "/usr/bin/docker"
-# Optional, independent grant for LLM-generated Python:
+# Optional, independent grant for code without a skill:
 code_interpreter = "python-data"
 
 [sandbox.runtimes.python-data]
@@ -97,21 +97,51 @@ credentials or unreviewed host-side configuration.
 Runtimes are reusable across skills. There is deliberately no default skill
 execution grant. A mapping authorizes isolated execution for the skill NAME;
 it is not a signature, script hash pin, or approval of specific script contents.
-Administrators must assume arbitrary Python execution inside the sandbox
-because an installed skill with that name can contain arbitrary code. This is
-separate from the user-controlled trust decision for SKILL.md instructions.
+Administrators must assume arbitrary code execution inside the sandbox:
+both installed scripts and LLM-generated code can use the mapped runtime.
+The distinction between installed and generated code is an API convenience,
+not a security boundary. The runtime can invoke other installed executables
+from within the container; language configuration is a functional selection,
+not an additional isolation mechanism.
+
+Configure one or more interpreters in a runtime:
+
+```toml
+[sandbox.runtimes.office]
+image = "sha256:<complete-local-image-id>"
+memory_mb = 2048
+timeout_seconds = 120
+
+[sandbox.runtimes.office.interpreters]
+python = "/usr/local/bin/python"
+javascript = "/usr/bin/node"
+bash = "/bin/bash"
+
+[sandbox.skills]
+docx = "office"
+pptx = "office"
+```
+
+The legacy singular interpreter setting remains a shorthand for a Python-only
+runtime; it cannot be combined with interpreters. Images must supply the
+configured executables and their dependencies. Python, JavaScript and Bash
+have standard generated source suffixes; other interpreter names can be
+configured if they accept a source file as their first argument.
 
 No model arguments, user config, project config, or skill metadata can select
-an image, executable, resource limits or Docker options. The generic interpreter
-is enabled only by explicitly configuring code_interpreter. It is not exposed
-in Flow steps; explicit selected skills can use their mapped scripts subject to
-the step tool allowlist. Neither sandbox tool is delegated to knowledge phases
-or sub-runs. Existing flows with no selected skills still have no sandbox tools.
+an image, executable, resource limits or Docker options. The general
+code interpreter (without an active skill) is enabled only by explicitly
+configuring code_interpreter. It is not exposed in Flow steps or sub-runs.
+Explicit selected skills can execute both installed scripts and generated code
+in their approved runtimes, subject to step tool allowlists. Knowledge phases
+never receive sandbox tools. Existing flows with no selected skills still
+have no sandbox tools.
 
 ## Agent tools
 
 A skill must already be active and have a runtime mapping before its execution
-tool is offered. Only regular installed .py files below scripts/ are accepted.
+tool is offered. Only regular installed files below scripts/ are accepted. Supply a configured
+language or omit it for recognized .py, .js, .cjs, .mjs, .sh and .bash suffixes.
 
 ```json
 {
@@ -131,7 +161,8 @@ The working directory is /work. Scripts can locate adjacent resources using
 their own __file__ path. Inputs are placed below /work/input. Output files must
 be written below /output. No direct host path is visible.
 
-For generated Python, use agent__execute_python:
+For generated code, use agent__execute_code. Select an active skill (using its
+mapped runtime) or omit skill to use the independently authorized general runtime:
 
 ```json
 {
@@ -139,6 +170,20 @@ For generated Python, use agent__execute_python:
   "inputs": []
 }
 ```
+
+For example, with the office runtime above, a DOCX skill may generate JavaScript:
+
+```json
+{
+  "skill": "docx",
+  "language": "javascript",
+  "code": "const fs = require('fs'); fs.writeFileSync('/output/test.txt', 'hello');",
+  "inputs": []
+}
+```
+
+Generated code can also access the selected skill snapshot under /work/skill.
+The old agent__execute_python spelling is reserved but no longer offered.
 
 Each input has a unique relative name and exactly one of:
 
@@ -173,6 +218,40 @@ There is not yet a direct sandbox-output-to-workspace export tool or generic
 MCP access to in-memory binary sandbox artifacts. The standalone terminal can
 use textual stdout and chain artifact references during the question;
 download publication is intended for the Web UI/API and SDK.
+
+## Sub-runs and evidence
+
+The coordinator delegates already activated skills with the optional skills list
+in agent__start_sub_run:
+
+```json
+{
+  "task": "Create and validate the Word report using the selected evidence.",
+  "skills": ["docx"],
+  "evidence_ids": ["report-data"]
+}
+```
+
+Without skills the delegated agent receives no skill catalog, instructions or
+sandbox tools. With skills it receives exactly the selected SKILL.md instructions
+in its system prompt, the resource reader and any authorized sandbox tools.
+It cannot activate additional skills or access the general code interpreter.
+Hints about resources belong in task or evidence, not a separate contract.
+The existing evidence and sub-run result schemas remain unchanged.
+
+Completed sandbox executions, including nonzero exit codes, receive a
+backend-generated source_ref. The model cites that source in agent__add_evidence
+to record the actual operational result. Multiple registered binary output
+references are carried as trusted source metadata, not model-supplied paths.
+The coordinator sees the promoted evidence and its artifact references under
+source_artifacts. A sub-run can import artifact references from selected
+evidences or artifacts produced within that sub-run; the session registry
+checks ownership and quotas. Existing MCP metadata-only artifacts follow
+the same explicit artifact input rule. No new sub-run result type is needed.
+A failed document creation can be reported as partial with a verified evidence
+of the failure; the existing blocked/failed sub-run promotion rules stay intact.
+Artifact metadata expires with the current question; the evidence statement
+can remain as a historical finding.
 
 ## Security boundary
 
