@@ -411,3 +411,7 @@ Run tests with the locked development environment:
 uv sync --frozen --extra dev
 uv run --frozen python -m pytest
 ```
+
+## Agent Skills
+
+Optional read-only [Agent Skills](docs/skills.md) provide procedural guidance independently of MCP tools. Activate configured skills with `--skill NAME` or let the agent choose them. Script execution is not supported.
