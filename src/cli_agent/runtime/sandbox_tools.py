@@ -116,6 +116,7 @@ class SandboxTools:
         # OS tool availability, excluded paths or flow allowlists.
         if (agent.workspace_access not in {"read", "write"}
                 or "os" not in getattr(agent, "_active_servers", set())
+                or not any(server.built_in and server.name == "os" for server in agent.mcp_servers)
                 or not agent._tool_is_enabled("os__read_file")
                 or not any(t["function"]["name"] == "os__read_file"
                            for t in agent._server_tools.get("os", []))):
