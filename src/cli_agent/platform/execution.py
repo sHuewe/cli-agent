@@ -99,6 +99,7 @@ class OneShotRunOptions:
     # Trusted, literal base-prompt transformations; never a full system message.
     system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     initial_skills: tuple[str, ...] = ()
+    automatic_skills: bool = True
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,7 @@ class ConversationRunOptions:
     # Trusted, literal base-prompt transformations; never a full system message.
     system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     initial_skills: tuple[str, ...] = ()
+    automatic_skills: bool = True
 
 
 @dataclass(frozen=True)
@@ -714,6 +716,8 @@ def prepare_agent(
         **({"sdk_configless": True} if project_config is not None else {}),
         **({"skills": config.skills, "initial_skills": options.initial_skills}
            if config.skills.enabled or options.initial_skills else {}),
+        **({"automatic_skills": False}
+           if not options.automatic_skills and (config.skills.enabled or options.initial_skills) else {}),
     )
     agent.telemetry_config = config.telemetry
     return PreparedAgent(
