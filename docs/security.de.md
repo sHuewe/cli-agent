@@ -133,6 +133,36 @@ Für Ausnahmefälle kann ein Administrator bei einem konkret identifizierten Ser
 
 **Verbleibendes Restrisiko:** Die Trennung von untrusted Referenzdaten verhindert keine semantische Beeinflussung des LLM. Bösartige Web-, Datei-, OKF- oder MCP-Inhalte können versuchen, das Modell zur Nutzung bereits verfügbarer Fähigkeiten zu bewegen. Die technische Sicherheitsgarantie besteht deshalb nicht darin, Prompt Injection vollständig zu verhindern, sondern darin, dass sie keine zusätzlichen Capabilities, Netzwerkziele, Workspace-/Repository-Grenzen oder Approvals erzeugt. Bereits bewusst gewährte Fähigkeiten bleiben innerhalb ihrer jeweiligen technischen Grenzen nutzbar.
 
+### Agent Skills als vertrauenswürdige lokale Instruktionen
+
+**Bewusstes Vertrauensmodell:** Wer einen Skill zur Verwendung installiert und
+freigibt, vertraut dessen Anweisungen. Alle geeigneten Skills in aktivierten,
+explizit konfigurierten Verzeichnissen gelten als vertrauenswürdige
+Instruktionsquellen. Die Auswahl durch das LLM stellt keine neue
+Vertrauensentscheidung dar. Der Skill-Katalog (Name und Beschreibung) und die
+vollständige aktivierte `SKILL.md` werden deshalb grundsätzlich in den
+Systemprompt aufgenommen, ohne ein separates MCP-`trust_instructions`-Flag.
+Gelesene Skill-Ressourcen bleiben Tool-Ergebnisse. Web-Inhalte und etwaige
+zukünftige Skriptausgaben werden nicht zu vertrauenswürdigen Systeminstruktionen.
+
+Die aktuelle Freigabe erfolgt über die vom Benutzer kontrollierte globale
+Konfiguration oder eine explizit mit `--config` ausgewählte Ersatzkonfiguration,
+nicht über die maschinenweite Admin-Policy. Die Workspace-`project.toml` darf
+Skills nicht konfigurieren; Skill-Verzeichnisse dürfen den Workspace nicht
+überlappen. Nur geprüfte Skills in kontrollierten Verzeichnissen sollten
+installiert werden. Die Freigabe eines Verzeichnisses umfasst auch später
+entdeckte Ergänzungen und Aktualisierungen. Es gibt keine Signaturprüfung
+oder Content-Hash-Pinning. Die Pfad- und Leseprüfungen schützen die
+Dateizugriffsgrenze, nicht die Authentizität der Instruktionen.
+
+**Restrisiko:** Bösartige oder kompromittierte Skills können das LLM zur
+Nutzung bereits gewährter Fähigkeiten bewegen. Instruktionsvertrauen erweitert
+keine MCP-, Netzwerk-, Workspace- oder Flow-Berechtigungen und umgeht keine
+Approvals. Diese Grenzen werden weiterhin unabhängig vom LLM technisch
+durchgesetzt. Skriptausführung wird derzeit nicht unterstützt; eine zukünftige
+Ausführung benötigt eine separate administrative Freigabe. Siehe
+[Agent Skills](skills.md).
+
 ### Unkontrollierte Tool-Ausführung / MCP-Identität
 
 **Problem:** Tool-Metadaten und Tool-Aufrufe stammen aus nicht vollständig vertrauenswürdigen Komponenten. Insbesondere externe MCP-Tools sollten nicht ohne eine eigene Freigabegrenze ausgeführt werden. Eine dauerhafte Freigabe darf außerdem nicht allein an den frei wählbaren String `<server>__<tool>` gebunden sein.
