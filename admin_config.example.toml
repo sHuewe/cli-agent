@@ -100,7 +100,12 @@ web_allowed_hosts = []
 # No network, host mounts, runtime downloads or dependency installation.
 # [sandbox]
 # enabled = true
-# docker_executable = "/usr/bin/docker" # absolute local path; platform default if omitted
+# backend = "docker" # default: native Linux or Windows Docker Desktop
+# For native Windows cli-agent with a separate WSL Docker Engine:
+# backend = "docker-wsl"
+# wsl_distribution = "Ubuntu" # required for docker-wsl
+# wsl_executable = 'C:\Windows\System32\wsl.exe' # optional absolute launcher path
+# docker_executable = "/usr/bin/docker" # Linux/WSL path; native Windows uses a Windows path
 # code_interpreter = "python-data" # optional, independent grant for generated code
 # [sandbox.runtimes.python-data]
 # image = "sha256:<complete-local-image-id>"
