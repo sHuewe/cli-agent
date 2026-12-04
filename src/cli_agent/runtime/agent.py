@@ -422,8 +422,12 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         if START_SUB_RUN in available_tool_names:
             parts.append(
                 "Evaluate EARLY whether a demanding portion of the task can be handled " 
-                "efficiently by sub-runs with separate contexts. Align decomposition with "
-                "the current plan. Each sub-run handles exactly ONE analysis stage "
+                "efficiently by sub-runs with separate contexts. For operational tasks, delegate a "
+                "bounded verified deliverable (such as document creation and validation). "
+                "Pass explicitly selected, already activated skills via the skills argument; "
+                "the sub-run can use their resources and authorized sandbox tools. "
+                "Record real execution outcomes and artifact provenance in evidence. Align decomposition with "
+                "the current plan. Each analytical sub-run handles exactly ONE analysis stage "
                 "within ONE plan step, often only a small portion of that step. "
                 "Separate candidate discovery, detailed inspection, and independent "
                 "validation into different sub-runs. Never delegate raw-data retrieval, "
