@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -204,16 +205,28 @@ class McpServerConfig:
 class SkillsConfig:
     enabled: bool = False
     paths: tuple[Path, ...] = ()
+    disabled: tuple[str, ...] = ()
+
+
+def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
+    if (not isinstance(values, list) or any(
+        not isinstance(name, str) or len(name) > 64
+        or re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) is None
+        for name in values
+    ) or len(set(values)) != len(values)):
+        raise ValueError(f"{field} must be a list of unique valid skill names.")
+    return tuple(values)
 
 
 def _skills_config(values: Any) -> SkillsConfig:
-    if not isinstance(values, dict) or set(values) - {"enabled", "paths"}:
+    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled"}:
         raise ValueError("[skills] contains invalid options.")
     enabled = _bool_value(values, "enabled", False, section="skills")
     paths = values.get("paths", [str(application_directory() / "skills")])
     if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
         raise ValueError("skills.paths must be a list of nonempty paths.")
-    return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths))
+    disabled = validate_skill_names(values.get("disabled", []), field="skills.disabled")
+    return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths), disabled)
 
 
 @dataclass(frozen=True)
@@ -719,6 +732,22 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
         )
         overrides = read_project_overrides(workspace)
         if "skills" in overrides:
-            raise ValueError("[skills] may only be configured in the global configuration.")
+            project_skills = overrides["skills"]
+            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled"}:
+                raise ValueError("Project [skills] may only restrict globally configured skills.")
+            if "enabled" in project_skills and project_skills["enabled"] is not False:
+                raise ValueError("Project skills.enabled may only be false.")
+            disabled = validate_skill_names(
+                project_skills.get("disabled", []), field="project skills.disabled",
+            )
+            # Validate the base section before applying restrictions. A project
+            # cannot replace paths, enable skills or remove global exclusions.
+            base_skills = _skills_config(values.get("skills", {}))
+            values["skills"] = {
+                "enabled": base_skills.enabled and project_skills.get("enabled", True),
+                "paths": [str(p) for p in base_skills.paths],
+                "disabled": list(dict.fromkeys((*base_skills.disabled, *disabled))),
+            }
+            overrides = {key: value for key, value in overrides.items() if key != "skills"}
         values = merge_project_overrides(values, overrides)
     return _parse_config_values(values)
