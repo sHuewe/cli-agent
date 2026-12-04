@@ -7,7 +7,7 @@ import pytest
 
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
 from cli_agent.runtime.agent import CliAgent
-from cli_agent.runtime.sandbox_tools import EXECUTE_PYTHON, EXECUTE_SKILL_SCRIPT, SandboxTools, snapshot_skill
+from cli_agent.runtime.sandbox_tools import EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, SandboxTools, snapshot_skill
 from cli_agent.runtime.skills import ACTIVATE_SKILL
 from cli_agent.sandbox.runtime import ExecutionResult, SandboxError
 from cli_agent.security.mcp_result_artifacts import ArtifactError, McpResultArtifacts
@@ -78,7 +78,7 @@ async def test_skill_activation_authorization_and_artifact_chaining(tmp_path):
     fake = FakeRuntime()
     agent._sandbox_tools.runtime = fake
     assert EXECUTE_SKILL_SCRIPT not in tool_names(agent._skill_tools())
-    assert EXECUTE_PYTHON in tool_names(agent._skill_tools())
+    assert EXECUTE_CODE in tool_names(agent._skill_tools())
     with pytest.raises(SandboxError):
         await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
             {"skill": "pdf", "script": "scripts/run.py", "args": []})
@@ -95,8 +95,8 @@ async def test_skill_activation_authorization_and_artifact_chaining(tmp_path):
     assert files["input/data.json"] == b"{}"
     ref = result["artifacts"][0]["artifact"]
     assert agent._result_artifacts.read_registered(ref) == b"\x00\xff"
-    await agent._sandbox_tools.call(agent, EXECUTE_PYTHON,
-        {"code": "print(1)", "inputs": [{"name": "report.pdf", "artifact": ref}]})
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+        {"code": "print(1)", "language": "python", "inputs": [{"name": "report.pdf", "artifact": ref}]})
     assert fake.calls[-1][2]["input/report.pdf"] == b"\x00\xff"
     assert not (workspace / ".cli-agent").exists()
     await agent.close()
@@ -108,8 +108,8 @@ async def test_mcp_metadata_artifact_can_be_consumed_without_model_roundtrip(tmp
     fake = FakeRuntime()
     agent._sandbox_tools.runtime = fake
     ref = agent._result_artifacts.save("large dataset", structured=False)
-    await agent._sandbox_tools.call(agent, EXECUTE_PYTHON, {
-        "code": "print(1)", "inputs": [{"name": "dataset.txt", "artifact": ref}],
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+        "code": "print(1)", "language": "python", "inputs": [{"name": "dataset.txt", "artifact": ref}],
     })
     assert fake.calls[-1][2]["input/dataset.txt"] == b"large dataset"
     await agent.close()
@@ -117,18 +117,18 @@ async def test_mcp_metadata_artifact_can_be_consumed_without_model_roundtrip(tmp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("arguments", [
-    {"code": "print(1)", "runtime": "other"},
-    {"code": "print(1)", "inputs": [{"name": "../x", "text": "x"}]},
-    {"code": "print(1)", "inputs": [{"name": "x", "text": "x", "artifact": "bad"}]},
-    {"code": "print(1)", "inputs": [{"name": "x", "workspace_path": "private.txt"}]},
-    {"code": "print(1)", "inputs": [{"name": "x", "text": "x"}, {"name": "x", "text": "y"}]},
+    {"code": "print(1)", "language": "python", "runtime": "other"},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "../x", "text": "x"}]},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "x", "text": "x", "artifact": "bad"}]},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "x", "workspace_path": "private.txt"}]},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "x", "text": "x"}, {"name": "x", "text": "y"}]},
 ])
 async def test_input_validation_precedes_execution(tmp_path, arguments):
     agent = CliAgent(tmp_path, Model(), (), sandbox_policy=POLICY)
     fake = FakeRuntime()
     agent._sandbox_tools.runtime = fake
     with pytest.raises(SandboxError):
-        await agent._sandbox_tools.call(agent, EXECUTE_PYTHON, arguments)
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, arguments)
     assert not fake.calls
 
 
@@ -179,7 +179,7 @@ async def test_model_loop_executes_python_and_offers_publication_without_mcp(tmp
             if len(self.seen) == 1:
                 return {"role": "assistant", "content": "", "tool_calls": [
                     {"id": "run", "type": "function", "function": {
-                        "name": EXECUTE_PYTHON, "arguments": {"code": "print(1)"},
+                        "name": EXECUTE_CODE, "arguments": {"code": "print(1)", "language": "python"},
                     }},
                 ]}
             return {"role": "assistant", "content": "Done"}
@@ -191,7 +191,7 @@ async def test_model_loop_executes_python_and_offers_publication_without_mcp(tmp
     async with agent:
         assert await agent.ask("Work") == "Done"
         assert len(fake.calls) == 1
-        assert {EXECUTE_PYTHON, PUBLISH_TOOL_NAME} <= tool_names(model.seen[0][1])
+        assert {EXECUTE_CODE, PUBLISH_TOOL_NAME} <= tool_names(model.seen[0][1])
         assert any('"artifacts"' in m.get("content", "") for m in model.seen[1][0])
 
 
