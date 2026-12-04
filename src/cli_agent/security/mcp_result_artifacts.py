@@ -68,6 +68,19 @@ class McpResultArtifacts:
         self._directory_identity: tuple[int, int] | None = None
         self._files: dict[Path, tuple[int, int]] = {}
         self._bytes_written = 0
+        self._memory_files: dict[str, bytes] = {}
+
+    def save_binary_batch(self, files: dict[str, bytes]) -> dict[str, str]:
+        """Register sandbox results without granting workspace write access."""
+        if (len(files) + len(self._memory_files) > 512
+                or any(not isinstance(data, bytes) or len(data) > MAX_ARTIFACT_BYTES
+                       for data in files.values())
+                or self._bytes_written + sum(map(len, files.values())) > MAX_SESSION_ARTIFACT_BYTES):
+            raise ArtifactError("Sandbox artifacts exceed the session quota.")
+        identifiers = {name: "sandbox-artifact/" + uuid.uuid4().hex for name in files}
+        self._memory_files.update({identifiers[name]: data for name, data in files.items()})
+        self._bytes_written += sum(map(len, files.values()))
+        return identifiers
 
     def _ensure_directory(self) -> Path:
         if self._directory is not None:
@@ -190,6 +203,10 @@ class McpResultArtifacts:
         """Read an unchanged artifact owned by this session; reject arbitrary paths."""
         if not isinstance(relative, str):
             raise ArtifactError("Invalid artifact path.")
+        if relative in self._memory_files:
+            return self._memory_files[relative]
+        if relative.startswith("sandbox-artifact/"):
+            raise ArtifactError("Unknown sandbox artifact.")
         path = self.workspace.resolve_direct_path(relative)
         identity = self._files.get(path)
         if identity is None:
@@ -219,6 +236,7 @@ class McpResultArtifacts:
             except (OSError, RuntimeError, ValueError):
                 logger.exception("mcp_result_artifact_cleanup_failed path=%s", path.name)
         self._files.clear()
+        self._memory_files.clear()
         self._bytes_written = 0
 
         if self._directory is not None:
