@@ -106,7 +106,7 @@ SUB_RUN_TOOL = {
                         "agent__add_evidence first with its source_refs, then supply "
                         "the saved finding's id here. Relevant artifacts linked "
                         "to selected findings are forwarded as workspace_path and "
-                        "records_path in source_artifacts. Otherwise omit this field."
+                        "records_path or registered sandbox artifact references in source_artifacts. Otherwise omit this field."
                     ),
                     "items": {"type": "string", "maxLength": 80},
                 },
@@ -271,7 +271,12 @@ async def execute_sub_run(
     # The child has no plan. Its evidence tool schemas must not advertise
     # coordinator plan-step metadata, even after dynamic tool refreshes.
     local._sub_run_no_plan = True
-    local.tool_results = copy.deepcopy(parent.tool_results)
+    # Do not advertise undelegated sandbox sources as candidate evidence.
+    delegated_source_calls = {source["call_id"] for i in ids
+                              for source in parent.evidences[i]["tool_calls"]}
+    local.tool_results = {call_id: copy.deepcopy(source)
+                          for call_id, source in parent.tool_results.items()
+                          if "sandbox_exit_code" not in source or call_id in delegated_source_calls}
     local._next_source_number = parent._next_source_number
     local.evidences = {i: copy.deepcopy(parent.evidences[i]) for i in ids}
     for entry in local.evidences.values():
