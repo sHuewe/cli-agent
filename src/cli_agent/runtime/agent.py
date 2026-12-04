@@ -638,10 +638,6 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             ):
                 tools.append(PUBLISH_TOOL)
         tools.extend(dynamic)
-        if any(t["function"]["name"] in SANDBOX_TOOL_NAMES for t in dynamic) and not any(
-            t["function"]["name"] == PUBLISH_TOOL["function"]["name"] for t in tools
-        ):
-            tools.append(PUBLISH_TOOL)
         if getattr(self, "_flow_tool_allowlist", None) is not None:
             tools = [
                 tool for tool in tools
