@@ -135,6 +135,8 @@ class ConversationMixin:
             )
 
         self.history.clear()
+        if getattr(self, "_skills", None) is not None:
+            self._skills.reset()
         getattr(self, "_sub_runs", []).clear()
         getattr(self, "_cleanup_runs", []).clear()
         self._last_working_messages = []
