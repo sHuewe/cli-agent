@@ -98,6 +98,7 @@ class OneShotRunOptions:
     scoped_mkdir_dirs: tuple[Path, ...] | None = None
     # Trusted, literal base-prompt transformations; never a full system message.
     system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    initial_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class ConversationRunOptions:
     scoped_mkdir_dirs: tuple[Path, ...] | None = None
     # Trusted, literal base-prompt transformations; never a full system message.
     system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    initial_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -710,6 +712,8 @@ def prepare_agent(
         **({"max_additional_knowledge_calls": options.max_additional_knowledge_calls}
            if options.max_additional_knowledge_calls is not None else {}),
         **({"sdk_configless": True} if project_config is not None else {}),
+        **({"skills": config.skills, "initial_skills": options.initial_skills}
+           if config.skills.enabled or options.initial_skills else {}),
     )
     agent.telemetry_config = config.telemetry
     return PreparedAgent(
