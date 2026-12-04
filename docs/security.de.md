@@ -160,7 +160,7 @@ Dateizugriffsgrenze, nicht die Authentizität der Instruktionen.
 Nutzung bereits gewährter Fähigkeiten bewegen. Instruktionsvertrauen erweitert
 keine MCP-, Netzwerk-, Workspace- oder Flow-Berechtigungen und umgeht keine
 Approvals. Diese Grenzen werden weiterhin unabhängig vom LLM technisch
-durchgesetzt. Skriptausführung benötigt eine separate maschinenweite
+durchgesetzt. Die Ausführung mitgelieferter Skripte und generierten Codes benötigt eine separate maschinenweite
 Sandbox-Freigabe pro Skill-Name und bleibt standardmäßig deaktiviert. Die Freigabe
 ist kein Hash-Pinning eines konkreten Skripts. Siehe [Agent Skills](skills.md)
 und [Sandbox](sandbox.md).
@@ -249,7 +249,11 @@ vor dem Start. Dateien werden über begrenzte TAR-Snapshots übertragen, Ausgabe
 vertrauenswürdige Bytes validiert und niemals auf dem Host entpackt. Binäre Ergebnisse bleiben
 als registrierte Artefakte im Speicher; sie verleihen keine Workspace-Schreibberechtigung.
 Workspace-Importe benötigen die aktive OS-Lesefähigkeit und beachten Pfadschutz und Flow-Allowlists.
-Der generische Python-Interpreter steht Flows und Sub-Runs nicht zur Verfügung. Docker ist keine
+Der unabhängige allgemeine Interpreter steht Flows und Sub-Runs nicht zur Verfügung.
+Explizit ausgewählte aktive Skills dürfen mitgelieferte Skripte und generierten Code in ihrer
+zugeordneten Runtime ausführen. Sub-Runs erhalten nur die vom Koordinator ausgewählten
+aktiven Skills und importieren registrierte Artefakte aus übergebenen Evidences oder eigenen
+Tool-Ergebnissen. Docker ist keine
 VM-Sicherheitsgrenze; Daemon-/Kernel-Kompromittierung und fehlgeschlagenes Cleanup bleiben
 Restrisiken. Details: [Sandbox](sandbox.md).
 
