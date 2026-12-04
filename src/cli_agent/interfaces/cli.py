@@ -770,6 +770,7 @@ async def run(args: argparse.Namespace) -> None:
         file_contexts=file_contexts,
         response_format=getattr(args, "response_format", "text"),
         workspace_access=args.os_access,
+        **({"sandbox_policy": admin_config.sandbox} if getattr(getattr(admin_config, "sandbox", None), "enabled", False) else {}),
         **({"skills": config.skills, "initial_skills": tuple(getattr(args, "skill", ()) or ())}
            if config.skills.enabled or getattr(args, "skill", ()) else {}),
     )
