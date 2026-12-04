@@ -13,17 +13,17 @@ PUBLISH_TOOL = {
     "function": {
         "name": PUBLISH_TOOL_NAME,
         "description": (
-            "Offer a previously produced session MCP artifact as a downloadable document. "
+            "Offer a previously produced registered session artifact (MCP or sandbox) as a downloadable document. "
             "For downloadable datasets, complete analysis with Data MCP tools first; "
             "use export_data only for final CSV/JSON/Markdown delivery, then publish "
             "its returned workspace_path. Publishing is not a data-analysis step. "
-            "Only paths from tool-result workspace_path are accepted. The published "
+            "Only registered references from tool-result workspace_path or sandbox artifact fields are accepted. The published "
             "file remains available until the next question or session close."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Verified workspace_path from a prior tool result"},
+                "path": {"type": "string", "description": "Verified workspace_path or artifact reference from a prior tool result"},
                 "filename": {"type": "string", "description": "Safe suggested download filename"}
             },
             "required": ["path", "filename"],
