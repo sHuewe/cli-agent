@@ -106,7 +106,7 @@ web_allowed_hosts = []
 # wsl_distribution = "Ubuntu" # required for docker-wsl
 # wsl_executable = 'C:\Windows\System32\wsl.exe' # optional absolute launcher path
 # docker_executable = "/usr/bin/docker" # Linux/WSL path; native Windows uses a Windows path
-# code_interpreter = "python-data" # optional, independent grant for generated code
+# code_interpreter = "python-data" # optional, independent grant for code without a skill
 # [sandbox.runtimes.python-data]
 # image = "sha256:<complete-local-image-id>"
 # interpreter = "/usr/local/bin/python"
@@ -116,4 +116,11 @@ web_allowed_hosts = []
 # pids = 64
 # storage_mb = 64
 # [sandbox.skills]
-# pdf = "python-data" # explicit grant by skill name; no default runtime
+# pdf = "python-data" # grants installed and generated code in this runtime
+# For multiple languages, use an interpreters table INSTEAD of interpreter:
+# [sandbox.runtimes.office]
+# image = "sha256:<complete-local-image-id>"
+# [sandbox.runtimes.office.interpreters]
+# python = "/usr/local/bin/python"
+# javascript = "/usr/bin/node"
+# bash = "/bin/bash"
