@@ -191,6 +191,9 @@ class SandboxTools:
                 raise SandboxError("Invalid sandbox input value.")
             limit = min(MAX_FILE_BYTES, MAX_TRANSFER_BYTES - total)
             if source == "artifact":
+                scope = getattr(agent, "_sub_run_artifact_refs", None)
+                if scope is not None and value not in scope:
+                    raise SandboxError("Artifact was not delegated or produced in this sub-run.")
                 payload = agent._result_artifacts.read_registered(value)
             elif source == "workspace_path":
                 payload = self._workspace_input(agent, value, limit)
@@ -255,6 +258,9 @@ class SandboxTools:
         self._inputs(agent, arguments.get("inputs", []), files)
         result = await self.runtime.execute(config, argv, files)
         identifiers = agent._result_artifacts.save_binary_batch(result.files)
+        scope = getattr(agent, "_sub_run_artifact_refs", None)
+        if scope is not None:
+            scope.update(identifiers.values())
         return json.dumps({
             "status": "success" if result.exit_code == 0 else "failed",
             "exit_code": result.exit_code, "stdout": result.stdout, "stderr": result.stderr,
