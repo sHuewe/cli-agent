@@ -1,0 +1,196 @@
+# Offline sandbox runtime
+
+The Core provides an optional, language-independent container execution
+interface. Its first consumers are installed Agent Skill Python scripts and an
+independently authorized Python code interpreter. Ordinary agent use requires
+neither Docker nor a sandbox configuration. The existing Flow Python-script
+subprocess and Code-Validator MCP are unchanged; they can adopt the generic
+runtime separately.
+
+## Administrator configuration
+
+Only the machine-wide admin configuration can authorize execution. For example:
+
+```toml
+[sandbox]
+enabled = true
+# Linux default: /usr/bin/docker
+# Windows default: C:\Program Files\Docker\Docker\resources\bin\docker.exe
+# docker_executable = "/usr/bin/docker"
+# Optional, independent grant for LLM-generated Python:
+code_interpreter = "python-data"
+
+[sandbox.runtimes.python-data]
+image = "sha256:<complete-local-image-id>"
+interpreter = "/usr/local/bin/python"
+timeout_seconds = 60
+memory_mb = 1024
+cpus = 1.0
+pids = 64
+storage_mb = 64
+
+[sandbox.skills]
+pdf = "python-data"
+data-analysis = "python-data"
+```
+
+The example image ID must be replaced with a real 64-hex-character local
+image ID. The runtime never pulls, builds or installs dependencies. An
+administrator prepares a Linux image containing the desired interpreter,
+libraries, /bin/sleep and /bin/tar; images declaring VOLUME are rejected.
+For instance, an administrator could prepare a Python image separately and
+obtain its ID with:
+
+```bash
+docker image inspect python:3.13-slim --format '{{.Id}}'
+```
+
+The Docker CLI executable is an absolute administrator-controlled local path,
+not a PATH-resolved command. The first backend uses the local Docker daemon
+(Unix socket /var/run/docker.sock on Linux, Docker Engine named pipe on Windows
+with Linux containers). A separate WSL invocation backend, remote daemons and
+rootless custom socket endpoints are not currently supported. The Docker
+daemon, executable, image and host-side administrative setup are trusted and
+must not contain credentials or unreviewed host-side configuration.
+
+Runtimes are reusable across skills. There is deliberately no default skill
+execution grant. A mapping authorizes isolated execution for the skill NAME;
+it is not a signature, script hash pin, or approval of specific script contents.
+Administrators must assume arbitrary Python execution inside the sandbox
+because an installed skill with that name can contain arbitrary code. This is
+separate from the user-controlled trust decision for SKILL.md instructions.
+
+No model arguments, user config, project config, or skill metadata can select
+an image, executable, resource limits or Docker options. The generic interpreter
+is enabled only by explicitly configuring code_interpreter. It is not exposed
+in Flow steps; explicit selected skills can use their mapped scripts subject to
+the step tool allowlist. Neither sandbox tool is delegated to knowledge phases
+or sub-runs. Existing flows with no selected skills still have no sandbox tools.
+
+## Agent tools
+
+A skill must already be active and have a runtime mapping before its execution
+tool is offered. Only regular installed .py files below scripts/ are accepted.
+
+```json
+{
+  "skill": "pdf",
+  "script": "scripts/fill.py",
+  "args": ["/work/input/form.pdf", "/work/input/values.json", "/output/result.pdf"],
+  "inputs": [
+    {"name": "form.pdf", "workspace_path": "form.pdf"},
+    {"name": "values.json", "text": "{\"field\":\"value\"}"}
+  ]
+}
+```
+
+The tool name is agent__execute_skill_script. The complete bounded skill
+snapshot, including binary assets and reference files, is under /work/skill.
+The working directory is /work. Scripts can locate adjacent resources using
+their own __file__ path. Inputs are placed below /work/input. Output files must
+be written below /output. No direct host path is visible.
+
+For generated Python, use agent__execute_python:
+
+```json
+{
+  "code": "import pathlib; pathlib.Path('/output/result.txt').write_text('hello')",
+  "inputs": []
+}
+```
+
+Each input has a unique relative name and exactly one of:
+
+- text: UTF-8 data passed explicitly by the model.
+- artifact: an exact current-question registered reference returned by an MCP
+  metadata-only result or a previous sandbox call.
+- workspace_path: explicit regular file imported using the current built-in
+  OS read capability, workspace access, exclusions, and protected-path policy.
+  The OS server and its read tool must be active and allowed by any step policy.
+
+No automatic workspace snapshot is taken. In particular, workspace access
+"none" still permits local computations and already registered in-memory
+sandbox artifacts, not arbitrary workspace imports. No arbitrary host
+directory, remote URL, or user-specified output destination is accepted.
+
+The result includes exit_code, stdout, stderr and metadata-only artifact
+references (name, artifact, size). Nonzero exit codes do not export partial
+files. The model can pass an artifact reference as the next call's input
+without reading the bytes. The existing agent__publish_artifact tool can
+publish that reference as a download in the API/Web UI or SDK. For example:
+
+```json
+{"path": "sandbox-artifact/<returned-id>", "filename": "result.pdf"}
+```
+
+Sandbox files are registered in memory in the existing Core session artifact
+registry; they never create files in the real workspace implicitly. MCP
+metadata-only artifacts remain in their existing workspace-backed registry
+and are accepted by the same input mechanism. Artifacts expire on the next
+regular question, reset or session close, just as existing MCP artifacts do.
+There is not yet a direct sandbox-output-to-workspace export tool or generic
+MCP access to in-memory binary sandbox artifacts. The standalone terminal can
+use textual stdout and chain artifact references during the question;
+download publication is intended for the Web UI/API and SDK.
+
+## Security boundary
+
+Each execution creates a fresh Linux container from an approved local image ID
+with --pull never. The Core checks its effective configuration before starting:
+
+- Network none; no host bind mounts, image-declared volumes or Docker socket.
+- Non-root user 65532:65532; all capabilities dropped; no-new-privileges;
+  no privileged mode, host IPC/PID or device access.
+- Read-only root filesystem; bounded tmpfs at /work, /output and /tmp.
+  These tmpfs mounts are nosuid,nodev,noexec.
+- CPU, memory including swap, PID and wall-clock limits; no persistent Docker
+  logging. Captured stdout and stderr are separately limited.
+- No host environment values are forwarded into the container; image-defined
+  environment plus fixed HOME is checked. Docker's own managed internal
+  mounts/devices and loopback are not arbitrary host bind mounts.
+
+The Core sends regular file bytes as an in-memory TAR through the fixed
+Docker CLI; it never binds the workspace or skill root. Output TARs are treated
+as untrusted data and never extracted onto the host. Only bounded regular file
+bytes are registered, with checks against traversal, duplicate entries,
+symlinks, hardlinks, special files, and quotas. Paths use a conservative
+ASCII relative-name format; hidden files and link-containing skill trees are
+not accepted for execution. Per-file limit: 20 MB, total transfer: 32 MB,
+archive limit: 36 MB, file/entry limit: 512, stdout/stderr: 64 KB each.
+The session artifact registry has a combined 200 MB quota and 512 in-memory
+artifact limit.
+
+The container is forcibly removed after each execution, including ordinary
+errors, timeouts and cancellation. If the daemon is unavailable or cleanup
+fails, the operation reports failure and a container may remain; operators
+can identify it by the cli-agent-sandbox- name prefix. A malicious script can
+still generate misleading results and can race its own output files within
+the disposable container. Outputs remain untrusted tool results.
+
+Docker is a practical isolation layer, not a VM-grade security guarantee.
+Linux containers share a kernel, and the Core's connection to the Docker
+daemon is privileged. Kernel, daemon, runtime image and host compromise are
+outside the isolation guarantee. The administrator must patch and constrain
+the daemon. Do not configure this capability on hosts where the resulting
+residual risk is unacceptable.
+
+## Reuse and tests
+
+The generic SandboxRuntime.execute(runtime, argv, files) consumes a validated
+administrator runtime, an internal host-chosen absolute argv and a mapping of
+relative names to bytes. It returns an ExecutionResult. It has no dependencies
+on SkillManager, MCP, workspace policy, Flow or the LLM. Only trusted host
+adapters can supply argv; this interface is not a model-facing generic command
+tool.
+
+Unit tests exercise configuration, sandbox policy inspection, archive
+validation, artifact ownership, tool availability and data transfer with
+fake Docker backends. A real Docker test is explicitly opt-in:
+
+```bash
+export CLI_AGENT_SANDBOX_TEST_IMAGE="$(docker image inspect python:3.13-slim --format '{{.Id}}')"
+uv run --frozen --extra dev python -m pytest tests/test_sandbox_runtime.py -q
+```
+
+Prepare the image before running this command. No test or runtime code
+automatically downloads images.
