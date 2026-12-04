@@ -16,6 +16,7 @@ from mcp import ClientSession
 
 from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer, _normalize_mcp_url
 from cli_agent.runtime.agent_conversation import ConversationMixin
+from cli_agent.runtime.skills import SkillManager, ACTIVATE_SKILL, SKILL_TOOL_NAMES
 from cli_agent.runtime.knowledge_trace import trace_observe
 from cli_agent.runtime.context_dumps import ContextDumpMixin, MAX_DUMP_FILENAME_BYTES, MAX_LEGACY_WINDOWS_DUMP_PATH_CHARS, DUMP_PREFIX_HASH_HEX_CHARS
 from cli_agent.context.agent_knowledge import (
@@ -29,7 +30,7 @@ from cli_agent.state.agent_permissions import WRITE_TOOLS
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_SYSTEM_PROMPT, HYBRID_OKF_KNOWLEDGE_PROMPT, CHROMA_KNOWLEDGE_PROMPT
 from cli_agent.context.knowledge_vector import VectorKnowledgeSession, source_root, db_path
 from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, ToolRoute, UserMessageCallback
-from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig
+from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig
 from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
@@ -130,8 +131,10 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = 2, evidence_enabled: bool = True, sub_runs_enabled: bool = True) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = 2, evidence_enabled: bool = True, sub_runs_enabled: bool = True, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = ()) -> None:
         self.workspace_directory = workspace_directory.resolve()
+        self._skills = SkillManager(skills.paths if skills and skills.enabled else (), self.workspace_directory)
+        self._skills.initialize(initial_skills)
         for name, value in (("evidence_enabled", evidence_enabled), ("sub_runs_enabled", sub_runs_enabled)):
             if type(value) is not bool:
                 raise ValueError(f"{name} must be a boolean.")
@@ -384,6 +387,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         available_tool_names = [
             tool["function"]["name"]
             for tool in self._model_tools()
+            if tool["function"]["name"] not in SKILL_TOOL_NAMES
         ]
         parts = [
             self.base_system_prompt,
@@ -576,6 +580,14 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         logger.info("okf_enabled enabled=%s", enabled)
         return was_enabled != enabled
 
+    def _skill_tools(self) -> list[dict[str, Any]]:
+        manager = getattr(self, "_skills", None)
+        return [t for t in manager.tools() if self._tool_is_enabled(t["function"]["name"])] if manager else []
+
+    def _skill_prompt_section(self) -> str:
+        manager = getattr(self, "_skills", None)
+        return manager.prompt_section(can_activate=self._tool_is_enabled(ACTIVATE_SKILL)) if manager else ""
+
     def _model_tools(self) -> list[dict[str, Any]]:
         # Assemble internal capabilities based on active, session-enabled MCP
         # tools before applying a Flow step's allowlist. Otherwise an
@@ -600,6 +612,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             if self._evidence_state is not None:
                 tools.extend(self._evidence_state.tool_definitions())
             tools.append(PUBLISH_TOOL)
+        tools.extend(self._skill_tools())
         if getattr(self, "_flow_tool_allowlist", None) is not None:
             tools = [
                 tool for tool in tools
