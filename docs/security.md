@@ -80,6 +80,32 @@ Synthetic reference context is not persisted to `self.history`. The real current
 
 **Residual risk:** Textual separation cannot prevent all semantic model manipulation. Malicious web/file/OKF/MCP content may try to make the model use **already granted** capabilities. The technical guarantee is not that prompt injection becomes impossible, but that it does not create permissions, network destinations, workspace/repository access or approvals beyond the deterministic bounds already in place.
 
+### Agent Skills as trusted local instructions
+
+**Intentional trust model:** Whoever installs a skill and enables it for use
+explicitly trusts its instructions. All eligible skills in enabled, explicitly
+configured roots are trusted instruction sources. Model-selected activation
+does not create that trust. The skill catalog (name and description) and the
+complete activated `SKILL.md` therefore enter the system prompt, without the
+separate MCP `trust_instructions` flag. Resource reads remain tool results.
+Web content and any future script output are not trusted system instructions.
+
+The current configuration is user-controlled (default global configuration or
+an explicit `--config` replacement), not machine-wide admin policy. The workspace
+`project.toml` can only restrict skills (`enabled = false` or a list of disabled
+names), never enable them or select new roots. Roots must not overlap the workspace.
+Only reviewed skills in controlled directories should be installed; an enabled
+root trusts subsequently discovered additions and updates as well. There is
+no signature or content-hash pinning. Filesystem containment and bounded reads
+protect the access boundary, not the authenticity of instructions.
+
+**Residual risk:** A malicious or compromised skill may manipulate the model
+into using already granted capabilities. Instruction trust does not authorize
+additional MCP tools, network destinations, workspace access, Flow capabilities
+or approval bypasses. Those boundaries remain independently enforced.
+There is currently no skill script execution; any future execution requires
+a separate administrative authorization model. See [Agent Skills](skills.md).
+
 ### Tool execution and MCP identity
 
 External MCP tools require explicit interactive approval by default. Permanent administrator auto-approvals are scoped to `[[mcp.trusted_servers]]` and server identity: for HTTP, name, transport, full normalized endpoint and headers must match policy; for stdio, launch identity comes from the trusted profile. A pinned tool-contract SHA-256 includes native name, model-visible description and complete `inputSchema`. Drift returns execution to interactive approval.

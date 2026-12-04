@@ -451,8 +451,9 @@ def test_paused_approval_sessions_are_actionable_in_sessions_dialog():
 @pytest.mark.parametrize("os_access", ["read", "write"])
 @pytest.mark.parametrize("telemetry_enabled", [False, True])
 @pytest.mark.parametrize("evidence_enabled, sub_runs_enabled", [(True, True), (True, False), (False, True), (False, False)])
+@pytest.mark.parametrize("skills_mode", ["legacy", "enabled"])
 async def test_cli_embedded_ui_startup_configuration_and_cleanup(
-    monkeypatch, tmp_path, os_access, telemetry_enabled, evidence_enabled, sub_runs_enabled,
+    monkeypatch, tmp_path, os_access, telemetry_enabled, evidence_enabled, sub_runs_enabled, skills_mode,
 ):
     """Exercise the real --with-web-ui startup path without a networked LLM."""
     import sys
@@ -569,6 +570,10 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
         mcp_servers=(SimpleNamespace(name="os"),),
         okf=None, knowledge_vector=None,
     )
+    if skills_mode == "enabled":
+        from cli_agent.settings.config import SkillsConfig
+        cfg.skills = SkillsConfig(enabled=True, paths=(tmp_path / "global-skills",))
+        args.skill = ["development", "review"]
     admin = SimpleNamespace(
         network=object(), model_credentials=(),
         web=SimpleNamespace(providers=()), mcp=object(),
@@ -590,6 +595,12 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     assert created[0].kwargs["agent_timezone"] == "Europe/Berlin"
     assert created[0].kwargs["evidence_enabled"] is evidence_enabled
     assert created[0].kwargs["sub_runs_enabled"] is sub_runs_enabled
+    if skills_mode == "enabled":
+        assert created[0].kwargs["skills"] == cfg.skills
+        assert created[0].kwargs["initial_skills"] == ("development", "review")
+    else:
+        assert "skills" not in created[0].kwargs
+        assert "initial_skills" not in created[0].kwargs
     assert created[0].telemetry_config == cfg.telemetry
     assert telemetry_started == [cfg.telemetry]
     assert created[0].event_callback == preapprovals[0][1].__self__.on_agent_event

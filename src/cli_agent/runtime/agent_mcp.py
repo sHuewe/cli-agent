@@ -15,6 +15,7 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 from cli_agent.security.mcp_path_policy import write_path_policy
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.context.agent_knowledge import EXPECTED_KNOWLEDGE_TOOLS
 from cli_agent.state.agent_types import ServerConfig, ToolRoute, _RuntimeMcpServerConfig
 from cli_agent.settings.config import McpServerConfig
@@ -258,7 +259,7 @@ class McpLifecycleMixin:
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
                 # before committing routes, tool definitions or identity state.
-                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME}:
+                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME} | SKILL_TOOL_NAMES:
                     raise RuntimeError(
                         f"MCP tool name {exposed_name!r} is reserved for an "
                         "internal agent tool."

@@ -57,6 +57,7 @@ class FlowStep:
     json_restart_attempts: int = 0
     tool_policy: dict[str, Any] | None = None
     system_prompt: FlowSystemPrompt | None = None
+    skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

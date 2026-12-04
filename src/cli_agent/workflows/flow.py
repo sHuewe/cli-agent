@@ -21,7 +21,7 @@ from typing import Any, Callable
 from cli_agent import __version__
 from cli_agent.interfaces.cli import _show_mcp_user_message, approve_tool_call
 from cli_agent.settings.admin_config import AdminConfig, load_admin_config
-from cli_agent.settings.config import AppConfig, default_config_file, load_config
+from cli_agent.settings.config import AppConfig, default_config_file, load_config, validate_skill_names
 from cli_agent.platform.execution import (
     ApprovalCallback,
     ExecutionDependencies,
@@ -1442,6 +1442,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         "json_restart_attempts",
         "approve_tools",
         "tool_policy",
+        "skills",
         "vars",
         "foreach",
         "conversation_items",
@@ -1498,6 +1499,13 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 "not contain dynamic flow placeholders."
             )
         prompt_value = raw.get("prompt_file")
+        skills = validate_skill_names(raw.get("skills", []), field=f"steps[{index}].skills")
+        if len(skills) > 8:
+            raise ValueError(f"steps[{index}].skills permits at most 8 active skills.")
+        if "skills" in raw and (child_flow is not None or any(
+            raw.get(name) is not None for name in ("python_script", "json_operation", "filesystem_operation")
+        )):
+            raise ValueError("skills can only be configured on LLM steps, not deterministic or subflow steps.")
         if {"system_prompt_file", "system_prompt_mode"} & raw.keys() and any(
             raw.get(name) is not None
             for name in ("python_script", "json_operation", "filesystem_operation")
@@ -2623,6 +2631,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 excluded_paths=step_excluded_paths,
                 when=when,
                 system_prompt=step_system_prompt,
+                skills=skills,
             )
         )
 
@@ -6133,6 +6142,8 @@ async def _execute_model_iteration(
                         excluded_paths=excluded_paths,
                         dump_file_prefix=dump_file_prefix,
                         system_prompt_layers=system_prompt_layers,
+                        initial_skills=step.skills,
+                        automatic_skills=False,
                     ),
                     dependencies=context.dependencies,
                 )
@@ -6162,6 +6173,8 @@ async def _execute_model_iteration(
                         excluded_paths=excluded_paths,
                         dump_file_prefix=dump_file_prefix,
                         system_prompt_layers=system_prompt_layers,
+                        initial_skills=step.skills,
+                        automatic_skills=False,
                     ),
                     dependencies=context.dependencies,
                 )

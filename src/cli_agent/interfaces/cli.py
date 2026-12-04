@@ -193,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--approve-tool", action="append", default=[], metavar="TOOL", help="Pre-approve one exact exposed tool name for this process run; repeat for multiple tools.")
     parser.add_argument("--add-web-context", action="append", default=[], metavar="URL", help="Load a web URL before processing the prompt; repeat for multiple URLs.")
     parser.add_argument("--with-web-ui", action="store_true", help="Run interactive mode in a localhost-only browser UI. Requires the optional web extra.")
+    parser.add_argument("--skill", action="append", default=[], metavar="NAME", help="Activate a configured Agent Skill; repeat for multiple skills.")
     parser.add_argument("--debug", action="store_true", help="Show a complete traceback when an error occurs")
     return parser
 
@@ -720,6 +721,7 @@ async def run(args: argparse.Namespace) -> None:
                 add_web_context=tuple(getattr(args, "add_web_context", ()) or ()),
                 approval_callback=approval_callback,
                 user_message_callback=_show_mcp_user_message,
+                initial_skills=tuple(getattr(args, "skill", ()) or ()),
                 prepared_file_contexts=file_contexts,
                 prepared_output_target=output_target,
                 excluded_paths=tuple(getattr(args, "exclude_path", ()) or ()),
@@ -768,6 +770,8 @@ async def run(args: argparse.Namespace) -> None:
         file_contexts=file_contexts,
         response_format=getattr(args, "response_format", "text"),
         workspace_access=args.os_access,
+        **({"skills": config.skills, "initial_skills": tuple(getattr(args, "skill", ()) or ())}
+           if config.skills.enabled or getattr(args, "skill", ()) else {}),
     )
     agent.telemetry_config = config.telemetry
 

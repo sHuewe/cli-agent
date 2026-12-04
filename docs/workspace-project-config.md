@@ -77,6 +77,24 @@ at runtime, not merely omitted from the tool list. Existing MCP permissions
 and Flow tool policies still apply. Custom system prompts and external MCP
 instructions are not rewritten.
 
+### Agent Skills
+
+The project may restrict, but never expand, globally configured skills:
+
+```toml
+[skills]
+enabled = false
+# Alternatively, keep skills enabled and exclude specific names:
+# disabled = ["pdf", "data-analysis"]
+```
+
+Only `enabled = false` and `disabled` are accepted in the project table.
+Global and project exclusions are combined. `enabled = true`, new paths and
+other options are rejected. Disabled skills are unavailable even via explicit
+activation. An explicit `--config` still replaces the global configuration;
+the machine-wide administrator policy remains in effect. See
+[Agent Skills](skills.md) for the local instruction trust model.
+
 ### Workspace access and checkpoints
 
 The prompt file and `project.toml` are read by the **host-side configuration

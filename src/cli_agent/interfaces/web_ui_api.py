@@ -34,7 +34,7 @@ async def run_web_ui_via_api(
     from cli_agent.interfaces.agent_api import API_HOST, AgentApiService, create_app
     from cli_agent.interfaces.session_persistence import SessionPersistence
     from cli_agent.interfaces.cli import build_preapproval_callback
-    from cli_agent.settings.config import McpServerConfig, TelemetryConfig, default_config_file
+    from cli_agent.settings.config import McpServerConfig, SkillsConfig, TelemetryConfig, default_config_file
     from cli_agent.platform.telemetry import configure_telemetry
     from cli_agent.context.file_context import ContextFileCliAgent
     from cli_agent.models.model_factory import create_model_client
@@ -76,6 +76,9 @@ async def run_web_ui_via_api(
         if args.os_access == "write" else None
     )
 
+    skills = getattr(config, "skills", SkillsConfig())
+    initial_skills = tuple(getattr(args, "skill", ()) or ())
+
     def factory(session):
         client = create_model_client(
             config.model, network=admin_config.network,
@@ -104,6 +107,8 @@ async def run_web_ui_via_api(
             file_contexts=tuple(file_contexts),
             response_format=getattr(args, "response_format", "text"),
             workspace_access=args.os_access,
+            **({"skills": skills, "initial_skills": initial_skills}
+               if skills.enabled or initial_skills else {}),
         )
         agent.telemetry_config = telemetry_config
         agent.event_callback = session.on_agent_event

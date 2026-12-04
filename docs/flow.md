@@ -454,3 +454,23 @@ and MCP security policies remain unchanged.
 ### Regenerating schema-invalid checkpoints
 
 Run `cli-agent-flow run flow.toml --delete-invalid-checkpoints` (alias: `--delete-invalide-checkpoints`) to delete and regenerate existing JSON step checkpoints that fail the current effective `output_schema`. Valid checkpoints are reused, including individual foreach iterations. Skipped steps are not modified. The option does not delete unreadable or malformed JSON, unrelated files, or compact completion markers, and does not change the normal overwrite policy or invalidate otherwise schema-valid downstream outputs. Without the flag, a schema mismatch remains an error.
+
+## Step-local Agent Skills
+
+An LLM step can select trusted, globally configured [Agent Skills](skills.md):
+
+```toml
+[[steps]]
+id = "review"
+prompt_file = "review.md"
+skills = ["development", "review"]
+```
+
+No skills are activated or advertised unless the step explicitly declares them.
+Automatic activation is disabled for Flow runs. The same selection applies to
+all iterations and conversation turns of that step, but is not inherited by
+other steps or nested flows. Missing or disabled skills fail before the model
+call. Deterministic steps and subflow invocation steps cannot declare skills.
+With an explicit tool policy, allow `agent__read_skill_resource` if needed.
+Existing checkpoint reuse is unchanged; remove stale checkpoints explicitly
+when changing skill instructions or selection.
