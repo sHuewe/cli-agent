@@ -176,3 +176,72 @@ prompt_file = "work.md"
     flow = load_flow(Path("flow.toml"), workspace=tmp_path)
     write(tmp_path, "system.md", "Changed")
     assert flow.system_prompt.text == "Literal {{var:value}} and " + "$" + "{item.value}"
+
+
+
+def test_flow_step_skill_selection_is_explicit_and_local(tmp_path, monkeypatch):
+    write(tmp_path, "work.md", "Work")
+    write(tmp_path, "parent.toml", '''
+version = 1
+[[steps]]
+id = "normal"
+prompt_file = "work.md"
+skills = ["development", "review"]
+[[steps]]
+id = "child"
+flow = "child.toml"
+[[steps]]
+id = "after"
+prompt_file = "work.md"
+''')
+    write(tmp_path, "child.toml", '''
+version = 1
+result = "steps.verify.output"
+[[steps]]
+id = "verify"
+prompt_file = "work.md"
+conversation_items = ["one", "two"]
+skills = ["review"]
+[[steps]]
+id = "plain"
+prompt_file = "work.md"
+skills = []
+''')
+    calls = []
+
+    async def fake(options, *, dependencies=None):
+        calls.append((options.initial_skills, options.automatic_skills))
+        return SimpleNamespace(answer="done", web_context_statuses=())
+
+    monkeypatch.setattr(flow_module, "run_once", fake)
+    monkeypatch.setattr(flow_module, "run_conversation", fake)
+    flow = load_flow(Path("parent.toml"), workspace=tmp_path)
+    assert flow.steps[0].skills == ("development", "review")
+    assert flow.steps[2].skills == ()
+    asyncio.run(run_flow(flow, workspace=tmp_path))
+    assert calls == [
+        (("development", "review"), False),
+        (("review",), False),
+        ((), False),
+        ((), False),
+    ]
+
+
+@pytest.mark.parametrize("setting", [
+    'skills = "development"', 'skills = ["development", "development"]',
+    'skills = ["../development"]', 'skills = ["$' + '{item.name}"]',
+    'skills = [1]', 'skills = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]',
+])
+def test_flow_rejects_invalid_skill_selection(tmp_path, setting):
+    write(tmp_path, "work.md", "Work")
+    write(tmp_path, "flow.toml",
+          'version = 1\n[[steps]]\nid = "work"\nprompt_file = "work.md"\n' + setting + "\n")
+    with pytest.raises(ValueError, match="skills"):
+        load_flow(Path("flow.toml"), workspace=tmp_path)
+
+
+def test_subflow_cannot_declare_skills(tmp_path):
+    write(tmp_path, "flow.toml",
+          'version = 1\n[[steps]]\nid = "child"\nflow = "child.toml"\nskills = ["review"]\n')
+    with pytest.raises(ValueError, match="skills"):
+        load_flow(Path("flow.toml"), workspace=tmp_path)
