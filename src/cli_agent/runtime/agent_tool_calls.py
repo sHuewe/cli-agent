@@ -19,7 +19,7 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, ACTIVATE_SKILL
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
@@ -160,6 +160,9 @@ async def process_tool_calls(
                 await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
             status = "success"
             try:
+                if (phase == "sub" and (exposed_name == ACTIVATE_SKILL
+                        or getattr(agent, "_sub_run_artifact_refs", None) is None)):
+                    raise ValueError("Skill tool is not available in this delegated scope.")
                 if phase not in {"main", "sub"} or exposed_name not in {
                     t["function"]["name"] for t in agent._skill_tools()
                 }:
