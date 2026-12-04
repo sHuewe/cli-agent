@@ -166,6 +166,12 @@ class DockerBackend:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            # Drain bounded pipe buffers after killing the CLI; otherwise wait()
+            # can hang when a pipe was paused at its high-water mark.
+            async def discard(stream):
+                while await stream.read(65536):
+                    pass
+            await asyncio.gather(discard(process.stdout), discard(process.stderr))
             await process.wait()
 
 
@@ -206,6 +212,7 @@ class SandboxRuntime:
             or config.get("Cmd") != ["86400"]
             or config.get("WorkingDir") != "/work"
             or config.get("Volumes")
+            or (config.get("Healthcheck") or {}).get("Test", ["NONE"]) != ["NONE"]
             or len(actual_env) != len(expected_env)
             or dict(e.split("=", 1) for e in actual_env) != expected_env
             or host.get("NetworkMode") != "none"
@@ -220,7 +227,9 @@ class SandboxRuntime:
             or host.get("Binds") or host.get("Devices") or host.get("DeviceRequests")
             or host.get("DeviceCgroupRules") or host.get("VolumesFrom")
             or host.get("Mounts") or host.get("PortBindings") or host.get("PublishAllPorts")
-            or host.get("PidMode") == "host" or host.get("IpcMode") == "host"
+            or host.get("PidMode") not in {"", "private", None}
+            or host.get("IpcMode") != "private"
+            or (host.get("LogConfig") or {}).get("Type") != "none"
             or host.get("UTSMode") == "host" or host.get("UsernsMode") == "host"
             or host.get("Memory") != runtime.memory_mb * 1024**2
             or host.get("MemorySwap") != runtime.memory_mb * 1024**2
@@ -267,11 +276,11 @@ class SandboxRuntime:
             self._verify(self._inspect(await self._checked("inspect", name, limit=1_000_000)),
                          image, runtime, tmpfs)
             await self._checked("start", name)
-            await self._checked("exec", "-i", name, "tar", "-C", "/work", "-xf", "-", data=archive)
+            await self._checked("exec", "-i", name, "/bin/tar", "-C", "/work", "-xf", "-", data=archive)
             result = await self.backend.command("exec", name, *argv)
             output = {}
             if result.code == 0:
-                raw = await self._checked("exec", name, "tar", "-C", "/output", "-cf", ".", limit=MAX_ARCHIVE_BYTES)
+                raw = await self._checked("exec", name, "tar", "-C", "/output", "-cf", "-", ".", limit=MAX_ARCHIVE_BYTES)
                 output = unpack_outputs(raw)
             return ExecutionResult(result.code, result.stdout.decode("utf-8", "replace"),
                                    result.stderr.decode("utf-8", "replace"), output)
