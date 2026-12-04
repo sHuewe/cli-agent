@@ -59,6 +59,133 @@ def test_config_rejects_unsafe_or_unknown_values(value):
         parse_sandbox_config(value)
 
 
+def test_backend_default_and_native_linux(monkeypatch):
+    from cli_agent.settings import sandbox_config
+    from cli_agent.sandbox import runtime
+    monkeypatch.setattr(sandbox_config, "_host_platform", lambda: "linux")
+    monkeypatch.setattr(runtime, "_host_platform", lambda: "linux")
+    policy = parse_sandbox_config({})
+    assert policy.backend == "docker"
+    assert policy.docker_executable == "/usr/bin/docker"
+    assert DockerBackend().command_prefix == (
+        "/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
+    )
+
+
+def test_native_windows_docker_desktop(monkeypatch):
+    from cli_agent.settings import sandbox_config
+    from cli_agent.sandbox import runtime
+    monkeypatch.setattr(sandbox_config, "_host_platform", lambda: "win32")
+    monkeypatch.setattr(runtime, "_host_platform", lambda: "win32")
+    policy = parse_sandbox_config({"backend": "docker"})
+    backend = DockerBackend(policy.docker_executable)
+    assert backend.command_prefix == (
+        r"C:\Program Files\Docker\Docker\resources\bin\docker.exe",
+        "--host", "npipe:////./pipe/docker_engine",
+    )
+
+
+def test_wsl_transport_is_explicit_and_propagated(monkeypatch):
+    from cli_agent.settings import sandbox_config
+    from cli_agent.runtime.sandbox_tools import SandboxTools
+    monkeypatch.setattr(sandbox_config, "_host_platform", lambda: "win32")
+    policy = parse_sandbox_config({
+        "enabled": True, "backend": "docker-wsl", "wsl_distribution": "Ubuntu 24.04",
+    })
+    backend = SandboxTools(policy).runtime.backend
+    assert policy.docker_executable == "/usr/bin/docker"
+    assert backend.command_prefix == (
+        r"C:\Windows\System32\wsl.exe", "--distribution", "Ubuntu 24.04",
+        "--cd", "/", "--exec", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin",
+        "HOME=/nonexistent", "/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
+    )
+    assert backend.cwd == r"C:\Windows\System32"
+    custom = parse_sandbox_config({
+        "backend": "docker-wsl", "wsl_distribution": "Ubuntu",
+        "docker_executable": "/opt/docker/bin/docker",
+        "wsl_executable": r"D:\Windows\System32\wsl.exe",
+    })
+    prefix = SandboxTools(custom).runtime.backend.command_prefix
+    assert prefix[0] == r"D:\Windows\System32\wsl.exe"
+    assert prefix[-3] == "/opt/docker/bin/docker"
+
+
+@pytest.mark.parametrize("value", [
+    {"backend": "auto"}, {"backend": "docker-wsl"},
+    {"backend": "docker-wsl", "wsl_distribution": "--help"},
+    {"backend": "docker-wsl", "wsl_distribution": "Ubuntu\n"},
+    {"backend": "docker-wsl", "wsl_distribution": "Ubuntu", "docker_executable": "docker"},
+    {"backend": "docker-wsl", "wsl_distribution": "Ubuntu", "docker_executable": r"C:\docker.exe"},
+    {"backend": "docker-wsl", "wsl_distribution": "Ubuntu", "wsl_executable": "wsl.exe"},
+    {"backend": "docker-wsl", "wsl_distribution": "Ubuntu", "wsl_executable": r"\\server\share\wsl.exe"},
+    {"backend": "docker", "wsl_distribution": "Ubuntu"},
+    {"backend": "docker", "wsl_executable": r"C:\Windows\System32\wsl.exe"},
+])
+def test_wsl_rejects_ambiguous_or_untrusted_transport(monkeypatch, value):
+    from cli_agent.settings import sandbox_config
+    monkeypatch.setattr(sandbox_config, "_host_platform", lambda: "win32")
+    with pytest.raises(ValueError):
+        parse_sandbox_config(value)
+
+
+def test_wsl_not_supported_on_linux(monkeypatch):
+    from cli_agent.settings import sandbox_config
+    monkeypatch.setattr(sandbox_config, "_host_platform", lambda: "linux")
+    with pytest.raises(ValueError, match="Windows"):
+        parse_sandbox_config({"backend": "docker-wsl", "wsl_distribution": "Ubuntu"})
+
+
+@pytest.mark.asyncio
+async def test_wsl_command_preserves_binary_streams_and_does_not_inherit_docker_context(monkeypatch):
+    from cli_agent.settings import sandbox_config
+    monkeypatch.setattr(sandbox_config, "_host_platform", lambda: "win32")
+    monkeypatch.setenv("DOCKER_HOST", "tcp://untrusted:2375")
+    monkeypatch.setenv("DOCKER_CONTEXT", "untrusted")
+    monkeypatch.setenv("WSLENV", "DOCKER_HOST/u")
+    received = {}
+
+    class Stdin:
+        def write(self, data):
+            received["data"] = data
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            pass
+
+    class Process:
+        def __init__(self):
+            self.stdin = Stdin()
+            self.stdout = asyncio.StreamReader()
+            self.stdout.feed_data(b"\x00\xff")
+            self.stdout.feed_eof()
+            self.stderr = asyncio.StreamReader()
+            self.stderr.feed_eof()
+            self.returncode = 0
+
+        async def wait(self):
+            return 0
+
+    async def spawn(*argv, **kwargs):
+        received["argv"] = argv
+        received["kwargs"] = kwargs
+        return Process()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    backend = DockerBackend(backend="docker-wsl", wsl_distribution="Ubuntu")
+    args = ("exec", "-i", "container", "/bin/tar", "-C", "/work", "-xf", "-")
+    result = await backend.command(*args, data=b"\x00\xff")
+    assert result.stdout == b"\x00\xff"
+    assert received["data"] == b"\x00\xff"
+    assert received["argv"] == (*backend.command_prefix, *args)
+    assert received["kwargs"]["stdin"] == asyncio.subprocess.PIPE
+    assert received["kwargs"]["stdout"] == asyncio.subprocess.PIPE
+    assert received["kwargs"]["cwd"] == r"C:\Windows\System32"
+    assert all(not key.upper().startswith(("DOCKER_", "WSLENV", "WSL_"))
+               for key in received["kwargs"]["env"])
+
+
 @pytest.mark.parametrize("path", ["../x", "/x", "C:/x", "a\\b", "a//b", "a/../b", ".env", "a.", "a\nb"])
 def test_relative_paths(path):
     with pytest.raises(SandboxError):
@@ -207,7 +334,13 @@ assert pathlib.Path('/work/input/data.bin').read_bytes() == b'\\x00\\xff'
 pathlib.Path('/output/result.bin').write_bytes(b'\\x01\\xff')
 print('sandbox-ok')
 """
-    result = await SandboxRuntime().execute(runtime, [runtime.interpreter, "/work/main.py"],
+    distro = os.environ.get("CLI_AGENT_SANDBOX_TEST_WSL_DISTRO")
+    backend = DockerBackend(
+        os.environ.get("CLI_AGENT_SANDBOX_TEST_DOCKER_EXECUTABLE"),
+        backend="docker-wsl" if distro else "docker",
+        wsl_distribution=distro,
+    )
+    result = await SandboxRuntime(backend).execute(runtime, [runtime.interpreter, "/work/main.py"],
         {"main.py": code, "input/data.bin": b"\x00\xff"})
     assert result.exit_code == 0, result.stderr
     assert result.stdout.strip() == "sandbox-ok"
