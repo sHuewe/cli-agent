@@ -98,7 +98,10 @@ class SandboxTools:
                  runtime: SandboxRuntime | None = None):
         self.policy = policy
         self.allow_interpreter = allow_interpreter
-        self.runtime = runtime or SandboxRuntime(DockerBackend(policy.docker_executable))
+        self.runtime = runtime or SandboxRuntime(DockerBackend(
+            policy.docker_executable, backend=policy.backend,
+            wsl_distribution=policy.wsl_distribution, wsl_executable=policy.wsl_executable,
+        ))
 
     def tools(self, active_skills: dict) -> list[dict]:
         if not self.policy.enabled:
