@@ -345,3 +345,29 @@ print('sandbox-ok')
     assert result.exit_code == 0, result.stderr
     assert result.stdout.strip() == "sandbox-ok"
     assert result.files == {"result.bin": b"\x01\xff"}
+
+
+
+def test_runtime_interpreters_preserve_legacy_default_and_allow_multiple_languages():
+    policy = parse_sandbox_config({"runtimes": {
+        "legacy": {"image": IMAGE, "interpreter": "/opt/python"},
+        "office": {"image": IMAGE, "interpreters": {
+            "python": "/usr/local/bin/python", "javascript": "/usr/bin/node", "bash": "/bin/bash",
+        }},
+        "node-only": {"image": IMAGE, "interpreters": {"javascript": "/usr/bin/node"}},
+    }})
+    assert policy.runtime("legacy").language_interpreters() == {"python": "/opt/python"}
+    assert policy.runtime("office").language_interpreters()["bash"] == "/bin/bash"
+    assert policy.runtime("node-only").language_interpreters() == {"javascript": "/usr/bin/node"}
+
+
+@pytest.mark.parametrize("settings", [
+    {"interpreters": {}}, {"interpreters": []},
+    {"interpreters": {"javascript": "node"}},
+    {"interpreters": {"javascript": "/usr/../node"}},
+    {"interpreters": {"JavaScript": "/usr/bin/node"}},
+    {"interpreters": {"python": "/usr/bin/python"}, "interpreter": "/usr/bin/python"},
+])
+def test_runtime_rejects_invalid_language_configuration(settings):
+    with pytest.raises(ValueError):
+        parse_sandbox_config({"runtimes": {"office": {"image": IMAGE, **settings}}})
