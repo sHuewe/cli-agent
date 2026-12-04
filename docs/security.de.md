@@ -148,8 +148,9 @@ zukünftige Skriptausgaben werden nicht zu vertrauenswürdigen Systeminstruktion
 Die aktuelle Freigabe erfolgt über die vom Benutzer kontrollierte globale
 Konfiguration oder eine explizit mit `--config` ausgewählte Ersatzkonfiguration,
 nicht über die maschinenweite Admin-Policy. Die Workspace-`project.toml` darf
-Skills nicht konfigurieren; Skill-Verzeichnisse dürfen den Workspace nicht
-überlappen. Nur geprüfte Skills in kontrollierten Verzeichnissen sollten
+Skills ausschließlich einschränken (`enabled = false` oder eine Liste
+deaktivierter Namen), aber weder aktivieren noch neue Verzeichnisse definieren.
+Skill-Verzeichnisse dürfen den Workspace nicht überlappen. Nur geprüfte Skills in kontrollierten Verzeichnissen sollten
 installiert werden. Die Freigabe eines Verzeichnisses umfasst auch später
 entdeckte Ergänzungen und Aktualisierungen. Es gibt keine Signaturprüfung
 oder Content-Hash-Pinning. Die Pfad- und Leseprüfungen schützen die
