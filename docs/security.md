@@ -103,7 +103,7 @@ protect the access boundary, not the authenticity of instructions.
 into using already granted capabilities. Instruction trust does not authorize
 additional MCP tools, network destinations, workspace access, Flow capabilities
 or approval bypasses. Those boundaries remain independently enforced.
-Skill script execution requires a separate machine-wide sandbox runtime mapping.
+Execution of installed scripts and generated code for a skill requires a separate machine-wide sandbox runtime mapping.
 It remains disabled by default; see [Agent Skills](skills.md) and [Sandbox](sandbox.md).
 The mapping authorizes arbitrary isolated code for the skill name, not a pinned
 script hash or additional workspace/network permissions.
@@ -165,15 +165,17 @@ Prompt, tool argument, tool result, model-message logging and full context dumps
 ### Core sandbox execution
 
 The optional Core sandbox is administrator-authorized and shares a generic byte-oriented
-execution interface across skill scripts and the Python interpreter. Images must be pinned
+execution interface across installed scripts and generated code. Images must be pinned
 local IDs; the Docker executable and daemon are local and trusted. Network is always none,
 root filesystem read-only, user non-root, capabilities dropped, no arbitrary host mounts,
 resource limits enforced and effective container configuration verified before execution.
 Explicit file snapshots are transferred by bounded TAR; outputs are parsed as untrusted bytes
 without host extraction. Registered binary artifacts remain in memory and do not imply
 workspace write permission. Workspace imports require the existing active OS read capability,
-protected-path checks and flow allowlists. No generic interpreter is exposed in flows or
-sub-runs. Container isolation is not a VM boundary; daemon/kernel compromise and cleanup
+protected-path checks and flow allowlists. The independent general interpreter is not exposed in flows or sub-runs. Explicitly
+selected active skills can use their mapped runtime; the same sandbox boundary applies to
+installed and generated code. Sub-runs receive only coordinator-selected active skills,
+with registered artifact inputs scoped to selected evidence and newly produced results. Container isolation is not a VM boundary; daemon/kernel compromise and cleanup
 failure are residual risks. See [Sandbox](sandbox.md) for the full contract.
 
 ### Docker/code execution
