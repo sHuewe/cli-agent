@@ -19,6 +19,7 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.evidence_tools import annotate_source_result
@@ -149,6 +150,27 @@ async def process_tool_calls(
                 "enabled tool from the current tool list.",
             )
             transient_rejections.append((assistant_message, tool_call, tool_message))
+            continue
+
+        if isinstance(exposed_name, str) and exposed_name in SKILL_TOOL_NAMES:
+            callback = getattr(agent, "event_callback", None)
+            event_id = tool_call["id"]
+            if callback is not None:
+                await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
+            status = "success"
+            try:
+                if phase != "main" or exposed_name not in {
+                    t["function"]["name"] for t in agent._skill_tools()
+                }:
+                    raise ValueError("Skill tool is not available in this phase.")
+                result = agent._skills.call(exposed_name, arguments)
+            except Exception:
+                # Do not expose host paths from filesystem errors.
+                status = "error"
+                result = "Skill operation failed: invalid, unavailable or unreadable skill/resource."
+            messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
+            if callback is not None:
+                await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
             continue
 
         route = routes.get(exposed_name)
