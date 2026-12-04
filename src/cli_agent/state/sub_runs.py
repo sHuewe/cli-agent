@@ -259,6 +259,12 @@ async def execute_sub_run(
     child_sandbox = copy.copy(parent_sandbox) if parent_sandbox is not None else None
     if child_sandbox is not None:
         child_sandbox.allow_interpreter = False
+    delegated_context = _delegated_evidence_context(parent, ids)
+    artifact_refs = set()
+    for entry in delegated_context["source_artifacts"].values():
+        if isinstance(entry.get("workspace_path"), str):
+            artifact_refs.add(entry["workspace_path"])
+        artifact_refs.update(item["artifact"] for item in entry.get("artifacts", []))
     run_id = "sub-" + uuid.uuid4().hex[:12]
     local = EvidenceState()
     local._sub_run_inherited_ids = set(ids)
@@ -360,7 +366,7 @@ async def execute_sub_run(
         "role": "user",
         "content": json.dumps({
             "task": task, "coordinator_plan_step_id": step,
-            **_delegated_evidence_context(parent, ids),
+            **delegated_context,
         }, ensure_ascii=False),
     })
     # Retain the delegated evidence state for the UI's model-visible context
@@ -372,6 +378,7 @@ async def execute_sub_run(
     from cli_agent.runtime.agent_conversation import MAX_RESPONSE_FORMAT_REPAIRS
     previous = agent._evidence_state
     previous_coordinator = getattr(agent, "_coordinator_evidence_state", None)
+    previous_artifact_refs = getattr(agent, "_sub_run_artifact_refs", None)
     # Isolate model state even when the provider is wrapped in the retry
     # adapter, whose usage diagnostics are read-only forwarding properties.
     parent_model_client = agent.model_client
@@ -379,6 +386,7 @@ async def execute_sub_run(
     agent._coordinator_evidence_state = previous
     try:
         agent._evidence_state = local
+        agent._sub_run_artifact_refs = artifact_refs
         agent.model_client = child_model_client
         if child_skills is not None:
             agent._skills = child_skills
@@ -486,6 +494,10 @@ async def execute_sub_run(
         if parent_sandbox is not None:
             agent._sandbox_tools = parent_sandbox
         agent._evidence_state = previous
+        if previous_artifact_refs is None:
+            agent.__dict__.pop("_sub_run_artifact_refs", None)
+        else:
+            agent._sub_run_artifact_refs = previous_artifact_refs
         if previous_coordinator is None:
             agent.__dict__.pop("_coordinator_evidence_state", None)
         else:
