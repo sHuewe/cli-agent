@@ -33,10 +33,17 @@ def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
         for source in evidence["tool_calls"]:
             ref = source.get("source_ref")
             path = source.get("workspace_path")
-            if (not isinstance(ref, str) or not isinstance(path, str)
-                    or not path or source.get("artifact_expired")):
+            if not isinstance(ref, str) or source.get("artifact_expired"):
                 continue
-            entry: dict[str, Any] = {"workspace_path": path}
+            entry: dict[str, Any] = {}
+            sandbox_artifacts = source.get("sandbox_artifacts")
+            if isinstance(sandbox_artifacts, list) and sandbox_artifacts:
+                entry["artifacts"] = copy.deepcopy(sandbox_artifacts)
+            if not isinstance(path, str) or not path:
+                if entry:
+                    artifacts[ref] = entry
+                continue
+            entry["workspace_path"] = path
             records_path = source.get("records_path")
             if isinstance(records_path, str):
                 entry["records_path"] = records_path
@@ -221,8 +228,8 @@ class EvidenceOperationsMixin:
 
     @staticmethod
     def _expire_source(source: dict) -> None:
-        if "workspace_path" in source:
-            for key in ("workspace_path", "records_path", "record_sets"):
+        if "workspace_path" in source or "sandbox_artifacts" in source:
+            for key in ("workspace_path", "records_path", "record_sets", "sandbox_artifacts"):
                 source.pop(key, None)
             source["artifact_expired"] = True
 
