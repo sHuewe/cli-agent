@@ -89,12 +89,17 @@ def _tool(name: str, description: str, keys: tuple[str, ...]) -> dict[str, Any]:
 
 
 class SkillManager:
-    def __init__(self, roots: tuple[Path, ...], workspace: Path) -> None:
+    def __init__(self, roots: tuple[Path, ...], workspace: Path, *,
+                 disabled: tuple[str, ...] = (),
+                 selected: tuple[str, ...] | None = None) -> None:
+        self.automatic_activation = selected is None
+        self._selected = frozenset(selected) if selected is not None else None
+        excluded = frozenset(disabled)
         self.catalog: dict[str, Skill] = {}
         self.active: dict[str, str] = {}
         self.initial: tuple[str, ...] = ()
         workspace = workspace.resolve()
-        for configured in roots:
+        for configured in roots if selected != () else ():
             root = configured.expanduser()
             if not root.is_absolute() or ".." in root.parts:
                 raise ValueError("Skill roots must be absolute paths without traversal.")
@@ -108,7 +113,10 @@ class SkillManager:
             if not root.is_dir():
                 raise ValueError("Skill root is not a directory.")
             for child in sorted(root.iterdir()):
-                if not _name_valid(child.name) or path_entry_is_symlink_or_reparse(child) or not child.is_dir():
+                if (child.name in excluded
+                        or (self._selected is not None and child.name not in self._selected)
+                        or not _name_valid(child.name)
+                        or path_entry_is_symlink_or_reparse(child) or not child.is_dir()):
                     continue
                 try:
                     name, description = _metadata(
@@ -147,7 +155,8 @@ class SkillManager:
     def tools(self) -> list[dict[str, Any]]:
         if not self.catalog:
             return []
-        result = [_tool(ACTIVATE_SKILL, "Activate an available skill by name.", ("name",))]
+        result = ([_tool(ACTIVATE_SKILL, "Activate an available skill by name.", ("name",))]
+                  if self.automatic_activation else [])
         if self.active:
             result.append(_tool(READ_SKILL_RESOURCE,
                                 "Read a UTF-8 resource from an active skill. No execution or writing.",
@@ -155,6 +164,7 @@ class SkillManager:
         return result
 
     def prompt_section(self, *, can_activate: bool) -> str:
+        can_activate = can_activate and self.automatic_activation
         if not self.catalog or (not can_activate and not self.active):
             return ""
         parts = [
@@ -175,6 +185,8 @@ class SkillManager:
 
     def call(self, name: str, args: dict[str, Any]) -> str:
         if name == ACTIVATE_SKILL and set(args) == {"name"}:
+            if not self.automatic_activation:
+                raise ValueError("Automatic skill activation is disabled for this run.")
             self.activate(args["name"])
             return json.dumps({"status": "active", "skill": args["name"]})
         if name == READ_SKILL_RESOURCE and set(args) == {"skill", "path"}:
