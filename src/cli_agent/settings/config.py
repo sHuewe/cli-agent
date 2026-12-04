@@ -201,6 +201,22 @@ class McpServerConfig:
 
 
 @dataclass(frozen=True)
+class SkillsConfig:
+    enabled: bool = False
+    paths: tuple[Path, ...] = ()
+
+
+def _skills_config(values: Any) -> SkillsConfig:
+    if not isinstance(values, dict) or set(values) - {"enabled", "paths"}:
+        raise ValueError("[skills] contains invalid options.")
+    enabled = _bool_value(values, "enabled", False, section="skills")
+    paths = values.get("paths", [str(application_directory() / "skills")])
+    if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
+        raise ValueError("skills.paths must be a list of nonempty paths.")
+    return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths))
+
+
+@dataclass(frozen=True)
 class AppConfig:
     dump_llm_context: bool = False
     agent: AgentConfig = AgentConfig()
@@ -212,6 +228,7 @@ class AppConfig:
     okf: OkfConfig | None = None
     knowledge_vector: VectorKnowledgeConfig | None = None
     max_pdf_pages: int = 100
+    skills: SkillsConfig = SkillsConfig()
 
 
 def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str) -> bool:
@@ -679,6 +696,7 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
         mcp_servers=mcp_servers,
         okf=okf,
         max_pdf_pages=max_pdf_pages,
+        skills=_skills_config(values.get("skills", {})) if "skills" in values else SkillsConfig(),
     )
 
 def load_config(path: Path | None = None, *, workspace: Path | None = None) -> AppConfig:
@@ -699,5 +717,8 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
         from cli_agent.settings.project_config import (
             merge_project_overrides, read_project_overrides,
         )
-        values = merge_project_overrides(values, read_project_overrides(workspace))
+        overrides = read_project_overrides(workspace)
+        if "skills" in overrides:
+            raise ValueError("[skills] may only be configured in the global configuration.")
+        values = merge_project_overrides(values, overrides)
     return _parse_config_values(values)
