@@ -14,6 +14,7 @@ Only the machine-wide admin configuration can authorize execution. For example:
 ```toml
 [sandbox]
 enabled = true
+backend = "docker" # default; use docker-wsl for Windows -> WSL
 # Linux default: /usr/bin/docker
 # Windows default: C:\Program Files\Docker\Docker\resources\bin\docker.exe
 # docker_executable = "/usr/bin/docker"
@@ -46,12 +47,52 @@ docker image inspect python:3.13-slim --format '{{.Id}}'
 ```
 
 The Docker CLI executable is an absolute administrator-controlled local path,
-not a PATH-resolved command. The first backend uses the local Docker daemon
-(Unix socket /var/run/docker.sock on Linux, Docker Engine named pipe on Windows
-with Linux containers). A separate WSL invocation backend, remote daemons and
-rootless custom socket endpoints are not currently supported. The Docker
-daemon, executable, image and host-side administrative setup are trusted and
-must not contain credentials or unreviewed host-side configuration.
+not a PATH-resolved command. The backend is selected explicitly in the
+machine-wide configuration; there is no probing, autodetection or fallback.
+
+For native Docker on Linux, Docker Desktop on Windows (Linux containers,
+including its WSL2 backend), or cli-agent itself running inside WSL:
+
+```toml
+[sandbox]
+enabled = true
+backend = "docker" # default
+```
+
+For cli-agent running natively on Windows with a Docker Engine installed
+directly in a WSL distribution:
+
+```toml
+[sandbox]
+enabled = true
+backend = "docker-wsl"
+wsl_distribution = "Ubuntu"
+docker_executable = "/usr/bin/docker" # default, path inside the distribution
+# wsl_executable = 'C:\Windows\System32\wsl.exe' # optional Windows launcher
+```
+
+The configured distribution must exist, and its default user must have
+permission to access /var/run/docker.sock without sudo or interactive prompts.
+The Docker Engine must be running in that distribution. Images must be
+prepared in the selected daemon; Docker Desktop images are not automatically
+available to a separate WSL Docker Engine. For example, from PowerShell:
+
+```powershell
+wsl.exe -d Ubuntu --exec /usr/bin/docker --host unix:///var/run/docker.sock image inspect python:3.13-slim --format '{{.Id}}'
+```
+
+The WSL transport uses a fixed absolute launcher, an explicitly selected
+distribution, Linux working directory /, direct execution without a shell,
+and a cleared Linux command environment. The daemon endpoint is fixed:
+unix:///var/run/docker.sock on Linux/WSL, and the Docker Engine named pipe
+on native Windows. Both transports use binary stdin/stdout pipes, the same
+container policy, and the same TAR transfer and cleanup implementation.
+No workspace mount or Windows-to-Linux workspace path translation is needed.
+
+Remote daemons and custom rootless socket endpoints are not supported.
+The selected distribution, its default user, Docker daemon, executables,
+images and host-side administrative setup are trusted and must not contain
+credentials or unreviewed host-side configuration.
 
 Runtimes are reusable across skills. There is deliberately no default skill
 execution grant. A mapping authorizes isolated execution for the skill NAME;
@@ -194,3 +235,21 @@ uv run --frozen --extra dev python -m pytest tests/test_sandbox_runtime.py -q
 
 Prepare the image before running this command. No test or runtime code
 automatically downloads images.
+
+
+### Opt-in Windows/WSL integration test
+
+Prepare an approved test image in the WSL Docker Engine, then run from the
+native Windows PowerShell environment:
+
+```powershell
+$env:CLI_AGENT_SANDBOX_TEST_WSL_DISTRO = 'Ubuntu'
+$env:CLI_AGENT_SANDBOX_TEST_IMAGE = (wsl.exe -d Ubuntu --exec /usr/bin/docker --host unix:///var/run/docker.sock image inspect python:3.13-slim --format '{{.Id}}').Trim()
+uv run --frozen --extra dev python -m pytest tests/test_sandbox_runtime.py -q
+```
+
+Set `CLI_AGENT_SANDBOX_TEST_DOCKER_EXECUTABLE` if the Docker CLI is installed
+at a different absolute path. Omit the WSL distribution variable for native
+Docker Desktop. The ordinary CI tests mock the Windows launch and binary
+streams; the dedicated Linux integration workflow exercises actual Docker.
+A real Windows/WSL integration test requires a locally prepared WSL installation.
