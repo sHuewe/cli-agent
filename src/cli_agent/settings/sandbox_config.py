@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +26,8 @@ class SandboxConfig:
     runtimes: tuple[RuntimeConfig, ...] = ()
     skills: tuple[tuple[str, str], ...] = ()
     code_interpreter: str | None = None
+    docker_executable: str = (r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
+                              if sys.platform == "win32" else "/usr/bin/docker")
 
     def runtime(self, name: str) -> RuntimeConfig:
         for runtime in self.runtimes:
@@ -55,7 +59,7 @@ def _int(value: Any, low: int, high: int, label: str) -> int:
 
 
 def parse_sandbox_config(value: Any) -> SandboxConfig:
-    values = _table(value, {"enabled", "runtimes", "skills", "code_interpreter"}, "sandbox")
+    values = _table(value, {"enabled", "runtimes", "skills", "code_interpreter", "docker_executable"}, "sandbox")
     enabled = values.get("enabled", False)
     if type(enabled) is not bool:
         raise ValueError("sandbox.enabled must be boolean.")
@@ -95,4 +99,8 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
     interpreter = values.get("code_interpreter")
     if interpreter is not None and (not isinstance(interpreter, str) or interpreter not in raw_runtimes):
         raise ValueError("sandbox.code_interpreter must name an approved runtime.")
-    return SandboxConfig(enabled, tuple(runtimes), tuple(mappings.items()), interpreter)
+    executable = values.get("docker_executable", SandboxConfig().docker_executable)
+    if (not isinstance(executable, str) or "\x00" in executable
+            or not Path(executable).is_absolute() or ".." in Path(executable).parts):
+        raise ValueError("sandbox.docker_executable must be an absolute local executable path.")
+    return SandboxConfig(enabled, tuple(runtimes), tuple(mappings.items()), interpreter, executable)
