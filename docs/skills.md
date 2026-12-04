@@ -6,7 +6,7 @@ workspace permissions. No shell, Python runtime, dependency installation,
 binary resource loading or script execution is provided.
 
 Enable skills in the global user configuration, or in a replacement configuration
-explicitly selected using `--config` (not workspace `project.toml`):
+explicitly selected using `--config`:
 
     [skills]
     enabled = true
@@ -20,9 +20,12 @@ by untrusted processes or external tools.
 
 The `--config` file replaces the default global configuration rather than
 merging with it. Skills are disabled by default; omitting `[skills]` or setting
-`enabled = false` in that replacement configuration disables them. Any `[skills]`
-table in workspace `project.toml` is currently rejected, including a disable-only
-setting. There is no separate per-project skill filter yet.
+`enabled = false` in that replacement configuration disables them. A workspace
+`project.toml` can only restrict the configured skills: set `[skills].enabled = false`
+to disable all skills, or `disabled = ["pdf", "data-analysis"]` to exclude
+specific names. Global and project exclusions are combined; a project cannot
+re-enable skills or configure new roots. Disabled skills are not discovered and
+cannot be activated by the model or via `--skill`.
 
 Each immediate subdirectory contains a UTF-8 SKILL.md with YAML front matter
 (name matching the directory and description). Duplicate names fail startup.
@@ -61,8 +64,33 @@ conversation removes model-activated skills and retains explicitly selected
 skills. This initial implementation supports CLI one-shot, interactive and
 CLI-launched Web UI sessions. Skill tools and instructions are not delegated
 to knowledge phases or sub-runs. Dynamic activations are not serialized into
-persistent API sessions. Flow steps retain their tool allowlists; no special
-Flow activation syntax is introduced.
+persistent API sessions.
+
+## Flow steps
+
+In a flow, skills must be explicitly selected per LLM step:
+
+```toml
+[[steps]]
+id = "review"
+prompt_file = "review.md"
+skills = ["development", "review"]
+
+[[steps]]
+id = "summarize"
+prompt_file = "summary.md"
+```
+
+Only the selected skills are discovered and activated before the first model
+call. Without `skills` (or with `skills = []`), no skill catalog, instructions
+or tools are exposed. Automatic activation is disabled for all Flow model
+runs; each step, iteration, retry and nested flow uses its own explicit list.
+Unknown, disabled or unavailable selected skills fail before the model call.
+Selection is supported for one-shot and conversation LLM steps, not for
+subflow calls or deterministic steps. A step's tool allowlist still applies:
+when using a tool policy, include `agent__read_skill_resource` in `allowed_tools`
+if skill resources should be accessible. Existing checkpoints are not invalidated
+automatically by changes to skill configuration or content.
 
 ## Trust model and security boundary
 
