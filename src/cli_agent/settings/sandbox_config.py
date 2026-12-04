@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
-from pathlib import Path
+from pathlib import PurePosixPath, PureWindowsPath
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +28,10 @@ class SandboxConfig:
     code_interpreter: str | None = None
     docker_executable: str = (r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
                               if sys.platform == "win32" else "/usr/bin/docker")
+
+    backend: str = "docker"
+    wsl_distribution: str | None = None
+    wsl_executable: str | None = None
 
     def runtime(self, name: str) -> RuntimeConfig:
         for runtime in self.runtimes:
@@ -58,8 +62,58 @@ def _int(value: Any, low: int, high: int, label: str) -> int:
     return value
 
 
+def _host_platform() -> str:
+    return sys.platform
+
+
+def _absolute_executable(value: Any, *, windows: bool, label: str) -> str:
+    path_type = PureWindowsPath if windows else PurePosixPath
+    if not isinstance(value, str) or not value or any(ord(c) < 32 for c in value):
+        raise ValueError(f"{label} must be an absolute local executable path.")
+    path = path_type(value)
+    if (not path.is_absolute() or ".." in path.parts
+            or (windows and not re.fullmatch(r"[A-Za-z]:", path.drive))
+            or (not windows and ("\\" in value or ":" in value))):
+        raise ValueError(f"{label} must be an absolute local executable path.")
+    return str(path)
+
+
+def resolve_docker_settings(
+    backend: Any, docker_executable: Any = None,
+    wsl_distribution: Any = None, wsl_executable: Any = None,
+) -> tuple[str, str | None, str | None]:
+    """Resolve and validate the trusted local transport without probing/fallback."""
+    windows = _host_platform() == "win32"
+    if backend not in ("docker", "docker-wsl"):
+        raise ValueError("sandbox.backend must be 'docker' or 'docker-wsl'.")
+    if backend == "docker-wsl":
+        if not windows:
+            raise ValueError("sandbox.backend docker-wsl requires a Windows host.")
+        if (not isinstance(wsl_distribution, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,127}", wsl_distribution)
+                or wsl_distribution.endswith(" ")):
+            raise ValueError("sandbox.wsl_distribution must explicitly name a WSL distribution.")
+        docker = _absolute_executable(
+            "/usr/bin/docker" if docker_executable is None else docker_executable,
+            windows=False, label="sandbox.docker_executable",
+        )
+        launcher = _absolute_executable(
+            r"C:\Windows\System32\wsl.exe" if wsl_executable is None else wsl_executable,
+            windows=True, label="sandbox.wsl_executable",
+        )
+        return docker, wsl_distribution, launcher
+    if wsl_distribution is not None or wsl_executable is not None:
+        raise ValueError("sandbox WSL options require backend='docker-wsl'.")
+    default = (r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
+               if windows else "/usr/bin/docker")
+    return _absolute_executable(
+        default if docker_executable is None else docker_executable,
+        windows=windows, label="sandbox.docker_executable",
+    ), None, None
+
+
 def parse_sandbox_config(value: Any) -> SandboxConfig:
-    values = _table(value, {"enabled", "runtimes", "skills", "code_interpreter", "docker_executable"}, "sandbox")
+    values = _table(value, {"enabled", "runtimes", "skills", "code_interpreter", "docker_executable", "backend", "wsl_distribution", "wsl_executable"}, "sandbox")
     enabled = values.get("enabled", False)
     if type(enabled) is not bool:
         raise ValueError("sandbox.enabled must be boolean.")
@@ -99,8 +153,12 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
     interpreter = values.get("code_interpreter")
     if interpreter is not None and (not isinstance(interpreter, str) or interpreter not in raw_runtimes):
         raise ValueError("sandbox.code_interpreter must name an approved runtime.")
-    executable = values.get("docker_executable", SandboxConfig().docker_executable)
-    if (not isinstance(executable, str) or "\x00" in executable
-            or not Path(executable).is_absolute() or ".." in Path(executable).parts):
-        raise ValueError("sandbox.docker_executable must be an absolute local executable path.")
-    return SandboxConfig(enabled, tuple(runtimes), tuple(mappings.items()), interpreter, executable)
+    backend = values.get("backend", "docker")
+    executable, distribution, launcher = resolve_docker_settings(
+        backend, values.get("docker_executable"),
+        values.get("wsl_distribution"), values.get("wsl_executable"),
+    )
+    return SandboxConfig(
+        enabled, tuple(runtimes), tuple(mappings.items()), interpreter,
+        executable, backend, distribution, launcher,
+    )
