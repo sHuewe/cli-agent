@@ -22,11 +22,49 @@ by untrusted processes or external tools.
 The `--config` file replaces the default global configuration rather than
 merging with it. Skills are disabled by default; omitting `[skills]` or setting
 `enabled = false` in that replacement configuration disables them. A workspace
-`project.toml` can only restrict the configured skills: set `[skills].enabled = false`
+`project.toml` can supply skill context data (see below) and restrict the configured skills: set `[skills].enabled = false`
 to disable all skills, or `disabled = ["pdf", "data-analysis"]` to exclude
 specific names. Global and project exclusions are combined; a project cannot
 re-enable skills or configure new roots. Disabled skills are not discovered and
 cannot be activated by the model or via `--skill`.
+
+### Personal and project skill configuration
+
+This is a cli-agent extension, not part of the Agent Skills specification.
+Use optional skill-specific tables in the user configuration:
+
+```toml
+[skills.config.table-tennis]
+club = "Example club"
+association = "WTTV"
+club_number = "12345"
+default_team = 2
+teams = [2, 3]
+```
+
+The workspace `.cli-agent/project.toml` can add or override these values:
+
+```toml
+[skills.config.table-tennis]
+default_team = 3
+```
+
+Tables merge recursively; scalar values and arrays are replaced by project
+values. Configuring a name never enables a skill, changes discovery, grants
+tools, selects a sandbox or expands permissions. Configuration for unavailable
+or inactive skills is not included in the model context. Once a skill is
+activated its configuration appears alongside its instructions, as JSON data,
+not additional instructions. Explicit user facts override configured defaults;
+reuse existing information unless verification is needed. Flow steps and
+sub-runs receive only configuration for their selected/delegated active skills.
+
+Values must be TOML tables with valid skill names and JSON-compatible values
+(TOML date/time values become ISO strings). Limits: 8 KiB per skill, 64 KiB
+total, 16 nested levels. No schema or extra tool is needed. Values are not
+automatically passed to scripts or sandbox files; the agent selects explicit
+arguments as needed. Do not put credentials or secrets here: data is sent to
+the model and may appear in context dumps. Existing flow checkpoints are not
+invalidated automatically by config changes.
 
 Each immediate subdirectory contains a UTF-8 SKILL.md with YAML front matter
 (name matching the directory and description). Duplicate names fail startup.

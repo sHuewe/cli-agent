@@ -143,13 +143,15 @@ async def test_no_mcp_dynamic_skill_tools(tmp_path):
             return {"role": "assistant", "content": "Finished"}
 
     model = Model()
-    agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)))
+    agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,), config={"development": {"club": "fixture-config"}}))
     async with agent:
         assert await agent.ask("Develop software") == "Finished"
         assert {ACTIVATE_SKILL, "agent__start_sub_run", "agent__add_evidence"} <= names(model.seen[0][1])
         assert READ_SKILL_RESOURCE not in names(model.seen[0][1])
         assert {ACTIVATE_SKILL, READ_SKILL_RESOURCE} <= names(model.seen[1][1])
         assert "before coding" not in model.seen[0][0][0]["content"]
+        assert "fixture-config" not in model.seen[0][0][0]["content"]
+        assert "fixture-config" in model.seen[1][0][0]["content"]
         assert "before coding" in model.seen[1][0][0]["content"]
         assert any(m.get("content", "").endswith("Use tests.") for m in model.seen[2][0])
         assert await agent.ask("Continue") == "Finished"
@@ -241,7 +243,7 @@ async def test_flow_style_explicit_selection_with_no_mcp(tmp_path):
             self.seen.append((messages, tools))
             return {"role": "assistant", "content": "Finished"}
 
-    config = SkillsConfig(True, (root,))
+    config = SkillsConfig(True, (root,), config={"development": {"fixture": "flow-config"}})
     for selected in ((), ("development",)):
         model = Model()
         agent = CliAgent(workspace, model, (), skills=config,
@@ -252,10 +254,81 @@ async def test_flow_style_explicit_selection_with_no_mcp(tmp_path):
         if selected:
             assert READ_SKILL_RESOURCE in names(tools)
             assert "before coding" in messages[0]["content"]
+            assert "flow-config" in messages[0]["content"]
         else:
             assert not tools
             assert "Agent Skills" not in messages[0]["content"]
+            assert "flow-config" not in messages[0]["content"]
         assert ACTIVATE_SKILL not in names(tools)
     with pytest.raises(ValueError):
         CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,), ("development",)),
                  initial_skills=("development",), automatic_skills=False)
+
+
+def test_skill_context_merge_and_restrictions(tmp_path):
+    from cli_agent.settings.config import load_config
+    root, _, workspace = setup_skill(tmp_path)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[skills]\nenabled = true\ndisabled = ["blocked"]\n'
+        '[skills.config.development]\nclub = "global"\n'
+        'teams = [1, 2]\nwhen = 2026-12-06\n'
+        '[skills.config.development.nested]\na = 1\nb = 2\n'
+        '[skills.config.other]\nx = true\n', encoding="utf-8")
+    (workspace / ".cli-agent").mkdir()
+    project = workspace / ".cli-agent" / "project.toml"
+    project.write_text(
+        '[skills]\ndisabled = ["other"]\n'
+        '[skills.config.development]\nclub = "project"\nteams = [3]\n'
+        '[skills.config.development.nested]\nb = 9\n'
+        '[skills.config.local]\nx = 42\n', encoding="utf-8")
+    base = load_config(config).skills
+    effective = load_config(config, workspace=workspace).skills
+    assert effective.config["development"] == {
+        "club": "project", "teams": [3], "when": "2026-12-06", "nested": {"a": 1, "b": 9}}
+    assert base.config["development"]["club"] == "global"
+    assert effective.config["other"] == {"x": True}
+    assert effective.config["local"] == {"x": 42}
+    assert effective.disabled == ("blocked", "other")
+    assert effective.paths == base.paths
+    config.write_text("[skills]\nenabled = false\n", encoding="utf-8")
+    assert not load_config(config, workspace=workspace).skills.enabled
+
+
+@pytest.mark.parametrize("value", [
+    {"development": 1}, {"../bad": {}}, {"development": {"x": float("nan")}},
+    {"development": {"x": "a" * 8193}}, ["development"],
+])
+def test_invalid_skill_context(value):
+    from cli_agent.settings.config import validate_skill_config
+    with pytest.raises(ValueError, match="skills.config"):
+        validate_skill_config(value)
+
+
+def test_skill_config_activation_reset_and_delegation(tmp_path):
+    root, _, workspace = setup_skill(tmp_path)
+    other = root / "review"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: review\ndescription: Review.\n---\nReview.", encoding="utf-8")
+    manager = SkillManager((root,), workspace, config={
+        "development": {"marker": "development-context"},
+        "review": {"marker": "review-context"},
+        "missing": {"marker": "missing-context"},
+    })
+    manager.initialize(("development",))
+    prompt = manager.prompt_section(can_activate=True)
+    assert "development-context" in prompt
+    assert "review-context" not in prompt
+    assert "missing-context" not in prompt
+    assert "not instructions" in prompt
+    manager.activate("review")
+    assert "review-context" in manager.prompt_section(can_activate=True)
+    child = manager.delegated(("review",))
+    prompt = child.prompt_section(can_activate=True)
+    assert "review-context" in prompt
+    assert "development-context" not in prompt
+    assert "missing-context" not in prompt
+    assert "review-context" not in manager.delegated(()).prompt_section(can_activate=True)
+    manager.reset()
+    assert "review-context" not in manager.prompt_section(can_activate=True)
+    assert "development-context" in manager.prompt_section(can_activate=True)

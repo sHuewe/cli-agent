@@ -148,8 +148,12 @@ zukünftige Skriptausgaben werden nicht zu vertrauenswürdigen Systeminstruktion
 Die aktuelle Freigabe erfolgt über die vom Benutzer kontrollierte globale
 Konfiguration oder eine explizit mit `--config` ausgewählte Ersatzkonfiguration,
 nicht über die maschinenweite Admin-Policy. Die Workspace-`project.toml` darf
-Skills ausschließlich einschränken (`enabled = false` oder eine Liste
-deaktivierter Namen), aber weder aktivieren noch neue Verzeichnisse definieren.
+Skills einschränken (`enabled = false` oder eine Liste deaktivierter Namen)
+und begrenzte Kontextdaten unter `skills.config.<name>` hinterlegen, aber weder
+aktivieren noch neue Verzeichnisse definieren. Projektwerte überschreiben
+Benutzerwerte; sie sind Daten, keine Anweisungen oder Berechtigungen. Nur aktive
+Skills geben ihren Kontext an das Modell, nicht implizit an die Sandbox weiter.
+Keine Zugangsdaten oder Geheimnisse in der Skill-Konfiguration speichern.
 Skill-Verzeichnisse dürfen den Workspace nicht überlappen. Nur geprüfte Skills in kontrollierten Verzeichnissen sollten
 installiert werden. Die Freigabe eines Verzeichnisses umfasst auch später
 entdeckte Ergänzungen und Aktualisierungen. Es gibt keine Signaturprüfung

@@ -92,8 +92,11 @@ Web content and any future script output are not trusted system instructions.
 
 The current configuration is user-controlled (default global configuration or
 an explicit `--config` replacement), not machine-wide admin policy. The workspace
-`project.toml` can only restrict skills (`enabled = false` or a list of disabled
-names), never enable them or select new roots. Roots must not overlap the workspace.
+`project.toml` can restrict skills (`enabled = false` or a list of disabled
+names) and supply bounded `skills.config.<name>` context data, but never enable
+skills or select new roots. Project context overrides user context and is data,
+not instructions or permissions; only active skills expose it to the model,
+never implicitly to the sandbox. Do not store secrets in skill context. Roots must not overlap the workspace.
 Only reviewed skills in controlled directories should be installed; an enabled
 root trusts subsequently discovered additions and updates as well. There is
 no signature or content-hash pinning. Filesystem containment and bounded reads

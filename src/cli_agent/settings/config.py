@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import json
+from datetime import date, datetime, time
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -206,6 +208,7 @@ class SkillsConfig:
     enabled: bool = False
     paths: tuple[Path, ...] = ()
     disabled: tuple[str, ...] = ()
+    config: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
@@ -218,15 +221,54 @@ def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
     return tuple(values)
 
 
+def validate_skill_config(values: Any, *, section: str = "skills.config") -> dict[str, dict[str, Any]]:
+    """Bound JSON-compatible context data; no authority or executable settings."""
+    if not isinstance(values, dict) or len(values) > 100:
+        raise ValueError(f"{section} must be a table of at most 100 named skill tables.")
+    validate_skill_names(list(values), field=section)
+
+    def normalize(value: Any, depth: int = 0) -> Any:
+        if depth > 16:
+            raise ValueError(f"{section} exceeds the nesting limit.")
+        if isinstance(value, dict):
+            if not all(isinstance(k, str) for k in value):
+                raise ValueError(f"{section} keys must be strings.")
+            return {k: normalize(v, depth + 1) for k, v in value.items()}
+        if isinstance(value, list):
+            return [normalize(v, depth + 1) for v in value]
+        if isinstance(value, (datetime, date, time)):
+            return value.isoformat()
+        if type(value) in (str, bool, int, float):
+            return value
+        raise ValueError(f"{section} contains unsupported values.")
+
+    result = {}
+    total = 0
+    for name, value in values.items():
+        if not isinstance(value, dict):
+            raise ValueError(f"{section} entries must be tables.")
+        normalized = normalize(value)
+        try:
+            size = len(json.dumps(normalized, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        except (ValueError, UnicodeError) as exc:
+            raise ValueError(f"{section} contains invalid JSON values.") from exc
+        total += size + len(name)
+        if size > 8192 or total > 65536:
+            raise ValueError(f"{section} exceeds the 8 KiB per skill or 64 KiB total limit.")
+        result[name] = normalized
+    return result
+
+
 def _skills_config(values: Any) -> SkillsConfig:
-    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled"}:
+    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config"}:
         raise ValueError("[skills] contains invalid options.")
     enabled = _bool_value(values, "enabled", False, section="skills")
     paths = values.get("paths", [str(application_directory() / "skills")])
     if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
         raise ValueError("skills.paths must be a list of nonempty paths.")
     disabled = validate_skill_names(values.get("disabled", []), field="skills.disabled")
-    return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths), disabled)
+    return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths), disabled,
+                        validate_skill_config(values.get("config", {})))
 
 
 @dataclass(frozen=True)
@@ -241,7 +283,7 @@ class AppConfig:
     okf: OkfConfig | None = None
     knowledge_vector: VectorKnowledgeConfig | None = None
     max_pdf_pages: int = 100
-    skills: SkillsConfig = SkillsConfig()
+    skills: SkillsConfig = field(default_factory=SkillsConfig)
 
 
 def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str) -> bool:
@@ -733,8 +775,8 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
         overrides = read_project_overrides(workspace)
         if "skills" in overrides:
             project_skills = overrides["skills"]
-            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled"}:
-                raise ValueError("Project [skills] may only restrict globally configured skills.")
+            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config"}:
+                raise ValueError("Project [skills] may only restrict globally configured skills or supply context data.")
             if "enabled" in project_skills and project_skills["enabled"] is not False:
                 raise ValueError("Project skills.enabled may only be false.")
             disabled = validate_skill_names(
@@ -743,10 +785,12 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
             # Validate the base section before applying restrictions. A project
             # cannot replace paths, enable skills or remove global exclusions.
             base_skills = _skills_config(values.get("skills", {}))
+            project_context = validate_skill_config(project_skills.get("config", {}), section="project skills.config")
             values["skills"] = {
                 "enabled": base_skills.enabled and project_skills.get("enabled", True),
                 "paths": [str(p) for p in base_skills.paths],
                 "disabled": list(dict.fromkeys((*base_skills.disabled, *disabled))),
+                "config": merge_project_overrides(base_skills.config, project_context),
             }
             overrides = {key: value for key, value in overrides.items() if key != "skills"}
         values = merge_project_overrides(values, overrides)
