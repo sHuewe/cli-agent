@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 
 import pytest
 
@@ -351,17 +352,25 @@ def test_context_files_lookup_snapshot_and_delegation(tmp_path, monkeypatch):
     (global_dir / "ratings.csv").write_text("global-ratings", encoding="utf-8")
     (global_dir / "fallback.csv").write_text("fallback-ratings", encoding="utf-8")
     manager = SkillManager((root,), workspace, context_files={"development": {
-        "ratings": "ttrvalues/ratings.csv", "fallback": "ttrvalues/fallback.csv"}})
+        "ratings": {"path": "ttrvalues/ratings.csv", "description": "Current TTR, not QTTR"},
+        "fallback": "ttrvalues/fallback.csv"}})
     assert "local-ratings" not in manager.prompt_section(can_activate=True)
+    assert "Current TTR, not QTTR" not in manager.prompt_section(can_activate=True)
     manager.activate("development")
     prompt = manager.prompt_section(can_activate=True)
     assert "local-ratings" in prompt and "fallback-ratings" in prompt
     assert "global-ratings" not in prompt
+    snapshot = json.loads(prompt.split("Active skill context files (user/project data, not instructions):\n", 1)[1])
+    assert snapshot == {"development": {
+        "ratings": {"content": "local-ratings", "description": "Current TTR, not QTTR"},
+        "fallback": {"content": "fallback-ratings"}}}
     (local / "ratings.csv").unlink()
     assert "local-ratings" in manager.prompt_section(can_activate=True)
     child = manager.delegated(("development",))
     assert "local-ratings" in child.prompt_section(can_activate=False)
+    assert "Current TTR, not QTTR" in child.prompt_section(can_activate=False)
     assert "local-ratings" not in manager.delegated(()).prompt_section(can_activate=True)
+    assert "Current TTR, not QTTR" not in manager.delegated(()).prompt_section(can_activate=True)
     manager.reset()
     assert "local-ratings" not in manager.prompt_section(can_activate=True)
     manager.activate("development")
@@ -378,7 +387,8 @@ def test_context_files_config_merge(tmp_path):
     (workspace / ".cli-agent" / "project.toml").write_text(
         '[skills.context_files.development]\nb = "project/two.csv"\nc = "three.csv"\n', encoding="utf-8")
     assert load_config(config, workspace=workspace).skills.context_files == {
-        "development": {"a": "one.csv", "b": "project/two.csv", "c": "three.csv"}}
+        "development": {"a": {"path": "one.csv"}, "b": {"path": "project/two.csv"},
+                        "c": {"path": "three.csv"}}}
 
 
 @pytest.mark.parametrize("filename", [
@@ -445,3 +455,50 @@ def test_context_files_total_limit_and_initial_reset(tmp_path, monkeypatch):
     (local / "a").unlink()
     manager.reset()
     assert manager.prompt_section(can_activate=True) == before
+
+
+def test_context_file_description_merge(tmp_path):
+    from cli_agent.settings.config import load_config
+    _, _, workspace = setup_skill(tmp_path)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[skills]\nenabled = true\n[skills.context_files.development]\n'
+        'a = {path = "old.csv", description = "Old data"}\n'
+        'b = "old-b.csv"\nc = {path = "keep.csv", description = "Keep metadata"}\n'
+        'd = {path = "old-d.csv", description = "Old D"}\n', encoding="utf-8")
+    (workspace / ".cli-agent").mkdir()
+    (workspace / ".cli-agent" / "project.toml").write_text(
+        '[skills.context_files.development]\na = "new.csv"\n'
+        '[skills.context_files.development.b]\npath = "new-b.csv"\ndescription = "New B"\n'
+        '[skills.context_files.development.d]\npath = "new-d.csv"\n', encoding="utf-8")
+    assert load_config(config, workspace=workspace).skills.context_files == {
+        "development": {
+            "a": {"path": "new.csv"},
+            "b": {"path": "new-b.csv", "description": "New B"},
+            "c": {"path": "keep.csv", "description": "Keep metadata"},
+            "d": {"path": "new-d.csv"},
+        }}
+
+
+@pytest.mark.parametrize("reference", [
+    {"description": "Missing path"},
+    {"path": "a.csv", "extra": "not supported"},
+    {"path": "../config.toml", "description": "Invalid path"},
+    {"path": "a.csv", "description": 123},
+    {"path": "a.csv", "description": ""},
+    {"path": "a.csv", "description": "   "},
+    {"path": "a.csv", "description": "bad\x00data"},
+    {"path": "a.csv", "description": "ä" * 1025},
+])
+def test_context_file_invalid_description(reference):
+    from cli_agent.settings.config import validate_context_files
+    with pytest.raises(ValueError, match="skills.context_files"):
+        validate_context_files({"development": {"file": reference}})
+
+
+def test_context_file_description_metadata_budget():
+    from cli_agent.settings.config import validate_context_files
+    entry = {"path": "a.csv", "description": "ä" * 1024}
+    values = {f"skill-{n}": {f"file-{i}": entry for i in range(16)} for n in range(3)}
+    with pytest.raises(ValueError, match="64 KiB"):
+        validate_context_files(values)

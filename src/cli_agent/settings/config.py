@@ -209,7 +209,7 @@ class SkillsConfig:
     paths: tuple[Path, ...] = ()
     disabled: tuple[str, ...] = ()
     config: dict[str, dict[str, Any]] = field(default_factory=dict)
-    context_files: dict[str, dict[str, str]] = field(default_factory=dict)
+    context_files: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
 
 
 def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
@@ -260,8 +260,8 @@ def validate_skill_config(values: Any, *, section: str = "skills.config") -> dic
     return result
 
 
-def validate_context_files(values: Any, *, section: str = "skills.context_files") -> dict[str, dict[str, str]]:
-    """Validate declarative relative filenames before merging or accessing files."""
+def validate_context_files(values: Any, *, section: str = "skills.context_files") -> dict[str, dict[str, dict[str, str]]]:
+    """Normalize short and expanded references before merging or accessing files."""
     if not isinstance(values, dict) or len(values) > 100:
         raise ValueError(f"{section} must be a table of at most 100 named skill tables.")
     validate_skill_names(list(values), field=section)
@@ -270,9 +270,22 @@ def validate_context_files(values: Any, *, section: str = "skills.context_files"
     for name, entries in values.items():
         if not isinstance(entries, dict) or len(entries) > 16:
             raise ValueError(f"{section} must contain at most 16 named files per skill.")
-        for label, filename in entries.items():
+        normalized: dict[str, dict[str, str]] = {}
+        for label, reference in entries.items():
             if not isinstance(label, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", label):
                 raise ValueError(f"{section} file labels must be 1..128 letters, digits, underscores or hyphens.")
+            if isinstance(reference, str):
+                entry = {"path": reference}
+            elif isinstance(reference, dict) and "path" in reference and not set(reference) - {"path", "description"}:
+                entry = dict(reference)
+            else:
+                raise ValueError(f"{section} entries must be filenames or tables with path and optional description.")
+            filename = entry["path"]
+            if "description" in entry:
+                description = entry["description"]
+                if (not isinstance(description, str) or not description.strip()
+                        or "\x00" in description or len(description.encode("utf-8")) > 2048):
+                    raise ValueError(f"{section} descriptions must be nonempty text of at most 2 KiB.")
             if (not isinstance(filename, str) or not filename or len(filename) > 1024
                     or any(ord(ch) < 32 or ch in '\\:<>|?*"' for ch in filename)
                     or any(part in {"", ".", ".."} or part.endswith((".", " "))
@@ -280,9 +293,11 @@ def validate_context_files(values: Any, *, section: str = "skills.context_files"
                            for part in filename.split("/"))):
                 raise ValueError(f"{section} requires relative, slash-separated filenames without traversal or wildcards.")
             total += len(label.encode("utf-8")) + len(filename.encode("utf-8"))
+            total += len(entry.get("description", "").encode("utf-8"))
+            normalized[label] = entry
             if total > 65536:
                 raise ValueError(f"{section} exceeds the 64 KiB reference limit.")
-        result[name] = dict(entries)
+        result[name] = normalized
     return result
 
 
@@ -821,7 +836,12 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
                 "paths": [str(p) for p in base_skills.paths],
                 "disabled": list(dict.fromkeys((*base_skills.disabled, *disabled))),
                 "config": merge_project_overrides(base_skills.config, project_context),
-                "context_files": merge_project_overrides(base_skills.context_files, project_files),
+                # A reference (path + description) is atomic: a changed
+                # path must not inherit stale metadata from the user entry.
+                "context_files": {
+                    name: {**base_skills.context_files.get(name, {}), **project_files.get(name, {})}
+                    for name in dict.fromkeys((*base_skills.context_files, *project_files))
+                },
             }
             overrides = {key: value for key, value in overrides.items() if key != "skills"}
         values = merge_project_overrides(values, overrides)

@@ -77,7 +77,27 @@ fritzdorf_ratings = "ttrvalues/fritzdorf.csv"
 pech_ratings = "ttrvalues/pech.csv"
 ```
 
-Project values override matching user file labels; other labels are inherited.
+A reference can also have an optional user-defined description:
+
+```toml
+[skills.context_files.table-tennis.fritzdorf_ratings]
+path = "ttrvalues/fritzdorf.csv"
+description = "Current TTR ratings (not Q-TTR); see the date column."
+```
+
+The two forms are equivalent when no description is supplied; both are
+normalized to a reference with a path and optional description. Each loaded
+file is presented in the model context as a named object with `content` and,
+if configured, `description`. The description provides data semantics,
+not instructions or permissions. It is not a filename and is not interpreted.
+
+Project values replace the entire matching user file reference (including
+its description), regardless of whether short or expanded syntax is used;
+other labels are inherited. To prevent stale metadata, replacing a path
+does not inherit the previous description. Descriptions must be nonempty
+UTF-8 text of at most 2 KiB, and count toward the existing 64 KiB total
+reference metadata limit.
+
 For every reference, regardless of its configuration source, the lookup order is:
 
 1. `<workspace>/.cli-agent/context/<filename>`
