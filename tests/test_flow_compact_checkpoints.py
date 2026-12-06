@@ -737,3 +737,153 @@ def test_compact_static_json_with_non_json_orphan_without_marker_rejected(
             load_flow(tmp_path / "flow.toml", workspace=tmp_path),
             workspace=tmp_path,
         ))
+
+
+def _enable_compact_validators(root: Path) -> Path:
+    script = root / "validator.py"
+    script.write_text(
+        "import json, sys\n"
+        "data = json.load(sys.stdin)\n"
+        "assert data['flow_input']['id'] == 'first'\n"
+        "print(json.dumps({'valid': True}))\n",
+        encoding="utf-8",
+    )
+    child = root / "child.toml"
+    content = child.read_text(encoding="utf-8")
+    child.write_text(content.replace(
+        "[steps.vars]",
+        '[steps.output_validator]\npath = "validator.py"\n[steps.vars]',
+    ), encoding="utf-8")
+    return script
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_completed_compact_child_accepts_changed_validator(tmp_path, monkeypatch, preserve):
+    _setup(tmp_path, preserve=preserve)
+    script = _enable_compact_validators(tmp_path)
+    calls = []
+    validations = []
+    original_validate = flow_module.validate_answer
+
+    async def tracked_validate(**kwargs):
+        validations.append(json.loads(kwargs["envelope_json"])["step_id"])
+        return await original_validate(**kwargs)
+
+    async def fake(options, *, dependencies=None):
+        calls.append(options.prompt)
+        answer = json.dumps({"prompt": options.prompt})
+        assert await options.answer_validator(answer) is None
+        options.output.write_text(answer, encoding="utf-8")
+        return SimpleNamespace(answer=answer, web_context_statuses=())
+
+    monkeypatch.setattr(flow_module, "validate_answer", tracked_validate)
+    monkeypatch.setattr(flow_module, "run_once", fake)
+
+    def run():
+        asyncio.run(run_flow(
+            load_flow(tmp_path / "parent.toml", workspace=tmp_path),
+            workspace=tmp_path,
+        ))
+
+    run()
+    assert calls == ["discover first", "assemble first"]
+    assert validations == ["discover", "assemble"]
+    assert (tmp_path / "state/first-discover.json").exists() is preserve
+    assert (tmp_path / "state/first-assemble.json").exists()
+    markers = tmp_path / ".cli-agent/flow-checkpoints"
+    before = {p.name: p.read_bytes() for p in markers.glob("*.json")}
+    assert len(before) == 1
+
+    # A stricter or broken validator must not invalidate an already completed
+    # invocation. Reload the Flow so the new script is accepted at startup.
+    script.write_text("raise RuntimeError('must not execute on resume')\n", encoding="utf-8")
+    run()
+    assert calls == ["discover first", "assemble first"]
+    assert validations == ["discover", "assemble"]
+    assert {p.name: p.read_bytes() for p in markers.glob("*.json")} == before
+
+    # Existing preserved-artifact integrity protection is still active.
+    (tmp_path / "state/first-assemble.json").write_text('{"tampered": true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="changed"):
+        run()
+
+
+def test_interrupted_compact_child_revalidates_before_completion(tmp_path, monkeypatch):
+    _setup(tmp_path)
+    script = _enable_compact_validators(tmp_path)
+    calls = []
+    fail = True
+
+    async def fake(options, *, dependencies=None):
+        calls.append(options.prompt)
+        if fail and options.prompt.startswith("assemble"):
+            raise RuntimeError("interrupted")
+        answer = json.dumps({"prompt": options.prompt})
+        assert await options.answer_validator(answer) is None
+        options.output.write_text(answer, encoding="utf-8")
+        return SimpleNamespace(answer=answer, web_context_statuses=())
+
+    monkeypatch.setattr(flow_module, "run_once", fake)
+
+    def run():
+        asyncio.run(run_flow(
+            load_flow(tmp_path / "parent.toml", workspace=tmp_path),
+            workspace=tmp_path,
+        ))
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run()
+    intermediate = tmp_path / "state/first-discover.json"
+    assert intermediate.exists()
+    assert not list((tmp_path / ".cli-agent/flow-checkpoints").glob("*.json"))
+
+    # No completion record exists yet: existing individual checkpoints are
+    # still subject to the current validator when the invocation resumes.
+    original = script.read_text(encoding="utf-8")
+    script.write_text(
+        "print('{\\\"valid\\\": false, \\\"error\\\": \\\"new rule\\\"}')\n",
+        encoding="utf-8",
+    )
+    fail = False
+    with pytest.raises(ValueError, match="new rule"):
+        run()
+    assert intermediate.exists()
+    assert calls == ["discover first", "assemble first"]
+
+    script.write_text(original, encoding="utf-8")
+    run()
+    assert calls == ["discover first", "assemble first", "assemble first"]
+    assert not intermediate.exists()
+
+
+def test_compact_ancestor_with_noncompact_validated_descendant(tmp_path, monkeypatch):
+    _setup(tmp_path)
+    script = _enable_compact_validators(tmp_path)
+    child = tmp_path / "child.toml"
+    child.write_text(child.read_text(encoding="utf-8").replace(
+        "[checkpoint]\nretain_intermediate = false\n", "",
+    ), encoding="utf-8")
+    parent = tmp_path / "parent.toml"
+    parent.write_text(parent.read_text(encoding="utf-8").replace(
+        "version = 1\n",
+        'version = 1\nresult = "steps.child.output"\n'
+        '[checkpoint]\nretain_intermediate = false\n',
+    ), encoding="utf-8")
+    calls = []
+
+    async def fake(options, *, dependencies=None):
+        calls.append(options.prompt)
+        answer = json.dumps({"prompt": options.prompt})
+        assert await options.answer_validator(answer) is None
+        options.output.write_text(answer, encoding="utf-8")
+        return SimpleNamespace(answer=answer, web_context_statuses=())
+
+    monkeypatch.setattr(flow_module, "run_once", fake)
+    for index in range(2):
+        if index:
+            script.write_text("raise RuntimeError('must not run')\n", encoding="utf-8")
+        asyncio.run(run_flow(load_flow(parent, workspace=tmp_path), workspace=tmp_path))
+    assert calls == ["discover first", "assemble first"]
+    # Noncompact child artifacts retain the existing preservation semantics.
+    assert (tmp_path / "state/first-discover.json").exists()
+    assert (tmp_path / "state/first-assemble.json").exists()
