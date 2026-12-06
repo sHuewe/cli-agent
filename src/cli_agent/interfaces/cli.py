@@ -652,6 +652,14 @@ async def run(args: argparse.Namespace) -> None:
             + (", ".join(server.name for server in config.mcp_servers) or "(none)")
         )
     )
+    selected_skills = tuple(dict.fromkeys(getattr(args, "skill", ()) or ()))
+    if selected_skills:
+        skill_status = ", ".join(selected_skills) + " (Startauswahl)"
+    elif getattr(getattr(config, "skills", None), "enabled", False):
+        skill_status = "(automatische Auswahl)"
+    else:
+        skill_status = "(deaktiviert)"
+    print(_status_text(f"Skills: {skill_status}"))
     print(
         _status_text(
             f"Modell: {config.model.model} "

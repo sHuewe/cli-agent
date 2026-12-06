@@ -58,6 +58,11 @@ Explicit activation (repeat --skill for multiple skills):
 
     cli-agent --skill development "Review these changes"
 
+The CLI startup banner shows the explicit skill selection (or automatic selection/disabled status).
+The browser header shows the session's active skill names and any additional
+available skill names, updating after successful activation and history reset.
+No skill paths, instructions or context-file values are included in this header.
+
 Without --skill the model can activate a skill using agent__activate_skill.
 After activation the complete SKILL.md, configured values and context-file
 snapshots are injected into the main system prompt on the next call,

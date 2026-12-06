@@ -221,7 +221,9 @@ const translations = {
     "session.openFailed": "Öffnen fehlgeschlagen", "session.noneMcp": "(keine)"}
 };
 function t(key, values = {}) {
-  if (key === "session.meta") return (locale === "en" ? "Model: " : "Modell: ") + values.model;
+  if (key === "session.meta") return (locale === "en" ? "Model: " : "Modell: ") + values.model + " · Skills: " + values.skills;
+  if (key === "session.noneSkills") return locale === "en" ? "(none active)" : "(keine aktiv)";
+  if (key === "session.availableSkills") return (locale === "en" ? "Other: " : "Weitere: ") + values.skills;
   return translations[locale][key] ?? key;
 }
 ''' + status_logic + '''
@@ -229,7 +231,11 @@ assert.equal(meta.textContent, "Connecting");
 assert.equal(typeof localeListeners["cli-agent-language-change"], "function");
 currentSessionMetadata = {workspace: "/test", model: "model-x", servers: ""};
 setSessionStatus("session.meta");
-assert.equal(meta.textContent, "Model: model-x");
+assert.equal(meta.textContent, "Model: model-x · Skills: (none active)");
+updateSkillMetadata({active_skills: ["table-tennis"], available_skills: ["table-tennis", "pdf"]});
+assert.equal(meta.textContent, "Model: model-x · Skills: table-tennis · Other: pdf");
+updateSkillMetadata({active_skills: ["pdf", "table-tennis"], available_skills: ["table-tennis", "pdf"]});
+assert.equal(meta.textContent, "Model: model-x · Skills: pdf, table-tennis");
 for (const [key, en, de] of [
   ["session.ended", "Session ended", "Session beendet"],
   ["session.bindingLost", "Lease lost", "Verbindung verloren"],
@@ -245,7 +251,7 @@ for (const [key, en, de] of [
 }
 setSessionStatus("session.meta");
 locale = "de"; localeListeners["cli-agent-language-change"]();
-assert.equal(meta.textContent, "Modell: model-x");
+assert.equal(meta.textContent, "Modell: model-x · Skills: pdf, table-tennis");
 console.log("ok");
 '''
     )

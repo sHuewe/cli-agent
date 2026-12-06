@@ -107,9 +107,11 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
                         return error(400, "Invalid session ID.")
                     lease = registry.claim(session_id)
             session = service.sessions[session_id]
+            from cli_agent.interfaces.agent_api_sessions import skill_status_snapshot
             return JSONResponse({
                 "session_id": session_id, "lease": lease,
-                **ui["info"], "initial_messages": session.initial_messages,
+                **ui["info"], **skill_status_snapshot(session.agent),
+                "initial_messages": session.initial_messages,
                 "history": session.ui_messages,
                 "agui_messages": session.agui_messages,
                 "pending_interrupt": session._pending_interrupt,

@@ -69,7 +69,7 @@ All settings are optional. Missing fields inherit global configuration or
 defaults. The default header spans the full viewport width and sits flush
 against the top and side edges. The chat and composer remain width-limited.
 
-Use `show_metadata = false` to hide the model, workspace and MCP summary
+Use `show_metadata = false` to hide the model, workspace, MCP and skill summary
 under the title. The title then remains vertically centered alongside the
 icon. The metadata DOM node is retained for the browser JavaScript and Jinja
 block overrides; the option controls its visibility, not its data source. `theme` accepts `bright` (default) or `dark`. `icon` defaults

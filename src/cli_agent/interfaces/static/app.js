@@ -42,11 +42,23 @@
     if (sessionStatusKey === "session.meta" && currentSessionMetadata) {
       meta.textContent = t("session.meta", {
         ...currentSessionMetadata,
-        servers: currentSessionMetadata.servers || t("session.noneMcp")
-      });
+        servers: currentSessionMetadata.servers || t("session.noneMcp"),
+        skills: currentSessionMetadata.activeSkills || t("session.noneSkills")
+      }) + (currentSessionMetadata.otherSkills
+        ? " · " + t("session.availableSkills", {skills: currentSessionMetadata.otherSkills})
+        : "");
     } else {
       meta.textContent = t(sessionStatusKey);
     }
+  }
+  function updateSkillMetadata(payload) {
+    if (!currentSessionMetadata || !Array.isArray(payload.active_skills)
+        || !Array.isArray(payload.available_skills)) return;
+    const active = new Set(payload.active_skills);
+    currentSessionMetadata.activeSkills = payload.active_skills.join(", ");
+    currentSessionMetadata.otherSkills = payload.available_skills
+      .filter(name => !active.has(name)).join(", ");
+    renderSessionMeta();
   }
   function setSessionStatus(key) {
     sessionStatusKey = key;
@@ -657,6 +669,7 @@
           } else if (event.type === "CUSTOM") {
             if (event.name === "approval_required") emit({type: "approval_required", ...event.value});
             if (event.name === "mcp_user_message") emit({type: "mcp_user_message", ...event.value});
+            if (event.name === "skill_status") updateSkillMetadata(event.value || {});
             if (event.name === "output_error") emit({type: "error", content: event.value?.message});
           } else if (event.type === "RUN_ERROR") {
             dismissApproval();
@@ -908,6 +921,7 @@
         ? payload.mcp_servers.join(", ")
         : "";
       currentSessionMetadata = {workspace: payload.workspace, model: payload.model, servers};
+      updateSkillMetadata(payload);
       setSessionStatus("session.meta");
       for (const message of payload.initial_messages || []) {
         addMessage("system", String(message));
@@ -940,6 +954,7 @@
       return;
     }
     if (payload.type === "working_context") {
+      updateSkillMetadata(payload);
       const messages = Array.isArray(payload.messages) ? payload.messages : [];
       const tools = Array.isArray(payload.tools) ? payload.tools : [];
       const contexts = Array.isArray(payload.contexts) ? payload.contexts : [];
