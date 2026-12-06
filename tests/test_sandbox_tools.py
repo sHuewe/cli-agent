@@ -124,16 +124,21 @@ async def test_network_grant_is_only_for_selected_active_skill(tmp_path):
         await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
             {"skill": skill, "script": "scripts/run.py", "args": []})
         assert fake.calls[-1][0].network_enabled is (skill == "pdf")
-        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
-            {"skill": skill, "language": "python", "code": "print(1)"})
-        assert fake.calls[-1][0].network_enabled is (skill == "pdf")
+        if skill == "pdf":
+            with pytest.raises(SandboxError, match="network-enabled"):
+                await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+                    {"skill": skill, "language": "python", "code": "print(1)"})
+        else:
+            await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+                {"skill": skill, "language": "python", "code": "print(1)"})
+            assert not fake.calls[-1][0].network_enabled
     await agent._sandbox_tools.call(agent, EXECUTE_CODE,
         {"language": "python", "code": "print(1)"})
     assert fake.calls[-1][0].network_enabled is False
     with pytest.raises(SandboxError):
         await agent._sandbox_tools.call(agent, EXECUTE_CODE,
             {"skill": "docx", "language": "python", "code": "print(1)", "network_enabled": True})
-    assert len(fake.calls) == 5
+    assert len(fake.calls) == 4
     await agent.close()
 
 
@@ -404,3 +409,59 @@ async def test_sub_run_artifact_scope_accepts_only_selected_evidence_and_new_out
     await execute_sub_run(agent, {"task": "Process explicitly delegated input artifact", "skills": ["pdf"], "evidence_ids": ["e-1"]})
     assert not hasattr(agent, "_sub_run_artifact_refs")
     assert store.read_registered(refs["private.txt"]) == b"b"
+
+
+def test_execution_tools_advertise_only_eligible_skills_and_languages():
+    online = RuntimeConfig("online", RUNTIME.image,
+                           interpreters=(("bash", "/bin/bash"),))
+    offline = RuntimeConfig("office", RUNTIME.image,
+                            interpreters=(("javascript", "/usr/bin/node"),))
+    policy = SandboxConfig(True, (RUNTIME, online, offline),
+                           (("tt", "online"), ("docx", "office")), "python",
+                           network_enabled_skills=("tt",))
+    sandbox = SandboxTools(policy, runtime=FakeRuntime())
+    tools = {t["function"]["name"]: t["function"] for t in sandbox.tools({"tt": "", "docx": ""})}
+    script = tools[EXECUTE_SKILL_SCRIPT]
+    code = tools[EXECUTE_CODE]
+    assert script["parameters"]["properties"]["skill"]["enum"] == ["docx", "tt"]
+    assert script["parameters"]["properties"]["language"]["enum"] == ["bash", "javascript"]
+    assert "docx: javascript" in script["description"]
+    assert "tt: bash" in script["description"]
+    assert code["parameters"]["properties"]["skill"]["enum"] == ["docx"]
+    assert code["parameters"]["properties"]["language"]["enum"] == ["javascript", "python"]
+    assert "docx: javascript" in code["description"]
+    assert "General (omit skill): python" in code["description"]
+    assert "tt: bash" not in code["description"]
+    assert "skill" not in code["parameters"]["required"]
+    general_only = next(t["function"] for t in sandbox.tools({"tt": ""})
+                        if t["function"]["name"] == EXECUTE_CODE)
+    assert "skill" not in general_only["parameters"]["properties"]
+    assert general_only["parameters"]["properties"]["language"]["enum"] == ["python"]
+    no_general = SandboxTools(replace(policy, code_interpreter=None), runtime=FakeRuntime())
+    assert tool_names(no_general.tools({"tt": ""})) == {EXECUTE_SKILL_SCRIPT}
+    assert tool_names(no_general.tools({})) == set()
+    code_only_skill = next(t["function"] for t in no_general.tools({"docx": "", "tt": ""})
+                           if t["function"]["name"] == EXECUTE_CODE)
+    assert "skill" in code_only_skill["parameters"]["required"]
+    assert code_only_skill["parameters"]["properties"]["skill"]["enum"] == ["docx"]
+    delegated = SandboxTools(policy, allow_interpreter=False, runtime=FakeRuntime())
+    assert tool_names(delegated.tools({"tt": ""})) == {EXECUTE_SKILL_SCRIPT}
+
+
+@pytest.mark.asyncio
+async def test_network_enabled_only_skill_rejects_generated_code(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    policy = replace(POLICY, code_interpreter=None, network_enabled_skills=("pdf",))
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)),
+                     initial_skills=("pdf",), sandbox_policy=policy)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    assert EXECUTE_CODE not in tool_names(agent._skill_tools())
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+            {"skill": "pdf", "language": "python", "code": "print(1)"})
+    assert not fake.calls
+    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
+        {"skill": "pdf", "script": "scripts/run.py", "args": []})
+    assert fake.calls[-1][0].network_enabled
+    await agent.close()

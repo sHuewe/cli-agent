@@ -101,11 +101,12 @@ Runtimes are reusable across skills. There is deliberately no default skill
 execution grant. A mapping authorizes isolated execution for the skill NAME;
 it is not a signature, script hash pin, or approval of specific script contents.
 Administrators must assume arbitrary code execution inside the sandbox:
-both installed scripts and LLM-generated code can use the mapped runtime.
-The distinction between installed and generated code is an API convenience,
-not a security boundary. The runtime can invoke other installed executables
-from within the container; language configuration is a functional selection,
-not an additional isolation mechanism.
+installed scripts can use the mapped runtime; LLM-generated code can only
+use offline effective runtimes. Installed scripts remain trusted code and
+must not expose arbitrary code execution via their arguments or inputs.
+The runtime can invoke other installed executables from within the container;
+language configuration is a functional selection, not an additional isolation
+mechanism.
 
 ### Optional network access
 
@@ -122,12 +123,14 @@ network_enabled_skills = ["data-analysis"]
 ```
 
 This is a fragment of the configuration above, not a second sandbox table.
-Both installed scripts and generated code executed for the active
-`data-analysis` skill use Docker's explicit `bridge` network. The `pdf`
-skill and the general code interpreter remain offline, even though they
-share the same runtime image. Selecting or delegating a skill does not
-create a grant. No model argument, skill metadata or project/user setting
-can change the network mode. The same policy applies in flows and sub-runs.
+Installed scripts executed for the active `data-analysis` skill use Docker's
+explicit `bridge` network. The skill is excluded from agent__execute_code,
+both in its offered schema and in server-side execution checks; no offline
+fallback is made for that skill. The `pdf` skill and the general code
+interpreter remain offline, even though they share the same runtime image.
+Selecting or delegating a skill does not create a grant. No model argument,
+skill metadata or project/user setting can change the network mode. The same
+policy applies in flows and sub-runs.
 
 **Security consequence:** bridge is not a destination allowlist. Code can
 send explicit inputs, artifacts and skill data to any destination reachable
@@ -135,7 +138,7 @@ from that Docker network, including internal services, the Docker host's
 reachable interfaces and other containers. Existing model/MCP/web host
 allowlists do not constrain sandbox traffic. Administrators must apply
 external egress/firewall controls where needed and trust the skill name
-and arbitrary code executed in its context. No ports are published; host
+and its installed scripts, including their handling of arguments and inputs. No ports are published; host
 network mode is not permitted, and all other sandbox restrictions remain.
 Network availability depends on the selected Docker daemon and host policy.
 
@@ -167,8 +170,9 @@ No model arguments, user config, project config, or skill metadata can select
 an image, executable, resource limits or Docker options. The general
 code interpreter (without an active skill) is enabled only by explicitly
 configuring code_interpreter. It is not exposed in Flow steps or sub-runs.
-Explicit selected skills can execute both installed scripts and generated code
-in their approved runtimes, subject to step tool allowlists. Knowledge phases
+Explicitly selected skills can execute installed scripts in their approved
+runtimes; generated code is only available for skills without a network grant.
+Both are subject to step tool allowlists. Knowledge phases
 never receive sandbox tools. Existing flows with no selected skills still
 have no sandbox tools.
 
@@ -196,11 +200,17 @@ The working directory is /work. Scripts can locate adjacent resources using
 their own __file__ path. Inputs are placed below /work/input. Output files must
 be written below /output. No direct host path is visible.
 
-For generated code, use agent__execute_code. Select an active skill (using its
-mapped runtime) or omit skill to use the independently authorized general runtime:
+For generated code, use agent__execute_code. Select an active skill with
+an offline effective runtime or omit skill to use the independently authorized
+general runtime. Network-enabled skills are never eligible for generated code.
+If neither an eligible active skill nor the general runtime is available,
+the tool is not offered. Both execution tools describe the eligible skills
+and their respective languages; the language enum is the union of eligible
+languages, with the exact combination checked by the Core:
 
 ```json
 {
+  "language": "python",
   "code": "import pathlib; pathlib.Path('/output/result.txt').write_text('hello')",
   "inputs": []
 }

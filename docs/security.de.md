@@ -171,7 +171,7 @@ keine MCP-, Netzwerk-, Workspace- oder Flow-Berechtigungen und umgeht keine
 Approvals. Diese Grenzen werden weiterhin unabhängig vom LLM technisch
 durchgesetzt. Die Ausführung mitgelieferter Skripte und generierten Codes benötigt eine separate maschinenweite
 Sandbox-Freigabe pro Skill-Name und bleibt standardmäßig deaktiviert. Die Freigabe
-ist kein Hash-Pinning eines konkreten Skripts. Netzwerkzugriff erfordert eine separate explizite Admin-Freigabe pro Skill. Siehe [Agent Skills](skills.md)
+ist kein Hash-Pinning eines konkreten Skripts. Netzwerkzugriff für mitgelieferte Skripte erfordert eine separate explizite Admin-Freigabe pro Skill. Siehe [Agent Skills](skills.md)
 und [Sandbox](sandbox.md).
 
 ### Unkontrollierte Tool-Ausführung / MCP-Identität
@@ -253,8 +253,9 @@ Der Knowledge-Lauf erhält ausschließlich die beiden internen Read-only-Tools `
 Die optionale Core-Sandbox verwendet ausschließlich administrativ freigegebene lokale
 Image-IDs sowie einen vertrauenswürdigen lokalen Docker-Client und -Daemon. Netzwerkzugriff
 ist standardmäßig deaktiviert. Nur explizit zugeordnete Skills in
-`sandbox.network_enabled_skills` erhalten Docker-Bridge-Netzwerkzugriff für Skripte und
-generierten Code. Der allgemeine Interpreter bleibt offline. Die Host-Allowlisten für
+`sandbox.network_enabled_skills` erhalten Docker-Bridge-Netzwerkzugriff ausschließlich für
+mitgelieferte Skripte. Netzwerkfähige Skills werden aus dem Tool-Schema für generierten Code
+entfernt und bei Ausführungsversuchen abgelehnt. Der allgemeine Interpreter bleibt offline. Die Host-Allowlisten für
 Modelle, MCP und Web gelten hierfür nicht; interne Dienste können erreichbar sein und
 übergebene Daten können übertragen werden. Bei Bedarf sind externe Netzwerkregeln
 anzuwenden. Host-Netzwerkmodus und Portfreigaben bleiben verboten. Root-Dateisystem read-only, unprivilegierter Benutzer, keine zusätzlichen
@@ -264,8 +265,8 @@ vertrauenswürdige Bytes validiert und niemals auf dem Host entpackt. Binäre Er
 als registrierte Artefakte im Speicher; sie verleihen keine Workspace-Schreibberechtigung.
 Workspace-Importe benötigen die aktive OS-Lesefähigkeit und beachten Pfadschutz und Flow-Allowlists.
 Der unabhängige allgemeine Interpreter steht Flows und Sub-Runs nicht zur Verfügung.
-Explizit ausgewählte aktive Skills dürfen mitgelieferte Skripte und generierten Code in ihrer
-zugeordneten Runtime ausführen. Sub-Runs erhalten nur die vom Koordinator ausgewählten
+Explizit ausgewählte aktive Skills dürfen mitgelieferte Skripte in ihrer zugeordneten Runtime
+ausführen; generierter Code ist nur für Offline-Skills erlaubt. Sub-Runs erhalten nur die vom Koordinator ausgewählten
 aktiven Skills und importieren registrierte Artefakte aus übergebenen Evidences oder eigenen
 Tool-Ergebnissen. Docker ist keine
 VM-Sicherheitsgrenze; Daemon-/Kernel-Kompromittierung und fehlgeschlagenes Cleanup bleiben

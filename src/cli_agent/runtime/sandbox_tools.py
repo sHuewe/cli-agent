@@ -59,7 +59,7 @@ SKILL_SCRIPT_TOOL = _tool(
 SKILL_SCRIPT_TOOL["function"]["parameters"]["properties"]["language"] = _LANGUAGE
 CODE_TOOL = _tool(
     EXECUTE_CODE,
-    "Execute generated code with an approved language in the selected active skill's sandbox. Omit skill only when a general interpreter is authorized. Inputs are under /work/input; write files to /output. No direct host paths. Network is disabled unless separately authorized for the selected skill. Print concise results.",
+    "Execute generated code with an approved language in the selected active skill's sandbox. Omit skill only when a general interpreter is authorized. Inputs are under /work/input; write files to /output. No direct host paths. Generated code is always offline; network-enabled skills are not eligible. Print concise results.",
     {"language": _LANGUAGE, "code": {"type": "string"}},
 )
 CODE_TOOL["function"]["parameters"]["properties"].update({"skill": {"type": "string"}, "args": _ARGS})
@@ -132,30 +132,42 @@ class SandboxTools:
         general = self.policy.runtime(self.policy.code_interpreter) if (
             self.allow_interpreter and self.policy.code_interpreter
         ) else None
+        # A network grant disqualifies the effective skill runtime from generated code.
+        offline = {name: runtime for name, runtime in mapped.items()
+                   if not runtime.network_enabled}
+        if general is not None and general.network_enabled:
+            general = None
         network_skills = sorted(name for name, runtime in mapped.items() if runtime.network_enabled)
+        def describe_environments(environments, general_runtime=None):
+            entries = [f"{name}: {', '.join(sorted(rt.language_interpreters()))}"
+                       for name, rt in sorted(environments.items())]
+            if general_runtime is not None:
+                entries.append("General (omit skill): "
+                               + ", ".join(sorted(general_runtime.language_interpreters())))
+            return " Available execution environments: " + "; ".join(entries) + "."
         network_description = (" Network enabled only for these active skills: "
                                + ", ".join(network_skills) + "." if network_skills
                                else " All available executions are offline.")
         if mapped:
             tool = copy.deepcopy(SKILL_SCRIPT_TOOL)
-            tool["function"]["description"] += network_description
+            tool["function"]["description"] += network_description + describe_environments(mapped)
             properties = tool["function"]["parameters"]["properties"]
             properties["skill"]["enum"] = sorted(mapped)
             properties["language"]["enum"] = sorted({lang for rt in mapped.values()
                                                         for lang in rt.language_interpreters()})
             result.append(tool)
-        if mapped or general:
+        if offline or general:
             tool = copy.deepcopy(CODE_TOOL)
-            tool["function"]["description"] += network_description + " General code execution without a skill is always offline."
+            tool["function"]["description"] += describe_environments(offline, general)
             parameters = tool["function"]["parameters"]
             properties = parameters["properties"]
-            if mapped:
-                properties["skill"]["enum"] = sorted(mapped)
+            if offline:
+                properties["skill"]["enum"] = sorted(offline)
             else:
                 properties.pop("skill")
             if general is None:
                 parameters["required"].append("skill")
-            runtimes = list(mapped.values()) + ([general] if general else [])
+            runtimes = list(offline.values()) + ([general] if general else [])
             properties["language"]["enum"] = sorted({lang for rt in runtimes
                                                         for lang in rt.language_interpreters()})
             result.append(tool)
@@ -248,11 +260,15 @@ class SandboxTools:
                 config = self.policy.skill_runtime(skill)
                 if config is None:
                     raise SandboxError("No approved runtime for this skill.")
+                if config.network_enabled:
+                    raise SandboxError("Generated code is not allowed for network-enabled skills.")
                 files = snapshot_skill(agent._skills.catalog[skill].root)
             else:
                 if not self.allow_interpreter or not self.policy.code_interpreter:
                     raise SandboxError("General code execution is not authorized.")
                 config = self.policy.runtime(self.policy.code_interpreter)
+                if config.network_enabled:
+                    raise SandboxError("Generated code requires an offline runtime.")
                 files = {}
             if not isinstance(language, str):
                 raise SandboxError("Invalid language.")

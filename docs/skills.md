@@ -229,8 +229,9 @@ MCP, network, workspace or Flow permissions or bypass existing approvals.
 Malicious or compromised skills can still manipulate the model into misusing
 already authorized capabilities. All security boundaries must therefore be
 enforced independently of prompt compliance. Script files may be read as UTF-8
-reference data. Installed and generated code execution in a skill runtime is possible only for active skills with a separately
-approved runtime mapping in the machine-wide sandbox policy. A separate admin-only
-`sandbox.network_enabled_skills` allowlist may grant bridge networking for both
-installed and generated code of named mapped skills; all other executions remain
-offline. See [Sandbox](sandbox.md).
+reference data. Script execution in a skill runtime is possible only for active
+skills with a separately approved runtime mapping in the machine-wide sandbox
+policy. A separate admin-only `sandbox.network_enabled_skills` allowlist may
+grant bridge networking for installed scripts of named mapped skills. Such
+skills are excluded from generated code execution; only offline skill runtimes
+are eligible for agent__execute_code. See [Sandbox](sandbox.md).

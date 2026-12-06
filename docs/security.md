@@ -112,8 +112,9 @@ additional MCP tools, network destinations, workspace access, Flow capabilities
 or approval bypasses. Those boundaries remain independently enforced.
 Execution of installed scripts and generated code for a skill requires a separate machine-wide sandbox runtime mapping.
 It remains disabled by default; see [Agent Skills](skills.md) and [Sandbox](sandbox.md).
-The mapping authorizes arbitrary isolated code for the skill name, not a pinned
-script hash or additional workspace/network permissions. Network access requires a separate explicit per-skill admin grant.
+The mapping authorizes installed scripts and, for offline skills, generated code,
+not a pinned script hash or additional workspace/network permissions. Network access
+for installed scripts requires a separate explicit per-skill admin grant.
 
 ### Tool execution and MCP identity
 
@@ -174,7 +175,8 @@ Prompt, tool argument, tool result, model-message logging and full context dumps
 The optional Core sandbox is administrator-authorized and shares a generic byte-oriented
 execution interface across installed scripts and generated code. Images must be pinned
 local IDs; the Docker executable and daemon are local and trusted. Network is none by default; only explicitly mapped skills listed in
-`sandbox.network_enabled_skills` may use Docker bridge networking (installed and generated code).
+`sandbox.network_enabled_skills` may use Docker bridge networking (installed scripts only).
+Network-enabled skills are excluded from generated code tool schemas and rejected at execution.
 The general interpreter remains offline. Bridge access is not constrained by model/MCP/web
 host allowlists and may reach internal services or transmit supplied data; apply external
 network controls as needed. No host network mode or port publishing is allowed.
@@ -184,8 +186,8 @@ Explicit file snapshots are transferred by bounded TAR; outputs are parsed as un
 without host extraction. Registered binary artifacts remain in memory and do not imply
 workspace write permission. Workspace imports require the existing active OS read capability,
 protected-path checks and flow allowlists. The independent general interpreter is not exposed in flows or sub-runs. Explicitly
-selected active skills can use their mapped runtime; the same sandbox boundary applies to
-installed and generated code. Sub-runs receive only coordinator-selected active skills,
+selected active skills can use their mapped runtime for installed scripts and, if offline,
+for generated code; the same isolation boundary applies. Sub-runs receive only coordinator-selected active skills,
 with registered artifact inputs scoped to selected evidence and newly produced results. Container isolation is not a VM boundary; daemon/kernel compromise and cleanup
 failure are residual risks. See [Sandbox](sandbox.md) for the full contract.
 
