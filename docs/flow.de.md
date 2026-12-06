@@ -1158,3 +1158,7 @@ result in both branches is an error.
 ### Schema-ungültige Checkpoints neu erzeugen
 
 Mit `cli-agent-flow run flow.toml --delete-invalid-checkpoints` (Alias: `--delete-invalide-checkpoints`) werden vorhandene JSON-Checkpoints, die das aktuell wirksame `output_schema` verletzen, gelöscht und neu erzeugt. Gültige Checkpoints bleiben erhalten, auch bei einzelnen foreach-Iterationen. Übersprungene Schritte bleiben unverändert. Nicht lesbares oder syntaktisch ungültiges JSON, fremde Dateien und kompakte Abschlussmarker werden nicht gelöscht. Schema-gültige nachgelagerte Checkpoints werden nicht automatisch invalidiert. Ohne Option bleibt ein Schemafehler ein Abbruchgrund.
+
+## Fachliche Output-Validierung
+
+JSON-Modellschritte können optionale vertrauenswürdige [Python-Validatoren](flow-output-validator.md) verwenden, um Antworten vor dem Speichern zu prüfen und bei Bedarf zu korrigieren sowie Checkpoints beim Fortsetzen erneut zu validieren.

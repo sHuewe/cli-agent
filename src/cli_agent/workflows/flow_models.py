@@ -58,6 +58,7 @@ class FlowStep:
     tool_policy: dict[str, Any] | None = None
     system_prompt: FlowSystemPrompt | None = None
     skills: tuple[str, ...] = ()
+    output_validator: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
