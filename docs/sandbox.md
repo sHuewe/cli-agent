@@ -40,7 +40,8 @@ data-analysis = "python-data"
 The example image ID must be replaced with a real 64-hex-character local
 image ID. The runtime never pulls, builds or installs dependencies. An
 administrator prepares a Linux image containing the desired interpreter,
-libraries, /bin/sleep and /bin/tar; images declaring VOLUME are rejected.
+libraries, /bin/sleep and /bin/tar (supporting GNU TAR long-name records);
+images declaring VOLUME are rejected.
 For instance, an administrator could prepare a Python image separately and
 obtain its ID with:
 

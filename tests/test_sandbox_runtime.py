@@ -229,6 +229,24 @@ def test_pack_and_unpack_binary_files():
         pack_inputs({"a": b"x", "a/b": b"y"})
 
 
+@pytest.mark.parametrize("name", [
+    "input/" + "a" * 101 + ".txt",
+    "skill/" + "b" * 128 + "/asset.bin",
+    "/".join(("c" * 128, "d" * 128, "e" * 128, "f" * 125)),
+])
+def test_pack_supports_all_accepted_path_lengths(name):
+    assert safe_relative_path(name) == name
+    raw = pack_inputs({name: b"\x00\xff"})
+    assert unpack_outputs(raw) == {name: b"\x00\xff"}
+    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+        item = archive.getmember(name)
+        assert item.uid == item.gid == 65532
+        assert item.mode == 0o600
+        assert archive.extractfile(item).read() == b"\x00\xff"
+        assert all(m.mode == 0o700 and m.uid == m.gid == 65532
+                   for m in archive if m.isdir())
+
+
 @pytest.mark.parametrize("name,kind", [
     ("../escape", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE),
     ("link", tarfile.SYMTYPE), ("link", tarfile.LNKTYPE), ("pipe", tarfile.FIFOTYPE),
@@ -383,6 +401,8 @@ except OSError:
 else:
     raise AssertionError('external network available')
 assert pathlib.Path('/work/input/data.bin').read_bytes() == b'\\x00\\xff'
+assert (pathlib.Path('/work/input') / ('a' * 101 + '.txt')).read_bytes() == b'long-name'
+assert (pathlib.Path('/work/skill') / ('b' * 128) / 'asset.bin').read_bytes() == b'long-directory'
 pathlib.Path('/output/result.bin').write_bytes(b'\\x01\\xff')
 print('sandbox-ok')
 """
@@ -393,7 +413,9 @@ print('sandbox-ok')
         wsl_distribution=distro,
     )
     result = await SandboxRuntime(backend).execute(runtime, [runtime.interpreter, "/work/main.py"],
-        {"main.py": code, "input/data.bin": b"\x00\xff"})
+        {"main.py": code, "input/data.bin": b"\x00\xff",
+         "input/" + "a" * 101 + ".txt": b"long-name",
+         "skill/" + "b" * 128 + "/asset.bin": b"long-directory"})
     assert result.exit_code == 0, result.stderr
     assert result.stdout.strip() == "sandbox-ok"
     assert result.files == {"result.bin": b"\x01\xff"}

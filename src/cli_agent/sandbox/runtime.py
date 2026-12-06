@@ -51,7 +51,10 @@ def pack_inputs(files: Mapping[str, bytes]) -> bytes:
         raise SandboxError("Sandbox input quota exceeded.")
     buffer = io.BytesIO()
     directories: set[str] = set()
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+    # USTAR cannot encode all paths accepted by safe_relative_path (in
+    # particular a basename over 100 bytes). GNU long-name records support
+    # those paths and are understood by common Linux tar implementations.
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as archive:
         for name, payload in sorted(files.items()):
             safe_relative_path(name)
             if not isinstance(payload, bytes) or len(payload) > MAX_FILE_BYTES:
