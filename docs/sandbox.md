@@ -378,6 +378,17 @@ of the failure; the existing blocked/failed sub-run promotion rules stay intact.
 Artifact metadata expires with the current question; the evidence statement
 can remain as a historical finding.
 
+## Validation feedback
+
+The script argument is relative to the skill root and must include the
+scripts/ prefix (e.g. scripts/run.py, not run.py or an absolute path).
+Explicit model-input validation errors (invalid script/argument format,
+unknown installed script in an authorized skill, malformed explicit inputs)
+return fixed corrective guidance. Host filesystem, runtime, authorization,
+quota and other internal failures retain a generic sanitized error.
+No host exception text is forwarded for these failures. Validation feedback
+does not relax path checks, skill authorization or isolation.
+
 ## Security boundary
 
 Each execution creates a fresh Linux container from an approved local image ID

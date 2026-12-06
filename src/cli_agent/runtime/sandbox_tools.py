@@ -28,6 +28,18 @@ MAX_ARGUMENTS = 64
 MAX_CODE_BYTES = 64_000
 MAX_INPUTS = 64
 
+
+class SandboxInputError(SandboxError):
+    """Model-facing validation error; raise only with fixed, public guidance."""
+
+
+def _input_path(value: Any, message: str) -> str:
+    # Only for explicit model-supplied paths, never host-derived paths.
+    try:
+        return safe_relative_path(value)
+    except SandboxError:
+        raise SandboxInputError(message) from None
+
 _INPUTS = {
     "type": "array", "maxItems": MAX_INPUTS,
     "description": "Explicit input files placed under /work/input. Each needs a relative name and exactly one source: artifact (previous registered artifact reference), text (inline UTF-8), or workspace_path (only with authorized OS read access).",
@@ -52,8 +64,8 @@ _LANGUAGE = {"type": "string", "description": "Administrator-configured interpre
 _ARGS = {"type": "array", "items": {"type": "string"}, "maxItems": MAX_ARGUMENTS}
 SKILL_SCRIPT_TOOL = _tool(
     EXECUTE_SKILL_SCRIPT,
-    "Run an installed script from an active administrator-authorized skill. Skill files are under /work/skill, inputs under /work/input; write results to /output. Language is inferred from .py, .js, .cjs, .mjs, .sh or .bash unless explicitly supplied.",
-    {"skill": {"type": "string"}, "script": {"type": "string", "description": "Relative path under scripts/"},
+    "Run an installed script from an active administrator-authorized skill. The script path is relative to the skill root and must include the scripts/ prefix (e.g. scripts/run.py, not run.py). Skill files are under /work/skill, inputs under /work/input; write results to /output. Language is inferred from .py, .js, .cjs, .mjs, .sh or .bash unless explicitly supplied.",
+    {"skill": {"type": "string"}, "script": {"type": "string", "description": "Path relative to the skill root, INCLUDING the scripts/ prefix; e.g. scripts/run.py (not run.py or /work/skill/scripts/run.py)."},
      "args": _ARGS},
 )
 SKILL_SCRIPT_TOOL["function"]["parameters"]["properties"]["language"] = _LANGUAGE
@@ -74,7 +86,7 @@ def _argv(config, language: str, script: str, args: Any) -> list[str]:
     if not isinstance(args, list) or len(args) > MAX_ARGUMENTS or any(
         not isinstance(arg, str) or len(arg) > 4096 or "\x00" in arg for arg in args
     ):
-        raise SandboxError("Invalid script argv.")
+        raise SandboxInputError("args must be an array of at most 64 strings, each at most 4096 characters and without NUL.")
     return [config.language_interpreters()[language],
             *(["-B", "-u"] if language == "python" else []), script, *args]
 
@@ -194,19 +206,23 @@ class SandboxTools:
 
     def _inputs(self, agent, raw: Any, files: dict[str, bytes]) -> None:
         if not isinstance(raw, list) or len(raw) > MAX_INPUTS:
-            raise SandboxError("Invalid sandbox input list.")
+            raise SandboxInputError("inputs must be an array of at most 64 input objects.")
         total = sum(map(len, files.values()))
         for item in raw:
             if not isinstance(item, dict) or set(item) - {"name", "artifact", "text", "workspace_path"}:
-                raise SandboxError("Invalid sandbox input.")
-            name = "input/" + safe_relative_path(item.get("name"))
+                raise SandboxInputError("Each input must be an object with name and one of text, artifact or workspace_path.")
+            name = "input/" + _input_path(item.get("name"), "Input name must be a safe relative file path; no absolute paths or traversal.")
             sources = set(item) - {"name"}
-            if len(sources) != 1 or name in files or len(files) >= MAX_FILES:
-                raise SandboxError("Each input needs a unique name and one source.")
+            if len(sources) != 1 or name in files:
+                raise SandboxInputError("Each input needs a unique name and exactly one of text, artifact or workspace_path.")
+            if len(files) >= MAX_FILES:
+                raise SandboxError("Sandbox file quota exceeded.")
             source = sources.pop()
             value = item[source]
-            if not isinstance(value, str) or total >= MAX_TRANSFER_BYTES:
-                raise SandboxError("Invalid sandbox input value.")
+            if not isinstance(value, str):
+                raise SandboxInputError("Input source values must be strings.")
+            if total >= MAX_TRANSFER_BYTES:
+                raise SandboxError("Sandbox transfer quota exceeded.")
             limit = min(MAX_FILE_BYTES, MAX_TRANSFER_BYTES - total)
             if source == "artifact":
                 scope = getattr(agent, "_sub_run_artifact_refs", None)
@@ -229,13 +245,13 @@ class SandboxTools:
             raise SandboxError("Sandbox tool is not authorized.")
         if name == EXECUTE_SKILL_SCRIPT:
             if set(arguments) - {"skill", "script", "args", "inputs", "language"} or not {"skill", "script", "args"} <= set(arguments):
-                raise SandboxError("Invalid skill script arguments.")
+                raise SandboxInputError("Provide skill, script and args; optional fields are inputs and language.")
             skill, script, args = arguments["skill"], arguments["script"], arguments["args"]
             if not isinstance(skill, str) or skill not in agent._skills.active:
                 raise SandboxError("Activate the skill first.")
-            script = safe_relative_path(script)
+            script = _input_path(script, "script must be a safe relative path including scripts/; no absolute paths or traversal.")
             if not script.startswith("scripts/"):
-                raise SandboxError("Only installed scripts under scripts/ are supported.")
+                raise SandboxInputError("script must be relative to the skill root and include the scripts/ prefix, e.g. scripts/run.py (not run.py).")
             config = self.policy.skill_runtime(skill)
             if config is None:
                 raise SandboxError("No approved runtime for this skill.")
@@ -243,10 +259,10 @@ class SandboxTools:
             argv = _argv(config, language, "/work/skill/" + script, args)
             files = snapshot_skill(agent._skills.catalog[skill].root)
             if "skill/" + script not in files:
-                raise SandboxError("Unknown installed skill script.")
+                raise SandboxInputError("No such installed script in the selected authorized skill; use the exact scripts/... path from its instructions.")
         elif name == EXECUTE_CODE:
             if set(arguments) - {"code", "language", "skill", "args", "inputs"} or not {"code", "language"} <= set(arguments):
-                raise SandboxError("Invalid code arguments.")
+                raise SandboxInputError("Provide code and language; optional fields are skill, args and inputs.")
             code, language = arguments["code"], arguments["language"]
             if not isinstance(code, str) or len(code) > MAX_CODE_BYTES:
                 raise SandboxError("Code exceeds quota.")
@@ -271,7 +287,7 @@ class SandboxTools:
                     raise SandboxError("Generated code requires an offline runtime.")
                 files = {}
             if not isinstance(language, str):
-                raise SandboxError("Invalid language.")
+                raise SandboxInputError("language must be a string from the advertised execution environments.")
             script = "main" + _LANGUAGE_SUFFIXES.get(language, ".code")
             argv = _argv(config, language, "/work/" + script, arguments.get("args", []))
             files[script] = payload

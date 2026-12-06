@@ -8,7 +8,9 @@ import pytest
 
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
 from cli_agent.runtime.agent import CliAgent
-from cli_agent.runtime.sandbox_tools import EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, SandboxTools, snapshot_skill
+from cli_agent.runtime.sandbox_tools import (
+    EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, SandboxInputError, SandboxTools, snapshot_skill,
+)
 from cli_agent.runtime.skills import ACTIVATE_SKILL
 from cli_agent.sandbox.runtime import ExecutionResult, SandboxError
 from cli_agent.security.mcp_result_artifacts import ArtifactError, McpResultArtifacts
@@ -233,6 +235,55 @@ async def test_model_loop_executes_python_and_offers_publication_without_mcp(tmp
         assert len(fake.calls) == 1
         assert {EXECUTE_CODE, PUBLISH_TOOL_NAME} <= tool_names(model.seen[0][1])
         assert any('"artifacts"' in m.get("content", "") for m in model.seen[1][0])
+
+
+@pytest.mark.asyncio
+async def test_script_validation_feedback_and_runtime_redaction(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+
+    class CallingModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((list(messages), tools))
+            requests = [
+                {"skill": "pdf", "script": "run.py", "args": []},
+                {"skill": "pdf", "script": "../private.py", "args": []},
+                {"skill": "pdf", "script": "scripts/missing.py", "args": []},
+                {"skill": "pdf", "script": "scripts/run.py", "args": [],
+                 "inputs": [{"name": "a", "text": "x", "artifact": "bad"}]},
+                {"skill": "pdf", "script": "scripts/run.py", "args": []},
+            ]
+            if len(self.seen) <= len(requests):
+                index = len(self.seen) - 1
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"run-{index}", "type": "function", "function": {
+                        "name": EXECUTE_SKILL_SCRIPT, "arguments": requests[index],
+                    }},
+                ]}
+            return {"role": "assistant", "content": "Done"}
+
+    class BrokenRuntime(FakeRuntime):
+        async def execute(self, runtime, argv, files):
+            self.calls.append((runtime, argv, files))
+            raise SandboxError("Private host path /private/host/secret")
+
+    model = CallingModel()
+    agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)),
+                     initial_skills=("pdf",), sandbox_policy=POLICY)
+    fake = BrokenRuntime()
+    agent._sandbox_tools.runtime = fake
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+        assert len(fake.calls) == 1
+        tool = next(t for t in model.seen[0][1] if t["function"]["name"] == EXECUTE_SKILL_SCRIPT)
+        assert "INCLUDING the scripts/ prefix" in tool["function"]["parameters"]["properties"]["script"]["description"]
+        responses = {m["tool_call_id"]: m["content"] for m in model.seen[-1][0]
+                     if m.get("role") == "tool" and "tool_call_id" in m}
+        assert "include the scripts/ prefix" in responses["run-0"]
+        assert "safe relative path" in responses["run-1"]
+        assert "No such installed script" in responses["run-2"]
+        assert "exactly one" in responses["run-3"]
+        assert responses["run-4"] == "Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
+        assert "secret" not in responses["run-4"]
 
 
 def test_skill_snapshot_rejects_symlink(tmp_path):

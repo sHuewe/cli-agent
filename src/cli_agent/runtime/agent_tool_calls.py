@@ -20,7 +20,7 @@ from cli_agent.context.agent_knowledge import (
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, ACTIVATE_SKILL
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
+from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES, SandboxInputError
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.evidence_tools import annotate_source_result
@@ -192,6 +192,11 @@ async def process_tool_calls(
                         source_ref = evidence.register_result(event_id, tool_name=exposed_name)
                         if source_ref:
                             result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+            except SandboxInputError as exc:
+                # Only explicit adapter validation errors carry fixed public
+                # guidance. Never forward arbitrary runtime/filesystem errors.
+                status = "error"
+                result = f"Sandbox input validation failed: {exc}"
             except Exception:
                 # Do not expose host paths from filesystem errors.
                 status = "error"
