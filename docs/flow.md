@@ -471,6 +471,14 @@ Automatic activation is disabled for Flow runs. The same selection applies to
 all iterations and conversation turns of that step, but is not inherited by
 other steps or nested flows. Missing or disabled skills fail before the model
 call. Deterministic steps and subflow invocation steps cannot declare skills.
-With an explicit tool policy, allow `agent__read_skill_resource` if needed.
+The selected skills receive their effective user/project `skills.config`
+values and `skills.context_files` snapshots when the step's agent activates them.
+The administrator must separately authorize sandbox runtimes. Network-enabled
+skills can execute installed scripts but not generated code; the independent
+general interpreter is never offered to Flow steps. With an explicit tool
+policy, allow `agent__read_skill_resource`, `agent__execute_skill_script` and/or
+`agent__execute_code` as needed. Internal skill/sandbox calls do not require
+interactive approval or `approve_tools`; the allowlist and admin authorization
+still apply. See [Sandbox](sandbox.md#tool-availability-and-approval).
 Existing checkpoint reuse is unchanged; remove stale checkpoints explicitly
-when changing skill instructions or selection.
+when changing skill instructions, selection, configuration or context files.

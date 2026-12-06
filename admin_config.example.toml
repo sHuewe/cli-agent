@@ -98,6 +98,9 @@ web_allowed_hosts = []
 # Optional sandbox (offline by default). Only machine-wide policy can authorize execution.
 # Runtime images must already be installed and referenced by complete local IDs.
 # No host mounts or automatic runtime downloads. Network is disabled by default.
+# Once authorized, internal sandbox calls do not ask for interactive approval.
+# Network-enabled skills cannot use agent__execute_code; general code is offline.
+# The general interpreter is not offered to Flow steps or sub-runs.
 # [sandbox]
 # enabled = true
 # backend = "docker" # default: native Linux or Windows Docker Desktop

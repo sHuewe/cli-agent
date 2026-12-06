@@ -9,7 +9,9 @@ runtime separately.
 
 ## Administrator configuration
 
-Only the machine-wide admin configuration can authorize execution. For example:
+Only the machine-wide admin configuration can authorize execution:
+`C:\ProgramData\cli-agent\admin_config.toml` on Windows or
+`/etc/cli-agent/admin_config.toml` on Linux. For example:
 
 ```toml
 [sandbox]
@@ -20,7 +22,7 @@ backend = "docker" # default; use docker-wsl for Windows -> WSL
 # docker_executable = "/usr/bin/docker"
 # Optional, independent grant for code without a skill:
 code_interpreter = "python-data"
-# Optional, independent grant of network access for explicitly mapped skills:
+# Optional, independent grant for installed scripts of explicitly mapped skills:
 # network_enabled_skills = ["data-analysis"]
 
 [sandbox.runtimes.python-data]
@@ -176,6 +178,60 @@ Both are subject to step tool allowlists. Knowledge phases
 never receive sandbox tools. Existing flows with no selected skills still
 have no sandbox tools.
 
+## Tool availability and approval
+
+| Effective authorization | `agent__execute_skill_script` | `agent__execute_code` |
+| --- | --- | --- |
+| Sandbox disabled | Not offered | Not offered |
+| Runtime defined but not mapped to an active skill or general interpreter | Not offered | Not offered |
+| Active skill, mapped offline runtime | Allowed for that skill | Allowed for that skill |
+| Active skill, mapped network-enabled runtime | Allowed for that skill, bridge networking | Excluded, rejected if requested |
+| General `code_interpreter` configured | Not applicable | Allowed without a skill, offline |
+
+The table describes each authorization independently; other active skills
+or the general interpreter may keep a tool available. With no eligible
+execution environment, the entire corresponding tool is omitted.
+A skill with a network grant is never silently switched to an offline
+runtime for generated code. The grant belongs to the skill name, not the
+image or reusable runtime definition.
+
+For example, to permit a network-enabled table-tennis skill and offline
+document generation using one image, replace the example's skill mappings
+and network setting with the following fragments (do not duplicate existing
+TOML tables):
+
+```toml
+[sandbox]
+enabled = true
+code_interpreter = "office"
+network_enabled_skills = ["table-tennis"]
+
+[sandbox.runtimes.office]
+image = "sha256:<complete-local-image-id>"
+
+[sandbox.runtimes.office.interpreters]
+python = "/usr/local/bin/python"
+javascript = "/usr/bin/node"
+bash = "/bin/bash"
+
+[sandbox.skills]
+table-tennis = "office"
+docx = "office"
+```
+
+With both skills active, the installed-script tool offers both; generated
+code offers only `docx` or the general interpreter. If only table-tennis is
+active and `code_interpreter` is omitted, generated code is not offered.
+The general interpreter can expose several languages through the same
+runtime and image. There is no fallback to the host interpreter.
+
+Both execution tools are internal and run without interactive user approval
+once their authorization checks pass, including installed scripts with an
+admin network grant. MCP approval settings and `--approve-tool` do not
+control or grant sandbox execution. In Flows and sub-runs only the selected
+active skills are eligible; the general interpreter is not available.
+An explicit Flow tool allowlist can further restrict these capabilities.
+
 ## Agent tools
 
 A skill must already be active and have a runtime mapping before its execution
@@ -206,7 +262,21 @@ general runtime. Network-enabled skills are never eligible for generated code.
 If neither an eligible active skill nor the general runtime is available,
 the tool is not offered. Both execution tools describe the eligible skills
 and their respective languages; the language enum is the union of eligible
-languages, with the exact combination checked by the Core:
+languages, with the exact combination checked by the Core. For instance,
+if docx supports JavaScript/Python and the general runtime Bash/Python,
+its generated-code description includes:
+
+```text
+Available execution environments: docx: javascript, python; General (omit skill): bash, python.
+```
+
+The tool schema advertises the eligible skill names (not runtime names,
+image IDs or executable paths) and the union of their supported languages.
+If the general interpreter is unavailable, the `skill` argument is required;
+if only the general interpreter is available, the `skill` property is omitted.
+A mismatched language/skill combination is rejected by the Core. The installed
+script tool separately identifies network-enabled skills. For a general
+Python calculation:
 
 ```json
 {
@@ -230,6 +300,12 @@ For example, with the office runtime above, a DOCX skill may generate JavaScript
 Generated code can also access the selected skill snapshot under /work/skill.
 The old agent__execute_python spelling is reserved but no longer offered.
 
+Generated code requires `code` and `language`, with optional `args`, `inputs`
+and `skill` when eligible. Installed scripts require `skill`, `script` and
+`args` (use an empty array if none); `language` and `inputs` are optional.
+Limits: 64,000 UTF-8 bytes of generated source, 64 arguments (4,096 characters
+per argument), and 64 explicit input entries, in addition to the transfer quotas.
+
 Each input has a unique relative name and exactly one of:
 
 - text: UTF-8 data passed explicitly by the model.
@@ -239,7 +315,10 @@ Each input has a unique relative name and exactly one of:
   OS read capability, workspace access, exclusions, and protected-path policy.
   The OS server and its read tool must be active and allowed by any step policy.
 
-No automatic workspace snapshot is taken. In particular, workspace access
+No automatic workspace snapshot is taken. Configured skill values and context
+files are model context, not sandbox inputs. If necessary, pass their relevant
+values explicitly via arguments or inline text; the configured host files are
+not mounted or copied automatically. In particular, workspace access
 "none" still permits local computations and already registered in-memory
 sandbox artifacts, not arbitrary workspace imports. No arbitrary host
 directory, remote URL, or user-specified output destination is accepted.
@@ -278,8 +357,9 @@ in agent__start_sub_run:
 ```
 
 Without skills the delegated agent receives no skill catalog, instructions or
-sandbox tools. With skills it receives exactly the selected SKILL.md instructions
-in its system prompt, the resource reader and any authorized sandbox tools.
+sandbox tools. With skills it receives exactly the selected SKILL.md instructions,
+configuration and context-file snapshots in its system prompt, the resource
+reader and any authorized sandbox tools.
 It cannot activate additional skills or access the general code interpreter.
 Hints about resources belong in task or evidence, not a separate contract.
 The existing evidence and sub-run result schemas remain unchanged.
@@ -303,7 +383,7 @@ can remain as a historical finding.
 Each execution creates a fresh Linux container from an approved local image ID
 with --pull never. The Core checks its effective configuration before starting:
 
-- Network none by default; explicit bridge only for administrator-allowed skills.
+- Network none by default; explicit bridge only for installed scripts of administrator-allowed skills. Generated code is always offline.
   The effective network mode is checked before starting. No published ports,
   host bind mounts, image-declared volumes or Docker socket.
 - Non-root user 65532:65532; all capabilities dropped; no-new-privileges;
@@ -321,7 +401,8 @@ Docker CLI; it never binds the workspace or skill root. Output TARs are treated
 as untrusted data and never extracted onto the host. Only bounded regular file
 bytes are registered, with checks against traversal, duplicate entries,
 symlinks, hardlinks, special files, and quotas. Paths use a conservative
-ASCII relative-name format; hidden files and link-containing skill trees are
+ASCII relative-name format (up to 512 characters total, 128 per component);
+hidden files and link-containing skill trees are
 not accepted for execution. Per-file limit: 20 MB, total transfer: 32 MB,
 archive limit: 36 MB, file/entry limit: 512, stdout/stderr: 64 KB each.
 The session artifact registry has a combined 200 MB quota and 512 in-memory
