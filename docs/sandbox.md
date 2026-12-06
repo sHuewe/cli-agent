@@ -1,4 +1,4 @@
-# Offline sandbox runtime
+# Sandbox runtime (offline by default)
 
 The Core provides an optional, language-independent container execution
 interface. Its first consumers are installed Agent Skill scripts and an
@@ -20,6 +20,8 @@ backend = "docker" # default; use docker-wsl for Windows -> WSL
 # docker_executable = "/usr/bin/docker"
 # Optional, independent grant for code without a skill:
 code_interpreter = "python-data"
+# Optional, independent grant of network access for explicitly mapped skills:
+# network_enabled_skills = ["data-analysis"]
 
 [sandbox.runtimes.python-data]
 image = "sha256:<complete-local-image-id>"
@@ -103,6 +105,38 @@ The distinction between installed and generated code is an API convenience,
 not a security boundary. The runtime can invoke other installed executables
 from within the container; language configuration is a functional selection,
 not an additional isolation mechanism.
+
+### Optional network access
+
+By default every execution uses Docker network mode `none`. Only the
+machine-wide administrator can opt explicitly mapped skill names into network
+access using `sandbox.network_enabled_skills` (an array of unique names).
+Unknown or unmapped names, wildcards, duplicates and non-array values are
+rejected. For example, with the mappings above:
+
+```toml
+[sandbox]
+enabled = true
+network_enabled_skills = ["data-analysis"]
+```
+
+This is a fragment of the configuration above, not a second sandbox table.
+Both installed scripts and generated code executed for the active
+`data-analysis` skill use Docker's explicit `bridge` network. The `pdf`
+skill and the general code interpreter remain offline, even though they
+share the same runtime image. Selecting or delegating a skill does not
+create a grant. No model argument, skill metadata or project/user setting
+can change the network mode. The same policy applies in flows and sub-runs.
+
+**Security consequence:** bridge is not a destination allowlist. Code can
+send explicit inputs, artifacts and skill data to any destination reachable
+from that Docker network, including internal services, the Docker host's
+reachable interfaces and other containers. Existing model/MCP/web host
+allowlists do not constrain sandbox traffic. Administrators must apply
+external egress/firewall controls where needed and trust the skill name
+and arbitrary code executed in its context. No ports are published; host
+network mode is not permitted, and all other sandbox restrictions remain.
+Network availability depends on the selected Docker daemon and host policy.
 
 Configure one or more interpreters in a runtime:
 
@@ -258,7 +292,9 @@ can remain as a historical finding.
 Each execution creates a fresh Linux container from an approved local image ID
 with --pull never. The Core checks its effective configuration before starting:
 
-- Network none; no host bind mounts, image-declared volumes or Docker socket.
+- Network none by default; explicit bridge only for administrator-allowed skills.
+  The effective network mode is checked before starting. No published ports,
+  host bind mounts, image-declared volumes or Docker socket.
 - Non-root user 65532:65532; all capabilities dropped; no-new-privileges;
   no privileged mode, host IPC/PID or device access.
 - Read-only root filesystem; bounded tmpfs at /work, /output and /tmp.
@@ -297,7 +333,7 @@ residual risk is unacceptable.
 ## Reuse and tests
 
 The generic SandboxRuntime.execute(runtime, argv, files) consumes a validated
-administrator runtime, an internal host-chosen absolute argv and a mapping of
+administrator runtime (including the effective network grant), an internal host-chosen absolute argv and a mapping of
 relative names to bytes. It returns an ExecutionResult. It has no dependencies
 on SkillManager, MCP, workspace policy, Flow or the LLM. Only trusted host
 adapters can supply argv; this interface is not a model-facing generic command

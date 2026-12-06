@@ -4,7 +4,7 @@ The CLI supports a subset of the [Agent Skills specification](https://agentskill
 Skills are separate from workspace MCP tools and do not grant any additional
 workspace permissions. By default skills are read-only. Installed scripts and generated code
 and binary assets can be processed only through the separately administrator-authorized
-[offline sandbox](sandbox.md); no host shell or dependency installation is provided.
+[sandbox](sandbox.md) (offline by default); no host shell is provided.
 
 Enable skills in the global user configuration, or in a replacement configuration
 explicitly selected using `--config`:
@@ -135,4 +135,7 @@ Malicious or compromised skills can still manipulate the model into misusing
 already authorized capabilities. All security boundaries must therefore be
 enforced independently of prompt compliance. Script files may be read as UTF-8
 reference data. Installed and generated code execution in a skill runtime is possible only for active skills with a separately
-approved runtime mapping in the machine-wide sandbox policy. See [Sandbox](sandbox.md).
+approved runtime mapping in the machine-wide sandbox policy. A separate admin-only
+`sandbox.network_enabled_skills` allowlist may grant bridge networking for both
+installed and generated code of named mapped skills; all other executions remain
+offline. See [Sandbox](sandbox.md).

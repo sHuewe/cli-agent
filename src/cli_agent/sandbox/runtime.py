@@ -1,4 +1,4 @@
-"""Generic offline container execution; accepts only bytes, never host paths."""
+"""Generic container execution with explicit network policy; accepts only bytes, never host paths."""
 from __future__ import annotations
 
 import asyncio
@@ -224,6 +224,8 @@ class SandboxRuntime:
     @staticmethod
     def _verify(container: dict, image: dict, runtime: RuntimeConfig, tmpfs: dict) -> None:
         host = container.get("HostConfig") or {}
+        network_mode = "bridge" if runtime.network_enabled else "none"
+        networks = (container.get("NetworkSettings") or {}).get("Networks") or {}
         config = container.get("Config") or {}
         image_config = image.get("Config") or {}
         expected_env = dict(e.split("=", 1) for e in image_config.get("Env") or [])
@@ -239,7 +241,8 @@ class SandboxRuntime:
             or (config.get("Healthcheck") or {}).get("Test", ["NONE"]) != ["NONE"]
             or len(actual_env) != len(expected_env)
             or dict(e.split("=", 1) for e in actual_env) != expected_env
-            or host.get("NetworkMode") != "none"
+            or host.get("NetworkMode") != network_mode
+            or set(networks) - {network_mode}
             or host.get("ReadonlyRootfs") is not True
             or host.get("Privileged") is not False
             or set(host.get("CapDrop") or []) != {"ALL"}
@@ -273,6 +276,9 @@ class SandboxRuntime:
             not isinstance(arg, str) or "\x00" in arg or len(arg) > 65536 for arg in argv
         ) or len(argv) > 128:
             raise SandboxError("Invalid sandbox command.")
+        if type(runtime.network_enabled) is not bool:
+            raise SandboxError("Invalid sandbox network policy.")
+        network_mode = "bridge" if runtime.network_enabled else "none"
         archive = pack_inputs(files)
         name = "cli-agent-sandbox-" + uuid.uuid4().hex
         created = False
@@ -286,7 +292,7 @@ class SandboxRuntime:
             if image.get("Os") != "linux":
                 raise SandboxError("Only Linux container images are supported.")
             flags = [
-                "create", "--name", name, "--pull", "never", "--network", "none",
+                "create", "--name", name, "--pull", "never", "--network", network_mode,
                 "--read-only", "--user", USER, "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges:true", "--ipc", "private",
                 "--memory", f"{runtime.memory_mb}m", "--memory-swap", f"{runtime.memory_mb}m",

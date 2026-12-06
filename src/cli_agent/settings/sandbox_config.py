@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import PurePosixPath, PureWindowsPath
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 
@@ -19,6 +19,8 @@ class RuntimeConfig:
     pids: int = 64
     storage_mb: int = 64
     interpreters: tuple[tuple[str, str], ...] = ()
+    # Effective per-execution policy; not accepted in runtime TOML tables.
+    network_enabled: bool = False
 
     def language_interpreters(self) -> dict[str, str]:
         return dict(self.interpreters) if self.interpreters else {"python": self.interpreter}
@@ -36,6 +38,7 @@ class SandboxConfig:
     backend: str = "docker"
     wsl_distribution: str | None = None
     wsl_executable: str | None = None
+    network_enabled_skills: tuple[str, ...] = ()
 
     def runtime(self, name: str) -> RuntimeConfig:
         for runtime in self.runtimes:
@@ -47,7 +50,9 @@ class SandboxConfig:
         if not self.enabled:
             return None
         name = dict(self.skills).get(skill)
-        return self.runtime(name) if name else None
+        if not name:
+            return None
+        return replace(self.runtime(name), network_enabled=skill in self.network_enabled_skills)
 
 
 def _table(value: Any, allowed: set[str], label: str) -> dict:
@@ -117,7 +122,7 @@ def resolve_docker_settings(
 
 
 def parse_sandbox_config(value: Any) -> SandboxConfig:
-    values = _table(value, {"enabled", "runtimes", "skills", "code_interpreter", "docker_executable", "backend", "wsl_distribution", "wsl_executable"}, "sandbox")
+    values = _table(value, {"enabled", "runtimes", "skills", "network_enabled_skills", "code_interpreter", "docker_executable", "backend", "wsl_distribution", "wsl_executable"}, "sandbox")
     enabled = values.get("enabled", False)
     if type(enabled) is not bool:
         raise ValueError("sandbox.enabled must be boolean.")
@@ -164,6 +169,11 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
     for skill, runtime in mappings.items():
         if not _name(skill) or not isinstance(runtime, str) or runtime not in raw_runtimes:
             raise ValueError("Invalid sandbox skill runtime mapping.")
+    network_skills = values.get("network_enabled_skills", [])
+    if (not isinstance(network_skills, list) or len(network_skills) > 100
+            or any(not _name(skill) or skill not in mappings for skill in network_skills)
+            or len(set(network_skills)) != len(network_skills)):
+        raise ValueError("sandbox.network_enabled_skills must list unique explicitly mapped skill names.")
     interpreter = values.get("code_interpreter")
     if interpreter is not None and (not isinstance(interpreter, str) or interpreter not in raw_runtimes):
         raise ValueError("sandbox.code_interpreter must name an approved runtime.")
@@ -174,5 +184,5 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
     )
     return SandboxConfig(
         enabled, tuple(runtimes), tuple(mappings.items()), interpreter,
-        executable, backend, distribution, launcher,
+        executable, backend, distribution, launcher, tuple(network_skills),
     )

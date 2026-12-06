@@ -6,6 +6,7 @@ import json
 import os
 import tarfile
 from pathlib import Path
+from dataclasses import replace
 
 import pytest
 
@@ -29,6 +30,7 @@ def test_config_admin_only_and_explicit_mapping(tmp_path):
 [sandbox]
 enabled = true
 code_interpreter = "python"
+network_enabled_skills = ["pdf"]
 [sandbox.runtimes.python]
 image = "{IMAGE}"
 [sandbox.skills]
@@ -37,6 +39,8 @@ pdf = "python"
     policy = load_admin_config(path).sandbox
     assert policy.enabled
     assert policy.skill_runtime("pdf").image == IMAGE
+    assert policy.skill_runtime("pdf").network_enabled is True
+    assert policy.runtime("python").network_enabled is False
     assert policy.skill_runtime("other") is None
     assert policy.code_interpreter == "python"
     assert not SandboxConfig().enabled
@@ -53,10 +57,34 @@ pdf = "python"
     {"runtimes": {"python": {"image": IMAGE, "cpus": float("nan")}}},
     {"skills": {"pdf": "missing"}}, {"code_interpreter": "missing"},
     {"docker_executable": "docker"},
+    {"network_enabled_skills": True},
+    {"network_enabled_skills": ["unknown"]},
+    {"network_enabled_skills": [{}]},
+    {"runtimes": {"python": {"image": IMAGE, "network_enabled": True}}},
 ])
 def test_config_rejects_unsafe_or_unknown_values(value):
     with pytest.raises(ValueError):
         parse_sandbox_config(value)
+
+
+def test_network_grant_is_per_skill_and_requires_mapping():
+    settings = {
+        "enabled": True,
+        "runtimes": {"python": {"image": IMAGE}},
+        "skills": {"pdf": "python", "docx": "python"},
+        "code_interpreter": "python",
+    }
+    default = parse_sandbox_config(settings)
+    assert not default.skill_runtime("pdf").network_enabled
+    policy = parse_sandbox_config({**settings, "network_enabled_skills": ["pdf"]})
+    assert policy.skill_runtime("pdf").network_enabled
+    assert not policy.skill_runtime("docx").network_enabled
+    assert not policy.runtime("python").network_enabled
+    assert policy.skill_runtime("missing") is None
+    assert replace(policy, enabled=False).skill_runtime("pdf") is None
+    for invalid in (["pdf", "pdf"], ["*"], ["PDF"], ["missing"], "pdf"):
+        with pytest.raises(ValueError):
+            parse_sandbox_config({**settings, "network_enabled_skills": invalid})
 
 
 def test_backend_default_and_native_linux(monkeypatch):
@@ -226,12 +254,13 @@ def test_duplicate_archive_entries_rejected():
 
 
 class FakeBackend:
-    def __init__(self, *, unsafe=None, exit_code=0, fail_stage=None):
+    def __init__(self, *, unsafe=None, exit_code=0, fail_stage=None, network_mode="none"):
         self.calls = []
         self.unsafe = unsafe
         self.exit_code = exit_code
         self.fail_stage = fail_stage
         self.tmpfs = {}
+        self.network_mode = network_mode
 
     async def command(self, *args, data=b"", limit=64000):
         self.calls.append((args, data))
@@ -246,11 +275,11 @@ class FakeBackend:
                     path, options = args[i + 1].split(":", 1)
                     self.tmpfs[path] = options
             assert "--pull" in args and args[args.index("--pull") + 1] == "never"
-            assert "--network" in args and args[args.index("--network") + 1] == "none"
+            assert "--network" in args and args[args.index("--network") + 1] == self.network_mode
             assert "--read-only" in args and "--privileged" not in args and "--mount" not in args
             return CommandResult(0, b"container", b"")
         if args[0] == "inspect":
-            host = {"NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False,
+            host = {"NetworkMode": self.network_mode, "ReadonlyRootfs": True, "Privileged": False,
                     "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges:true"],
                     "IpcMode": "private", "LogConfig": {"Type": "none"},
                     "Memory": 512 * 1024**2, "MemorySwap": 512 * 1024**2,
@@ -295,6 +324,29 @@ async def test_runtime_rejects_policy_drift_before_start(unsafe):
     backend = FakeBackend(unsafe=unsafe)
     with pytest.raises(SandboxError, match="policy"):
         await SandboxRuntime(backend).execute(config(), ["/usr/local/bin/python"], {})
+    assert "start" not in [call[0][0] for call in backend.calls]
+    assert backend.calls[-1][0][0] == "rm"
+
+
+@pytest.mark.asyncio
+async def test_network_enabled_runtime_uses_bridge():
+    backend = FakeBackend(network_mode="bridge")
+    runtime = replace(config(), network_enabled=True)
+    result = await SandboxRuntime(backend).execute(runtime, [runtime.interpreter], {})
+    assert result.exit_code == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unsafe", [
+    {"NetworkMode": "none"}, {"NetworkMode": "host"},
+    {"NetworkMode": "container:other"}, {"Privileged": True},
+    {"PortBindings": {"80/tcp": [{"HostPort": "8080"}]}},
+])
+async def test_network_enabled_runtime_still_rejects_policy_drift(unsafe):
+    backend = FakeBackend(network_mode="bridge", unsafe=unsafe)
+    with pytest.raises(SandboxError, match="policy"):
+        await SandboxRuntime(backend).execute(replace(config(), network_enabled=True),
+                                              ["/usr/local/bin/python"], {})
     assert "start" not in [call[0][0] for call in backend.calls]
     assert backend.calls[-1][0][0] == "rm"
 

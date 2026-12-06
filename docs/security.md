@@ -106,7 +106,7 @@ or approval bypasses. Those boundaries remain independently enforced.
 Execution of installed scripts and generated code for a skill requires a separate machine-wide sandbox runtime mapping.
 It remains disabled by default; see [Agent Skills](skills.md) and [Sandbox](sandbox.md).
 The mapping authorizes arbitrary isolated code for the skill name, not a pinned
-script hash or additional workspace/network permissions.
+script hash or additional workspace/network permissions. Network access requires a separate explicit per-skill admin grant.
 
 ### Tool execution and MCP identity
 
@@ -166,8 +166,12 @@ Prompt, tool argument, tool result, model-message logging and full context dumps
 
 The optional Core sandbox is administrator-authorized and shares a generic byte-oriented
 execution interface across installed scripts and generated code. Images must be pinned
-local IDs; the Docker executable and daemon are local and trusted. Network is always none,
-root filesystem read-only, user non-root, capabilities dropped, no arbitrary host mounts,
+local IDs; the Docker executable and daemon are local and trusted. Network is none by default; only explicitly mapped skills listed in
+`sandbox.network_enabled_skills` may use Docker bridge networking (installed and generated code).
+The general interpreter remains offline. Bridge access is not constrained by model/MCP/web
+host allowlists and may reach internal services or transmit supplied data; apply external
+network controls as needed. No host network mode or port publishing is allowed.
+Root filesystem read-only, user non-root, capabilities dropped, no arbitrary host mounts,
 resource limits enforced and effective container configuration verified before execution.
 Explicit file snapshots are transferred by bounded TAR; outputs are parsed as untrusted bytes
 without host extraction. Registered binary artifacts remain in memory and do not imply

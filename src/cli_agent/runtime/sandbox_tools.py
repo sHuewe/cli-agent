@@ -59,7 +59,7 @@ SKILL_SCRIPT_TOOL = _tool(
 SKILL_SCRIPT_TOOL["function"]["parameters"]["properties"]["language"] = _LANGUAGE
 CODE_TOOL = _tool(
     EXECUTE_CODE,
-    "Execute generated code with an approved language in the selected active skill's offline sandbox. Omit skill only when a general interpreter is authorized. Inputs are under /work/input; write files to /output. No direct host paths or network. Print concise results.",
+    "Execute generated code with an approved language in the selected active skill's sandbox. Omit skill only when a general interpreter is authorized. Inputs are under /work/input; write files to /output. No direct host paths. Network is disabled unless separately authorized for the selected skill. Print concise results.",
     {"language": _LANGUAGE, "code": {"type": "string"}},
 )
 CODE_TOOL["function"]["parameters"]["properties"].update({"skill": {"type": "string"}, "args": _ARGS})
@@ -132,8 +132,13 @@ class SandboxTools:
         general = self.policy.runtime(self.policy.code_interpreter) if (
             self.allow_interpreter and self.policy.code_interpreter
         ) else None
+        network_skills = sorted(name for name, runtime in mapped.items() if runtime.network_enabled)
+        network_description = (" Network enabled only for these active skills: "
+                               + ", ".join(network_skills) + "." if network_skills
+                               else " All available executions are offline.")
         if mapped:
             tool = copy.deepcopy(SKILL_SCRIPT_TOOL)
+            tool["function"]["description"] += network_description
             properties = tool["function"]["parameters"]["properties"]
             properties["skill"]["enum"] = sorted(mapped)
             properties["language"]["enum"] = sorted({lang for rt in mapped.values()
@@ -141,6 +146,7 @@ class SandboxTools:
             result.append(tool)
         if mapped or general:
             tool = copy.deepcopy(CODE_TOOL)
+            tool["function"]["description"] += network_description + " General code execution without a skill is always offline."
             parameters = tool["function"]["parameters"]
             properties = parameters["properties"]
             if mapped:

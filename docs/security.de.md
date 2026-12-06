@@ -162,7 +162,7 @@ keine MCP-, Netzwerk-, Workspace- oder Flow-Berechtigungen und umgeht keine
 Approvals. Diese Grenzen werden weiterhin unabhängig vom LLM technisch
 durchgesetzt. Die Ausführung mitgelieferter Skripte und generierten Codes benötigt eine separate maschinenweite
 Sandbox-Freigabe pro Skill-Name und bleibt standardmäßig deaktiviert. Die Freigabe
-ist kein Hash-Pinning eines konkreten Skripts. Siehe [Agent Skills](skills.md)
+ist kein Hash-Pinning eines konkreten Skripts. Netzwerkzugriff erfordert eine separate explizite Admin-Freigabe pro Skill. Siehe [Agent Skills](skills.md)
 und [Sandbox](sandbox.md).
 
 ### Unkontrollierte Tool-Ausführung / MCP-Identität
@@ -243,7 +243,12 @@ Der Knowledge-Lauf erhält ausschließlich die beiden internen Read-only-Tools `
 
 Die optionale Core-Sandbox verwendet ausschließlich administrativ freigegebene lokale
 Image-IDs sowie einen vertrauenswürdigen lokalen Docker-Client und -Daemon. Netzwerkzugriff
-ist immer deaktiviert; Root-Dateisystem read-only, unprivilegierter Benutzer, keine zusätzlichen
+ist standardmäßig deaktiviert. Nur explizit zugeordnete Skills in
+`sandbox.network_enabled_skills` erhalten Docker-Bridge-Netzwerkzugriff für Skripte und
+generierten Code. Der allgemeine Interpreter bleibt offline. Die Host-Allowlisten für
+Modelle, MCP und Web gelten hierfür nicht; interne Dienste können erreichbar sein und
+übergebene Daten können übertragen werden. Bei Bedarf sind externe Netzwerkregeln
+anzuwenden. Host-Netzwerkmodus und Portfreigaben bleiben verboten. Root-Dateisystem read-only, unprivilegierter Benutzer, keine zusätzlichen
 Capabilities oder Host-Bind-Mounts, Ressourcenlimits und Prüfung der effektiven Konfiguration
 vor dem Start. Dateien werden über begrenzte TAR-Snapshots übertragen, Ausgaben als nicht
 vertrauenswürdige Bytes validiert und niemals auf dem Host entpackt. Binäre Ergebnisse bleiben

@@ -95,9 +95,9 @@ web_allowed_hosts = []
 # name = "search"
 # contract_sha256 = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-# Optional offline sandbox. Only machine-wide policy can authorize execution.
+# Optional sandbox (offline by default). Only machine-wide policy can authorize execution.
 # Runtime images must already be installed and referenced by complete local IDs.
-# No network, host mounts, runtime downloads or dependency installation.
+# No host mounts or automatic runtime downloads. Network is disabled by default.
 # [sandbox]
 # enabled = true
 # backend = "docker" # default: native Linux or Windows Docker Desktop
@@ -107,6 +107,7 @@ web_allowed_hosts = []
 # wsl_executable = 'C:\Windows\System32\wsl.exe' # optional absolute launcher path
 # docker_executable = "/usr/bin/docker" # Linux/WSL path; native Windows uses a Windows path
 # code_interpreter = "python-data" # optional, independent grant for code without a skill
+# network_enabled_skills = ["pdf"] # optional, explicit mapped skills; unrestricted bridge network
 # [sandbox.runtimes.python-data]
 # image = "sha256:<complete-local-image-id>"
 # interpreter = "/usr/local/bin/python"

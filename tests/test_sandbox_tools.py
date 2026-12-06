@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 
@@ -99,6 +100,40 @@ async def test_skill_activation_authorization_and_artifact_chaining(tmp_path):
         {"code": "print(1)", "language": "python", "inputs": [{"name": "report.pdf", "artifact": ref}]})
     assert fake.calls[-1][2]["input/report.pdf"] == b"\x00\xff"
     assert not (workspace / ".cli-agent").exists()
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_network_grant_is_only_for_selected_active_skill(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    other = root / "docx"
+    (other / "scripts").mkdir(parents=True)
+    (other / "SKILL.md").write_text("---\nname: docx\ndescription: Process documents.\n---\nUse scripts/run.py.", encoding="utf-8")
+    (other / "scripts" / "run.py").write_text("print('done')", encoding="utf-8")
+    policy = replace(POLICY, skills=(("pdf", "python"), ("docx", "python")),
+                     network_enabled_skills=("pdf",))
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)), sandbox_policy=policy)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+            {"skill": "pdf", "language": "python", "code": "print(1)"})
+    agent._skills.activate("pdf")
+    agent._skills.activate("docx")
+    for skill in ("pdf", "docx"):
+        await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
+            {"skill": skill, "script": "scripts/run.py", "args": []})
+        assert fake.calls[-1][0].network_enabled is (skill == "pdf")
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+            {"skill": skill, "language": "python", "code": "print(1)"})
+        assert fake.calls[-1][0].network_enabled is (skill == "pdf")
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+        {"language": "python", "code": "print(1)"})
+    assert fake.calls[-1][0].network_enabled is False
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+            {"skill": "docx", "language": "python", "code": "print(1)", "network_enabled": True})
+    assert len(fake.calls) == 5
     await agent.close()
 
 
