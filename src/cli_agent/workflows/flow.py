@@ -4985,8 +4985,6 @@ def validate_flow(
             phase="validate-step", flow=flow.source,
             step=step.step_id,
         )
-        if step.output_validator is not None and (_compact_ancestor or not flow.retain_intermediate):
-            raise ValueError("output_validator cannot be used under a compact checkpoint flow.")
         if step.flow is not None:
             child = _load_subflow_definition(
                 step,

@@ -62,8 +62,17 @@ The validator runs when the iteration's inputs are available; startup
 planning records checkpoint fingerprints but does not publish unchecked
 validator results to downstream startup planning. Thus a downstream
 `previous_output` foreach depending on such a result may not be resolvable
-at startup. Compact checkpoint flows (including their descendants) cannot
-configure validators, since discarded intermediate answers cannot be rechecked.
+at startup.
+
+Compact checkpoints are compatible with output validators. An unfinished
+invocation validates new answers and existing individual checkpoints as usual.
+After successful completion, ordinary compact checkpoint cleanup applies.
+A verified completion marker is sufficient to resume the entire invocation:
+its validators are not run again, even if a validator script changed between
+runs. Validator source hashes are deliberately not included in the compact
+checkpoint identity. Existing flow-definition and JSON Schema fingerprints
+and preserved-output integrity checks remain unchanged. Validators still
+require valid static script configuration at flow load time.
 
 Validators are trusted, deterministic, read-only host Python programs, not a
 sandbox or a tool the LLM can invoke. The existing Python script subprocess
