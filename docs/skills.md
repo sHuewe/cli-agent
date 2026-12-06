@@ -90,15 +90,22 @@ Use optional skill-specific tables in the user configuration:
 club = "Example club"
 association = "WTTV"
 club_number = "12345"
-default_team = 2
-teams = [2, 3]
+default_team = "2"
+
+[skills.config.table-tennis.teams."2"]
+name = "Erwachsene II (4er)"
+season = "26--27"
+
+[skills.config.table-tennis.teams."3"]
+name = "Erwachsene III (4er)"
+season = "26--27"
 ```
 
 The workspace `.cli-agent/project.toml` can add or override these values:
 
 ```toml
 [skills.config.table-tennis]
-default_team = 3
+default_team = "3"
 ```
 
 Tables merge recursively; scalar values and arrays are replaced by project
