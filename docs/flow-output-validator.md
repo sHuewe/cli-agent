@@ -7,9 +7,12 @@ checkpoints before they are reused. The validator is optional.
 ```toml
 [[steps]]
 id = "propose_links"
+# Assumes a preceding JSON step named prepare with an items array.
+foreach = "steps.prepare.output.items"
+iteration_id = "${item.id}"
 prompt_file = "prompts/links.md"
 response_format = "json"
-output = "state/links.json"
+output = "state/links-${iteration.id}.json"
 
 [steps.output_validator]
 path = "scripts/validate_links.py"

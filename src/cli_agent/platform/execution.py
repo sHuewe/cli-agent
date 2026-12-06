@@ -738,6 +738,10 @@ async def _run_prompt_sequence(
     prompts: tuple[str, ...],
     dependencies: ExecutionDependencies | None = None,
 ) -> OneShotRunResult:
+    if options.answer_validator is not None and (
+        type(options.validation_retries) is not int or not 0 <= options.validation_retries <= 10
+    ):
+        raise ValueError("validation_retries must be an integer in [0, 10].")
     prepared = prepare_agent(options, dependencies=dependencies)
     agent = prepared.agent
     web_statuses: list[str] = []

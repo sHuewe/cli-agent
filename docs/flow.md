@@ -474,3 +474,7 @@ call. Deterministic steps and subflow invocation steps cannot declare skills.
 With an explicit tool policy, allow `agent__read_skill_resource` if needed.
 Existing checkpoint reuse is unchanged; remove stale checkpoints explicitly
 when changing skill instructions or selection.
+
+## Semantic output validation
+
+JSON model steps can use optional trusted [Python output validators](flow-output-validator.md) to reject and correct answers before writing checkpoints and to revalidate checkpoints on resume.

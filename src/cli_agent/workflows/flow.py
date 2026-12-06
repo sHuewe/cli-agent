@@ -5991,7 +5991,6 @@ def _execute_json_step(
     return answer
 
 
-@trace_flow_step("model")
 async def _validate_model_answer(
     step: FlowStep, *, workspace: Path, answer: str,
     flow_input: dict[str, Any], item: Any, iteration_id: str | None,
@@ -6056,6 +6055,7 @@ async def _validate_model_checkpoint(
     return None
 
 
+@trace_flow_step("model")
 async def _execute_model_iteration(
     step: FlowStep,
     *,
