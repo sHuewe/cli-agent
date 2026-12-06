@@ -76,13 +76,16 @@ SUB_RUN_TOOL = {
             "Prefer delegation when isolating work would reduce coordinator context. "
             "Do not delegate trivial queries, calculations, plan updates or short "
             "summaries. A sub-run can also perform an operational task such as creating and validating "
-            "a document; record the actual tool result as evidence. Delegate only already active skills "
-            "using skills; no additional activation is possible. Sub-runs reuse session permissions and artifacts but incur "
+            "a document; record the actual tool result as evidence. Always explicitly select skills "
+            "from the currently active coordinator skills using the required skills array. Include every skill needed "
+            "for the delegated task (especially any skill whose resources or scripts the task mentions); use [] only "
+            "when the task needs no skills. Mentioning a skill in task does not delegate it. "
+            "No additional activation is possible in the sub-run. Sub-runs reuse session permissions and artifacts but incur "
             "additional model calls, tokens and latency."
         ),
         "parameters": {
             "type": "object", "additionalProperties": False,
-            "required": ["task"],
+            "required": ["task", "skills"],
             "properties": {
                 "task": {"type": "string", "minLength": 20, "maxLength": 2500},
                 "plan_step_id": {
@@ -95,7 +98,7 @@ SUB_RUN_TOOL = {
                 },
                 "skills": {"type": "array", "maxItems": 8, "uniqueItems": True,
                            "items": {"type": "string"},
-                           "description": "Optional already activated coordinator skills to give this sub-run. Omit for no skills."},
+                           "description": "Required: already active coordinator skills needed by this sub-run. Include skills referenced in task; use [] explicitly for no skills."},
                 "evidence_ids": {
                     "type": "array", "maxItems": 16,
                     "description": (
@@ -114,6 +117,22 @@ SUB_RUN_TOOL = {
         },
     },
 }
+
+
+def sub_run_tool(agent: Any) -> dict[str, Any]:
+    """Build the current schema without mutating the shared definition."""
+    tool = copy.deepcopy(SUB_RUN_TOOL)
+    active = sorted(getattr(getattr(agent, "_skills", None), "active", {}))
+    field = tool["function"]["parameters"]["properties"]["skills"]
+    field["maxItems"] = min(8, len(active))
+    if active:
+        field["items"]["enum"] = active
+    else:
+        # Empty enum is invalid JSON Schema. maxItems=0 allows only [].
+        field["description"] += " No skills are active; pass []."
+    return tool
+
+
 def _delegated_evidence_context(parent: EvidenceState, ids: list[str]) -> dict[str, Any]:
     """Expose selected findings and trusted, still-valid source artifact pointers.
 
@@ -248,7 +267,9 @@ async def execute_sub_run(
             "the sub-run can query data itself. Available evidence IDs: "
             + available
         )
-    selected_skills = validate_skill_names(args.get("skills", []), field="sub-run skills")
+    if "skills" not in args:
+        raise ValueError("Sub-run skills is required. Explicitly list the needed active coordinator skills, or pass [] for no skills. Mentioning a skill in task does not delegate it.")
+    selected_skills = validate_skill_names(args["skills"], field="sub-run skills")
     if len(selected_skills) > 8:
         raise ValueError("Sub-run skills permits at most 8 active skills.")
     parent_skills = getattr(agent, "_skills", None)

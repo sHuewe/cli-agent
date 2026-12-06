@@ -103,7 +103,7 @@ async def test_bad_subrun_call_reports_failure_without_running_mcp(monkeypatch):
         raise ValueError("No valid evidence IDs")
     monkeypatch.setattr(agent_loop, "execute_sub_run", fake_subrun)
     output, agent, messages, events, model = await run_internal([
-        call(START_SUB_RUN, {"task": "Find evidence"}, "subrun-1"),
+        call(START_SUB_RUN, {"task": "Find evidence", "skills": []}, "subrun-1"),
     ])
     assert output == "Finished"
     assert len(invoked) == 1
@@ -137,7 +137,7 @@ async def test_mixed_internal_batch_reports_events_for_each_call(monkeypatch):
             "goal": "Study readings",
             "steps": [{"id": "read", "description": "Read source", "status": "in_progress"}],
         }, "plan-1"),
-        call(START_SUB_RUN, {"task": "Investigate one defined source"}, "sub-1"),
+        call(START_SUB_RUN, {"task": "Investigate one defined source", "skills": []}, "sub-1"),
         call(PUBLISH_TOOL_NAME, {"path": "a"}, "pub-1"),
     ])
     assert output == "Finished"

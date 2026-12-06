@@ -39,7 +39,7 @@ from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.evidence_state import EvidenceState
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
-from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_TOOL
+from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL
 from cli_agent.models.model import ModelClient
 from cli_agent.security.network_policy import NetworkConfig
@@ -426,8 +426,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 "Evaluate EARLY whether a demanding portion of the task can be handled " 
                 "efficiently by sub-runs with separate contexts. For operational tasks, delegate a "
                 "bounded verified deliverable (such as document creation and validation). "
-                "Pass explicitly selected, already activated skills via the skills argument; "
-                "the sub-run can use their resources and authorized sandbox tools. "
+                "Every agent__start_sub_run call must explicitly include skills: select every already "
+                "activated skill needed for the task, especially if the task mentions its resources or scripts. "
+                "Use skills=[] only for tasks requiring no skills. Mentioning a skill in task text does not delegate it. "
+                "The sub-run can use the selected skills' resources and authorized sandbox tools; it cannot activate others. "
                 "Record real execution outcomes and artifact provenance in evidence. Align decomposition with "
                 "the current plan. Each analytical sub-run handles exactly ONE analysis stage "
                 "within ONE plan step, often only a small portion of that step. "
@@ -636,7 +638,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         dynamic = self._skill_tools()
         if available_mcp_tools or getattr(self, "_agui_frontend_tools", None) or dynamic:
             if self._sub_run_enabled:
-                tools.append(copy.deepcopy(SUB_RUN_TOOL))
+                tools.append(sub_run_tool(self))
             if self._evidence_state is not None:
                 tools.extend(self._evidence_state.tool_definitions())
             if available_mcp_tools or getattr(self, "_agui_frontend_tools", None) or any(

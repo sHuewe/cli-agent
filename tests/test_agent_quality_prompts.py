@@ -192,7 +192,7 @@ def test_sub_run_invalid_source_refs_receive_actionable_feedback() -> None:
     coordinator = SimpleNamespace(_sub_runs=[], _evidence_state=EvidenceState())
     with pytest.raises(ValueError, match="source_refs, not evidence IDs") as error:
         asyncio.run(execute_sub_run(coordinator, {
-            "task": "Investigate the selected time intervals and compare results.",
+            "task": "Investigate the selected time intervals and compare results.", "skills": [],
             "evidence_ids": ["S1", "S4"],
         }))
     assert "agent__add_evidence" in str(error.value)
@@ -219,7 +219,7 @@ def test_sub_run_prompt_includes_coordinator_session_timezone(monkeypatch, tmp_p
     agent = _agent(tmp_path, agent_timezone="Europe/Berlin")
     agent._sub_runs = []
     asyncio.run(execute_sub_run(agent, {
-        "task": "Check a local-day electricity series using the session timezone.",
+        "task": "Check a local-day electricity series using the session timezone.", "skills": [],
     }))
     assert len(seen) == 1
     assert agent.agent_timezone == "Europe/Berlin"
@@ -260,7 +260,7 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
         model_client=SimpleNamespace(),
     )
     result = asyncio.run(execute_sub_run(agent, {
-        "task": "Investigate a sufficiently complex and independent work package.",
+        "task": "Investigate a sufficiently complex and independent work package.", "skills": [],
     }))
     assert MAX_SUB_RUN_TOOLS == 200
     from cli_agent.state.sub_runs import MAX_SUB_RUNS_PER_TASK
@@ -347,7 +347,7 @@ def test_sub_run_retries_invalid_response_using_same_context_and_budget(monkeypa
         model_client=SimpleNamespace(),
     )
     result = asyncio.run(execute_sub_run(agent, {
-        "task": "Investigate the selected time intervals using trusted data.",
+        "task": "Investigate the selected time intervals using trusted data.", "skills": [],
     }))
     assert result["status"] == "partial"
     assert len(seen) == 2
@@ -384,7 +384,7 @@ def test_sub_run_stops_after_bounded_invalid_json_retries(monkeypatch) -> None:
     )
     with pytest.raises(ValueError, match=f"after {MAX_RESPONSE_FORMAT_REPAIRS} correction attempts"):
         asyncio.run(execute_sub_run(agent, {
-            "task": "Investigate the selected intervals and return findings.",
+            "task": "Investigate the selected intervals and return findings.", "skills": [],
         }))
     assert len(invocations) == MAX_RESPONSE_FORMAT_REPAIRS + 1
     assert len(set(invocations)) == 1
@@ -425,7 +425,7 @@ def test_sub_run_context_limit_does_not_poison_coordinator(monkeypatch, tmp_path
     monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
     with pytest.raises(ContextLimitReachedError, match="Child context full"):
         asyncio.run(execute_sub_run(coordinator, {
-            "task": "Investigate enough events to exceed the delegated context window.",
+            "task": "Investigate enough events to exceed the delegated context window.", "skills": [],
         }))
     assert coordinator.model_client is original
     assert original._context_limit_reached is False
@@ -475,7 +475,7 @@ def test_retry_wrapped_sub_run_isolates_underlying_context_limit(monkeypatch, tm
     monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
     with pytest.raises(ContextLimitReachedError, match="Delegated context exceeded"):
         asyncio.run(execute_sub_run(agent, {
-            "task": "Investigate a large dataset without poisoning the coordinator.",
+            "task": "Investigate a large dataset without poisoning the coordinator.", "skills": [],
         }))
     assert agent.model_client is wrapped
     assert parent_provider._context_limit_reached is False

@@ -233,12 +233,15 @@ automatically by changes to skill configuration or content.
 
 ## Sub-runs
 
-The coordinator may delegate an already activated skill using the optional
-`skills = ["docx"]` argument (JSON array) of `agent__start_sub_run`.
+The coordinator explicitly delegates already activated skills using the required
+`skills = ["docx"]` argument (JSON array) of `agent__start_sub_run`. The model's
+schema is refreshed after activation and only permits currently active names.
+A skill mentioned in the task text must still be included in this array.
 The delegated agent receives the selected instructions, configuration and
 context-file snapshots, and can read their resources and execute authorized
 scripts or offline generated code. It cannot activate additional skills.
-Omission or an empty list means no skills; no `skill_resources` parameter
+An explicit empty list (`skills: []`) means no skills; omission is rejected.
+No `skill_resources` parameter
 is needed. Resource hints belong in the delegated task or evidence.
 See [Sandbox](sandbox.md) for runtime authorization and artifact handoff.
 

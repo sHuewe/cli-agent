@@ -101,7 +101,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
     result = await sub_runs.execute_sub_run(
         agent, {
-            "task": "Calculate a verifiable, narrowly scoped source result",
+            "task": "Calculate a verifiable, narrowly scoped source result", "skills": [],
             "plan_step_id": "read", "evidence_ids": ["inherited"],
         },
         coordinator_messages=[{
@@ -145,7 +145,7 @@ async def test_blocked_or_failed_child_never_promotes_local_findings(monkeypatch
 
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
     result = await sub_runs.execute_sub_run(
-        agent, {"task": "Inspect external source and report inability to verify"},
+        agent, {"task": "Inspect external source and report inability to verify", "skills": []},
     )
     assert result["evidence_ids"] == []
     assert parent.snapshot() == before
@@ -178,7 +178,7 @@ async def test_evidence_budget_rejection_is_atomic_and_restores_parent(monkeypat
     monkeypatch.setattr(parent, "_check_budget", reject_budget)
     with pytest.raises(ValueError, match="Evidence budget exceeded"):
         await sub_runs.execute_sub_run(
-            agent, {"task": "Analyze one candidate and save a verified observation"},
+            agent, {"task": "Analyze one candidate and save a verified observation", "skills": []},
         )
     assert parent.snapshot() == original
     assert agent._sub_runs[0]["status"] == "failed"
@@ -201,7 +201,7 @@ async def test_model_exception_restores_parent_state_even_if_child_mutates_it(mo
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
     with pytest.raises(RuntimeError, match="model disconnected"):
         await sub_runs.execute_sub_run(
-            agent, {"task": "Inspect one evidence source and provide a bounded result"},
+            agent, {"task": "Inspect one evidence source and provide a bounded result", "skills": []},
         )
     assert agent.model_client is previous_model
     assert agent._evidence_state is parent

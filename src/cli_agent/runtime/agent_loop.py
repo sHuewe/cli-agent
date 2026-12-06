@@ -17,7 +17,7 @@ from cli_agent.context.agent_knowledge import (
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
-from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run
+from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run, sub_run_tool
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.evidence_state import EvidenceError
@@ -166,6 +166,11 @@ async def run_model_loop(
                         and not any(t["function"]["name"] == PUBLISH_TOOL_NAME for t in offered_tools)):
                     from cli_agent.platform.artifact_publication import PUBLISH_TOOL
                     offered_tools.append(PUBLISH_TOOL)
+        if phase == "main":
+            # The active skills can change after the initial tool list is
+            # assembled, e.g. through agent__activate_skill.
+            offered_tools = [sub_run_tool(agent) if t["function"]["name"] == START_SUB_RUN else t
+                             for t in offered_tools]
         if phase in {"main", "sub"}:
             knowledge_limit = getattr(agent, "max_additional_knowledge_calls", 2)
             knowledge_exhausted = getattr(agent, "_knowledge_reentry_calls", 0) >= knowledge_limit

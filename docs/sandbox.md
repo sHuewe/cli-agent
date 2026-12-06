@@ -345,8 +345,11 @@ download publication is intended for the Web UI/API and SDK.
 
 ## Sub-runs and evidence
 
-The coordinator delegates already activated skills with the optional skills list
-in agent__start_sub_run:
+The coordinator delegates already activated skills with the required skills list
+in agent__start_sub_run. The schema is refreshed as skills are activated and
+only active names are selectable. For tasks requiring no skills pass an explicit
+empty array (`skills: []`); missing skills is a validation error. Merely naming
+a skill or script in task text does not delegate it:
 
 ```json
 {
@@ -356,7 +359,7 @@ in agent__start_sub_run:
 }
 ```
 
-Without skills the delegated agent receives no skill catalog, instructions or
+With an explicitly empty skills list the delegated agent receives no skill catalog, instructions or
 sandbox tools. With skills it receives exactly the selected SKILL.md instructions,
 configuration and context-file snapshots in its system prompt, the resource
 reader and any authorized sandbox tools.

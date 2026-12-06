@@ -424,8 +424,50 @@ async def test_sub_run_rejects_unactivated_and_does_not_inherit_skills(tmp_path,
         return json.dumps({"status": "blocked", "summary": "No assigned skills",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
-    await execute_sub_run(agent, {"task": "Create a document from provided input"})
+    with pytest.raises(ValueError, match="skills is required"):
+        await execute_sub_run(agent, {"task": "Create a document from provided input"})
+    await execute_sub_run(agent, {"task": "Create a document from provided input", "skills": []})
     assert agent._skills is parent and "pdf" in parent.active
+
+
+@pytest.mark.asyncio
+async def test_sub_run_schema_refreshes_after_skill_activation(tmp_path):
+    from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_TOOL
+    root, _, workspace = fixture_skill(tmp_path)
+    other = root / "other"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: other\ndescription: Other skill.\n---\nOther guidance.", encoding="utf-8")
+
+    class ActivatingModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((list(messages), tools))
+            if len(self.seen) == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "activate", "type": "function", "function": {
+                        "name": ACTIVATE_SKILL, "arguments": {"name": "pdf"},
+                    }},
+                ]}
+            return {"role": "assistant", "content": "Done"}
+
+    def schema(tools):
+        return next(t["function"]["parameters"] for t in tools
+                    if t["function"]["name"] == START_SUB_RUN)
+
+    model = ActivatingModel()
+    agent = CliAgent(workspace, model, (), sandbox_policy=POLICY,
+                     skills=SkillsConfig(True, (root,)))
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+        before, after = [schema(tools) for _, tools in model.seen[:2]]
+        assert "skills" in before["required"] and "skills" in after["required"]
+        assert before["properties"]["skills"]["maxItems"] == 0
+        assert "enum" not in before["properties"]["skills"]["items"]
+        assert after["properties"]["skills"]["items"]["enum"] == ["pdf"]
+        assert after["properties"]["skills"]["maxItems"] == 1
+        assert "enum" not in SUB_RUN_TOOL["function"]["parameters"]["properties"]["skills"]["items"]
+        assert schema(agent._model_tools())["properties"]["skills"]["items"]["enum"] == ["pdf"]
+        agent._skills.reset()
+        assert schema(agent._model_tools())["properties"]["skills"]["maxItems"] == 0
 
 
 @pytest.mark.asyncio
