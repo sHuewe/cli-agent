@@ -66,6 +66,43 @@ arguments as needed. Do not put credentials or secrets here: data is sent to
 the model and may appear in context dumps. Existing flow checkpoints are not
 invalidated automatically by config changes.
 
+### Skill context files
+
+Both user `config.toml` and workspace `.cli-agent/project.toml` may reference
+additional UTF-8 text data by name:
+
+```toml
+[skills.context_files.table-tennis]
+fritzdorf_ratings = "ttrvalues/fritzdorf.csv"
+pech_ratings = "ttrvalues/pech.csv"
+```
+
+Project values override matching user file labels; other labels are inherited.
+For every reference, regardless of its configuration source, the lookup order is:
+
+1. `<workspace>/.cli-agent/context/<filename>`
+2. `<application_directory>/context/<filename>` (Windows:
+   `%LOCALAPPDATA%/cli-agent/context`; otherwise the existing platform-specific
+   application state directory).
+
+Only a missing file triggers fallback; invalid, unreadable or oversized local
+files fail activation instead. Both locations are restricted to their dedicated
+context directory. Filenames are relative and slash-separated, with subfolders
+allowed; absolute paths, traversal, wildcards, symlinks/reparse points and
+hardlinks are rejected. Only explicitly named regular UTF-8 text files are read.
+Limits: 16 references per skill, 32 KiB per file, 64 KiB file content per skill.
+The host loads a snapshot atomically at activation. Explicitly initialized
+skills retain their snapshot on reset; dynamically activated skills are dropped
+on reset and reloaded when next activated. Delegated sub-runs receive only
+the snapshots of delegated skills, without rereading files.
+
+No tool or sandbox filesystem access is granted. File contents are included as
+data alongside active skill instructions; they may be sent to the model provider
+and included in context dumps. The global context directory is an opt-in pool
+of data accessible to projects through this configuration. Do not store secrets
+or files there that should not be disclosed to a model for another project.
+There is no automatic parsing, refresh or recursive file loading.
+
 Each immediate subdirectory contains a UTF-8 SKILL.md with YAML front matter
 (name matching the directory and description). Duplicate names fail startup.
 Invalid skills are skipped with a warning. Discovery exposes only names and

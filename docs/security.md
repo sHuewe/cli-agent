@@ -96,7 +96,11 @@ an explicit `--config` replacement), not machine-wide admin policy. The workspac
 names) and supply bounded `skills.config.<name>` context data, but never enable
 skills or select new roots. Project context overrides user context and is data,
 not instructions or permissions; only active skills expose it to the model,
-never implicitly to the sandbox. Do not store secrets in skill context. Roots must not overlap the workspace.
+never implicitly to the sandbox. Both configurations can also name relative
+UTF-8 context files, resolved only inside workspace `.cli-agent/context` and
+then the application directory's `context` folder. This global folder is an
+opt-in pool of model-visible data for projects; keep private files and secrets
+outside it. Secure bounded reads reject links and traversal. Do not store secrets in skill context. Roots must not overlap the workspace.
 Only reviewed skills in controlled directories should be installed; an enabled
 root trusts subsequently discovered additions and updates as well. There is
 no signature or content-hash pinning. Filesystem containment and bounded reads

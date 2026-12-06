@@ -140,6 +140,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             disabled=skills.disabled if skills else (),
             selected=None if automatic_skills else initial_skills,
             config=skills.config if skills else None,
+            context_files=skills.context_files if skills else None,
         )
         self._skills.initialize(initial_skills)
         self._sandbox_tools = SandboxTools(sandbox_policy or SandboxConfig(),

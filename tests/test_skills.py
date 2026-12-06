@@ -332,3 +332,116 @@ def test_skill_config_activation_reset_and_delegation(tmp_path):
     manager.reset()
     assert "review-context" not in manager.prompt_section(can_activate=True)
     assert "development-context" in manager.prompt_section(can_activate=True)
+
+
+def _context_fixture(tmp_path, monkeypatch):
+    root, _, workspace = setup_skill(tmp_path)
+    app = tmp_path / "app"
+    monkeypatch.setattr("cli_agent.runtime.skills.application_directory", lambda: app)
+    local = workspace / ".cli-agent" / "context" / "ttrvalues"
+    global_dir = app / "context" / "ttrvalues"
+    local.mkdir(parents=True)
+    global_dir.mkdir(parents=True)
+    return root, workspace, local, global_dir
+
+
+def test_context_files_lookup_snapshot_and_delegation(tmp_path, monkeypatch):
+    root, workspace, local, global_dir = _context_fixture(tmp_path, monkeypatch)
+    (local / "ratings.csv").write_text("local-ratings", encoding="utf-8")
+    (global_dir / "ratings.csv").write_text("global-ratings", encoding="utf-8")
+    (global_dir / "fallback.csv").write_text("fallback-ratings", encoding="utf-8")
+    manager = SkillManager((root,), workspace, context_files={"development": {
+        "ratings": "ttrvalues/ratings.csv", "fallback": "ttrvalues/fallback.csv"}})
+    assert "local-ratings" not in manager.prompt_section(can_activate=True)
+    manager.activate("development")
+    prompt = manager.prompt_section(can_activate=True)
+    assert "local-ratings" in prompt and "fallback-ratings" in prompt
+    assert "global-ratings" not in prompt
+    (local / "ratings.csv").unlink()
+    assert "local-ratings" in manager.prompt_section(can_activate=True)
+    child = manager.delegated(("development",))
+    assert "local-ratings" in child.prompt_section(can_activate=False)
+    assert "local-ratings" not in manager.delegated(()).prompt_section(can_activate=True)
+    manager.reset()
+    assert "local-ratings" not in manager.prompt_section(can_activate=True)
+    manager.activate("development")
+    assert "global-ratings" in manager.prompt_section(can_activate=True)
+
+
+def test_context_files_config_merge(tmp_path):
+    from cli_agent.settings.config import load_config
+    _, _, workspace = setup_skill(tmp_path)
+    config = tmp_path / "config.toml"
+    config.write_text('[skills]\nenabled = true\n[skills.context_files.development]\na = "one.csv"\nb = "two.csv"\n',
+                      encoding="utf-8")
+    (workspace / ".cli-agent").mkdir()
+    (workspace / ".cli-agent" / "project.toml").write_text(
+        '[skills.context_files.development]\nb = "project/two.csv"\nc = "three.csv"\n', encoding="utf-8")
+    assert load_config(config, workspace=workspace).skills.context_files == {
+        "development": {"a": "one.csv", "b": "project/two.csv", "c": "three.csv"}}
+
+
+@pytest.mark.parametrize("filename", [
+    "../config.toml", "/config.toml", "C:/config.toml", "a\\b.csv",
+    "a/../b.csv", "a//b.csv", "a/./b.csv", "a/*.csv", "a/NUL.txt", "a/file.txt:stream",
+])
+def test_context_files_invalid_names(filename):
+    from cli_agent.settings.config import validate_context_files
+    with pytest.raises(ValueError, match="skills.context_files"):
+        validate_context_files({"development": {"file": filename}})
+
+
+def test_context_files_missing_and_invalid_no_fallback(tmp_path, monkeypatch):
+    root, workspace, local, global_dir = _context_fixture(tmp_path, monkeypatch)
+    manager = SkillManager((root,), workspace, context_files={"development": {
+        "file": "ttrvalues/file.csv"}})
+    with pytest.raises(FileNotFoundError):
+        manager.activate("development")
+    assert not manager.active
+    (global_dir / "file.csv").write_text("valid fallback", encoding="utf-8")
+    (local / "file.csv").write_bytes(b"x" * (32 * 1024 + 1))
+    with pytest.raises(ValueError):
+        manager.activate("development")
+    assert not manager.active
+    (local / "file.csv").write_bytes(b"\xff")
+    with pytest.raises(UnicodeError):
+        manager.activate("development")
+    assert not manager.active
+
+
+def test_context_files_links_rejected(tmp_path, monkeypatch):
+    import os
+    root, workspace, local, global_dir = _context_fixture(tmp_path, monkeypatch)
+    private = tmp_path / "private.txt"
+    private.write_text("private", encoding="utf-8")
+    (global_dir / "file.csv").write_text("fallback", encoding="utf-8")
+    manager = SkillManager((root,), workspace, context_files={"development": {
+        "file": "ttrvalues/file.csv"}})
+    os.link(private, local / "file.csv")
+    with pytest.raises((OSError, ValueError)):
+        manager.activate("development")
+    (local / "file.csv").unlink()
+    try:
+        (local / "file.csv").symlink_to(private)
+    except OSError:
+        pytest.skip("Symlink creation unavailable")
+    with pytest.raises((OSError, ValueError)):
+        manager.activate("development")
+    assert not manager.active
+
+
+def test_context_files_total_limit_and_initial_reset(tmp_path, monkeypatch):
+    root, workspace, local, _ = _context_fixture(tmp_path, monkeypatch)
+    for name in ("a", "b", "c"):
+        (local / name).write_bytes(b"x" * (32 * 1024))
+    manager = SkillManager((root,), workspace, context_files={"development": {
+        "a": "ttrvalues/a", "b": "ttrvalues/b", "c": "ttrvalues/c"}})
+    with pytest.raises(ValueError, match="64 KiB"):
+        manager.activate("development")
+    assert not manager.active
+    manager = SkillManager((root,), workspace, context_files={"development": {"a": "ttrvalues/a"}})
+    manager.initialize(("development",))
+    before = manager.prompt_section(can_activate=True)
+    (local / "a").unlink()
+    manager.reset()
+    assert manager.prompt_section(can_activate=True) == before

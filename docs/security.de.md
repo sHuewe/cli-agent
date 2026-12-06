@@ -153,6 +153,11 @@ und begrenzte Kontextdaten unter `skills.config.<name>` hinterlegen, aber weder
 aktivieren noch neue Verzeichnisse definieren. Projektwerte überschreiben
 Benutzerwerte; sie sind Daten, keine Anweisungen oder Berechtigungen. Nur aktive
 Skills geben ihren Kontext an das Modell, nicht implizit an die Sandbox weiter.
+Beide Konfigurationen können relative UTF-8-Kontextdateien benennen, die nur
+in `.cli-agent/context` des Workspace und danach in `context` des globalen
+Anwendungsverzeichnisses gesucht werden. Der globale Ordner ist ein bewusst
+freigegebener Datenpool für Projekte; private Dateien gehören nicht hinein.
+Begrenzte sichere Lesezugriffe lehnen Links und Pfadtraversierung ab.
 Keine Zugangsdaten oder Geheimnisse in der Skill-Konfiguration speichern.
 Skill-Verzeichnisse dürfen den Workspace nicht überlappen. Nur geprüfte Skills in kontrollierten Verzeichnissen sollten
 installiert werden. Die Freigabe eines Verzeichnisses umfasst auch später

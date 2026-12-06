@@ -209,6 +209,7 @@ class SkillsConfig:
     paths: tuple[Path, ...] = ()
     disabled: tuple[str, ...] = ()
     config: dict[str, dict[str, Any]] = field(default_factory=dict)
+    context_files: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
@@ -259,8 +260,34 @@ def validate_skill_config(values: Any, *, section: str = "skills.config") -> dic
     return result
 
 
+def validate_context_files(values: Any, *, section: str = "skills.context_files") -> dict[str, dict[str, str]]:
+    """Validate declarative relative filenames before merging or accessing files."""
+    if not isinstance(values, dict) or len(values) > 100:
+        raise ValueError(f"{section} must be a table of at most 100 named skill tables.")
+    validate_skill_names(list(values), field=section)
+    result = {}
+    total = 0
+    for name, entries in values.items():
+        if not isinstance(entries, dict) or len(entries) > 16:
+            raise ValueError(f"{section} must contain at most 16 named files per skill.")
+        for label, filename in entries.items():
+            if not isinstance(label, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", label):
+                raise ValueError(f"{section} file labels must be 1..128 letters, digits, underscores or hyphens.")
+            if (not isinstance(filename, str) or not filename or len(filename) > 1024
+                    or any(ord(ch) < 32 or ch in '\\:<>|?*"' for ch in filename)
+                    or any(part in {"", ".", ".."} or part.endswith((".", " "))
+                           or PureWindowsPath(part).is_reserved()
+                           for part in filename.split("/"))):
+                raise ValueError(f"{section} requires relative, slash-separated filenames without traversal or wildcards.")
+            total += len(label.encode("utf-8")) + len(filename.encode("utf-8"))
+            if total > 65536:
+                raise ValueError(f"{section} exceeds the 64 KiB reference limit.")
+        result[name] = dict(entries)
+    return result
+
+
 def _skills_config(values: Any) -> SkillsConfig:
-    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config"}:
+    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config", "context_files"}:
         raise ValueError("[skills] contains invalid options.")
     enabled = _bool_value(values, "enabled", False, section="skills")
     paths = values.get("paths", [str(application_directory() / "skills")])
@@ -268,7 +295,8 @@ def _skills_config(values: Any) -> SkillsConfig:
         raise ValueError("skills.paths must be a list of nonempty paths.")
     disabled = validate_skill_names(values.get("disabled", []), field="skills.disabled")
     return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths), disabled,
-                        validate_skill_config(values.get("config", {})))
+                        validate_skill_config(values.get("config", {})),
+                        validate_context_files(values.get("context_files", {})))
 
 
 @dataclass(frozen=True)
@@ -775,7 +803,7 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
         overrides = read_project_overrides(workspace)
         if "skills" in overrides:
             project_skills = overrides["skills"]
-            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config"}:
+            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files"}:
                 raise ValueError("Project [skills] may only restrict globally configured skills or supply context data.")
             if "enabled" in project_skills and project_skills["enabled"] is not False:
                 raise ValueError("Project skills.enabled may only be false.")
@@ -786,11 +814,14 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
             # cannot replace paths, enable skills or remove global exclusions.
             base_skills = _skills_config(values.get("skills", {}))
             project_context = validate_skill_config(project_skills.get("config", {}), section="project skills.config")
+            project_files = validate_context_files(project_skills.get("context_files", {}),
+                                                   section="project skills.context_files")
             values["skills"] = {
                 "enabled": base_skills.enabled and project_skills.get("enabled", True),
                 "paths": [str(p) for p in base_skills.paths],
                 "disabled": list(dict.fromkeys((*base_skills.disabled, *disabled))),
                 "config": merge_project_overrides(base_skills.config, project_context),
+                "context_files": merge_project_overrides(base_skills.context_files, project_files),
             }
             overrides = {key: value for key, value in overrides.items() if key != "skills"}
         values = merge_project_overrides(values, overrides)
