@@ -47,6 +47,7 @@ from cli_agent.workflows.flow_filesystem_operations import inventory_directory, 
 from cli_agent.workflows.flow_json_grouping import group_assigned_items, verify_assigned_coverage
 from cli_agent.workflows.flow_route_normalization import canonicalize_group_routes
 from cli_agent.workflows.flow_python_script import prepare_script_config, run_script
+from cli_agent.workflows.flow_output_validator import prepare_validator_config, validate_answer
 from cli_agent.workflows.flow_skill import create_session, validate_inventory, validate_script
 from cli_agent.workflows.flow_json_relations import (
     project_fields, join_by_alias, validate_partition, validate_allowed_values,
@@ -759,8 +760,9 @@ def _reserved_flow_input_paths(
                 ),
             )
 
-        if step.python_script is not None:
-            config = step.python_script
+        if step.python_script is not None or step.output_validator is not None:
+            config = step.python_script or step.output_validator
+            assert config is not None
             bootstrap = Path(config["_bootstrap"])
             if bootstrap.is_relative_to(workspace):
                 reserved[_filesystem_path_key(bootstrap)] = bootstrap
@@ -776,7 +778,8 @@ def _reserved_flow_input_paths(
             if step.output_schema_path is not None:
                 path = step.output_schema_path
                 reserved[_filesystem_path_key(path)] = path
-            continue
+            if step.python_script is not None:
+                continue
         if step.skill_script is not None or step.skill_context_inventory is not None:
             if step.output_schema_path is not None:
                 reserved[_filesystem_path_key(step.output_schema_path)] = step.output_schema_path
@@ -1450,6 +1453,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         "response_format",
         "output_schema",
         "output_schema_enums",
+        "output_validator",
         "json_restart_attempts",
         "approve_tools",
         "tool_policy",
@@ -2206,6 +2210,15 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         response_format = str(response_format_value)
         if any(v is not None for v in (raw_python_script, raw_skill_script, raw_skill_inventory)) and response_format != "json":
             raise ValueError("Python and native skill steps require response_format=json.")
+        raw_validator = raw.get("output_validator")
+        if raw_validator is not None:
+            if (response_format != "json" or prompt_value is None or child_flow is not None
+                    or any(op is not None for op in (
+                        raw_python_script, raw_json_operation, raw_filesystem_operation,
+                        raw_skill_script, raw_skill_inventory,
+                    ))):
+                raise ValueError("output_validator requires a JSON model step.")
+            raw_validator = prepare_validator_config(workspace, raw_validator)
         output_schema = None
         schema_path = None
         schema_name = raw.get("output_schema")
@@ -2688,6 +2701,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 skills=skills,
                 skill_script=raw_skill_script,
                 skill_context_inventory=raw_skill_inventory,
+                output_validator=raw_validator,
             )
         )
 
@@ -3273,25 +3287,34 @@ def _verified_preflight_checkpoint(
         if preflight_only:
             return None
         assert output is not None
-        # Reuse the output safety checks (including hardlinks and sensitive
-        # files). Never delete a file reached through changed parent links.
-        target = prepare_output_target(workspace, output, overwrite=True)
-        if target.path != output:
-            raise ValueError(f"Checkpoint path changed before deletion: {output}")
-        _ensure_output_parent_directory(workspace, output)
-        if _checkpoint_fingerprint(read_existing_output_text(
-            workspace, output, max_bytes=MAX_STRUCTURED_OUTPUT_BYTES,
-        )) != expected_fingerprint:
-            raise ValueError(f"JSON checkpoint changed before deletion: {output}")
-        output.unlink()
-        print(sanitize_terminal_text(
-            f"Flow step {step.step_id}: deleted schema-invalid JSON checkpoint: {output}",
-            multiline=False,
-            escape_invisible_formatting=True,
-            escape_literal_backslashes=True,
-        ))
+        _delete_invalid_checkpoint(
+            step, workspace=workspace, output=output,
+            expected_fingerprint=expected_fingerprint, reason="schema",
+        )
         return None
     return checkpoint
+
+
+def _delete_invalid_checkpoint(
+    step: FlowStep, *, workspace: Path, output: Path,
+    expected_fingerprint: bytes, reason: str,
+) -> None:
+    # Preserve the existing safety checks for all checkpoint deletions.
+    target = prepare_output_target(workspace, output, overwrite=True)
+    if target.path != output:
+        raise ValueError(f"Checkpoint path changed before deletion: {output}")
+    _ensure_output_parent_directory(workspace, output)
+    if _checkpoint_fingerprint(read_existing_output_text(
+        workspace, output, max_bytes=MAX_STRUCTURED_OUTPUT_BYTES,
+    )) != expected_fingerprint:
+        raise ValueError(f"JSON checkpoint changed before deletion: {output}")
+    output.unlink()
+    print(sanitize_terminal_text(
+        f"Flow step {step.step_id}: deleted {reason}-invalid JSON checkpoint: {output}",
+        multiline=False,
+        escape_invisible_formatting=True,
+        escape_literal_backslashes=True,
+    ))
 
 
 def _existing_json_output(
@@ -3595,6 +3618,10 @@ def _capture_run_start_invocation(
             return None
         if checkpoint is not None:
             remember_checkpoint(step, output, checkpoint)
+            # Semantic validation needs runtime inputs. Protect the file at
+            # startup but do not expose unchecked data to downstream planning.
+            if step.output_validator is not None:
+                return None
         return checkpoint
 
     def remember_previous_output(
@@ -6081,6 +6108,70 @@ def _execute_json_step(
     return answer
 
 
+async def _validate_model_answer(
+    step: FlowStep, *, workspace: Path, answer: str,
+    flow_input: dict[str, Any], item: Any, iteration_id: str | None,
+    json_input_values: dict[str, str],
+) -> str | None:
+    assert step.output_validator is not None
+    value = _parse_structured_output(answer, step_id=step.step_id)
+    if step.output_schema is not None:
+        from cli_agent.models.json_contract import json_contract_error
+        error = json_contract_error(answer, step.output_schema)
+        if error is not None:
+            return error
+    envelope = {
+        "output": value,
+        "inputs": {key: _parse_structured_output(text, step_id=step.step_id)
+                   for key, text in json_input_values.items()},
+        "flow_input": flow_input,
+        "item": item,
+        "iteration_id": iteration_id,
+        "step_id": step.step_id,
+    }
+    return await validate_answer(
+        workspace=workspace, config=step.output_validator,
+        envelope_json=_json_dumps_preserving_numbers(envelope),
+    )
+
+
+async def _validate_model_checkpoint(
+    step: FlowStep, *, workspace: Path, output: Path, checkpoint: str,
+    context: _FlowExecutionContext, flow_input: dict[str, Any],
+    item: Any, iteration_id: str | None,
+) -> str | None:
+    assert context.completed_json_outputs is not None
+    json_inputs = _resolve_json_inputs(
+        step, workspace=workspace, flow_input=flow_input, item=item,
+        iteration_id=iteration_id,
+        completed_json_outputs=context.completed_json_outputs,
+    )
+    error = await _validate_model_answer(
+        step, workspace=workspace, answer=checkpoint,
+        flow_input=flow_input, item=item, iteration_id=iteration_id,
+        json_input_values=json_inputs,
+    )
+    fingerprint = _checkpoint_fingerprint(checkpoint)
+    if _checkpoint_fingerprint(read_existing_output_text(
+        workspace, output, max_bytes=MAX_STRUCTURED_OUTPUT_BYTES,
+    )) != fingerprint:
+        raise ValueError(f"JSON checkpoint changed during output validation: {output}")
+    if error is None:
+        return checkpoint
+    diagnostic = (
+        f"Output validator rejected checkpoint for step {step.step_id!r}, "
+        f"iteration {iteration_id!r} ({output}): {error}"
+    )
+    if not context.delete_invalid_checkpoints:
+        raise ValueError(diagnostic)
+    _flow_logger.warning("%s", sanitize_terminal_text(diagnostic, multiline=False))
+    _delete_invalid_checkpoint(
+        step, workspace=workspace, output=output,
+        expected_fingerprint=fingerprint, reason="validator",
+    )
+    return None
+
+
 @trace_flow_step("model")
 async def _execute_model_iteration(
     step: FlowStep,
@@ -6210,6 +6301,22 @@ async def _execute_model_iteration(
         iteration_id=iteration_id,
         completed_json_outputs=context.completed_json_outputs,
     )
+    validator_options = {}
+    if step.output_validator is not None:
+        if output is not None:
+            mutation_protected_paths = tuple(dict.fromkeys((*mutation_protected_paths, output)))
+
+        async def answer_validator(answer: str) -> str | None:
+            return await _validate_model_answer(
+                step, workspace=workspace, answer=answer,
+                flow_input=flow_input, item=item, iteration_id=iteration_id,
+                json_input_values=json_input_values,
+            )
+
+        validator_options = {
+            "answer_validator": answer_validator,
+            "validation_retries": step.output_validator["retries"],
+        }
     conversation_prompts = _conversation_prompts_for_iteration(
         step,
         workspace=workspace,
@@ -6262,6 +6369,7 @@ async def _execute_model_iteration(
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
                         automatic_skills=False,
+                        **validator_options,
                     ),
                     dependencies=context.dependencies,
                 )
@@ -6293,6 +6401,7 @@ async def _execute_model_iteration(
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
                         automatic_skills=False,
+                        **validator_options,
                     ),
                     dependencies=context.dependencies,
                 )
@@ -7092,6 +7201,13 @@ async def _run_flow_internal(
                 initial_checkpoint_fingerprints=initial_checkpoint_fingerprints,
             )
 
+            if checkpoint is not None and effective_step.output_validator is not None:
+                assert output is not None
+                checkpoint = await _validate_model_checkpoint(
+                    effective_step, workspace=workspace, output=output,
+                    checkpoint=checkpoint, context=context, flow_input=flow_input,
+                    item=item, iteration_id=iteration_id,
+                )
             if checkpoint is not None:
                 assert output is not None
                 assert context.completed_json_outputs is not None

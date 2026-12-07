@@ -545,3 +545,7 @@ A result is one UTF-8 JSON value on stdout or the exact declared result_file
 from /output. The runner validates JSON and optional output_schema before
 writing the checkpoint. Nonzero exit/missing or malformed result fails the step.
 Neither kind can be combined with LLM, MCP, Python subprocess or subflow steps.
+
+## Semantic output validation
+
+JSON model steps can use optional trusted [Python output validators](flow-output-validator.md) to reject and correct answers before writing checkpoints and to revalidate checkpoints on resume.

@@ -60,6 +60,7 @@ class FlowStep:
     skills: tuple[str, ...] = ()
     skill_script: dict[str, Any] | None = None
     skill_context_inventory: dict[str, Any] | None = None
+    output_validator: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
