@@ -567,3 +567,116 @@ def test_context_collection_rejects_links_and_keeps_activation_atomic(tmp_path, 
     with pytest.raises((ValueError, OSError)):
         manager.activate("development")
     assert not manager.active
+
+
+def test_preloaded_skill_resources_snapshot_and_delegation(tmp_path):
+    root, skill, workspace = setup_skill(tmp_path)
+    (skill / "references" / "other.md").write_text("NOT-SELECTED", encoding="utf-8")
+    manager = SkillManager((root,), workspace, selected=("development",))
+    manager.initialize(("development",), resources={"development": ("references/guidelines.md",)})
+    prompt = manager.prompt_section(can_activate=False)
+    assert "Preloaded skill resources" in prompt
+    assert "Use tests." in prompt and "NOT-SELECTED" not in prompt
+    (skill / "references" / "guidelines.md").write_text("New version.", encoding="utf-8")
+    manager.reset()
+    assert "Use tests." in manager.prompt_section(can_activate=False)
+    assert manager.call(READ_SKILL_RESOURCE, {"skill": "development", "path": "references/guidelines.md"}) == "Use tests."
+    assert "Use tests." in manager.delegated(("development",)).prompt_section(can_activate=False)
+    assert "Use tests." not in manager.delegated(()).prompt_section(can_activate=False)
+
+
+@pytest.mark.parametrize("selection", [
+    {"unselected": ["references/guidelines.md"]},
+    {"development": ["../outside.md"]},
+    {"development": ["/outside.md"]},
+    {"development": ["references/${item.name}.md"]},
+    {"development": ["references/*.md"]},
+    {"development": ["references/guidelines.md", "references/GUIDELINES.md"]},
+    {"development": []},
+    {"development": "references/guidelines.md"},
+    {"development": [f"references/{i}.md" for i in range(17)]},
+])
+def test_preloaded_skill_resources_reject_invalid_selection(selection):
+    from cli_agent.runtime.skills import validate_skill_resources
+    with pytest.raises(ValueError):
+        validate_skill_resources(selection, ("development",))
+
+
+def test_preloaded_resource_limits_and_missing_files(tmp_path):
+    root, skill, workspace = setup_skill(tmp_path)
+    manager = SkillManager((root,), workspace, selected=("development",))
+    with pytest.raises(FileNotFoundError):
+        manager.initialize(("development",), resources={"development": ["references/missing.md"]})
+    for name in ("a.md", "b.md", "c.md"):
+        (skill / "references" / name).write_bytes(b"x" * (64 * 1024))
+    with pytest.raises(ValueError, match="128 KiB"):
+        manager.initialize(("development",), resources={"development": [
+            "references/a.md", "references/b.md", "references/c.md"]})
+    (skill / "references" / "a.md").write_bytes(b"x" * (64 * 1024 + 1))
+    with pytest.raises(ValueError):
+        manager.initialize(("development",), resources={"development": ["references/a.md"]})
+
+
+@pytest.mark.asyncio
+async def test_preloaded_reference_reaches_tool_free_model(tmp_path):
+    from cli_agent.runtime.agent import CliAgent
+    from cli_agent.settings.config import SkillsConfig
+
+    root, skill, workspace = setup_skill(tmp_path)
+    (skill / "references" / "other.md").write_text("NOT-SELECTED", encoding="utf-8")
+
+    class Model:
+        model = "test"
+        base_url = "test://model"
+
+        async def chat(self, messages, tools, **kwargs):
+            assert not tools
+            assert "Use tests." in messages[0]["content"]
+            assert "NOT-SELECTED" not in messages[0]["content"]
+            assert "before coding" in messages[0]["content"]
+            return {"role": "assistant", "content": "Finished"}
+
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)),
+                     initial_skills=("development",), automatic_skills=False,
+                     skill_resources={"development": ("references/guidelines.md",)},
+                     tool_allowlist=())
+    async with agent:
+        assert await agent.ask("Work") == "Finished"
+
+
+@pytest.mark.parametrize("conversation", [False, True])
+def test_flow_preloaded_resource_selection_forwarded(tmp_path, monkeypatch, conversation):
+    from types import SimpleNamespace
+    import asyncio
+    import cli_agent.workflows.flow as runner
+
+    root, _, workspace = setup_skill(tmp_path)
+    (workspace / "prompt.md").write_text("Summarize.", encoding="utf-8")
+    config_path = workspace / "config.toml"
+    config_path.write_text(
+        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434"\n'
+        '[skills]\nenabled = true\npaths = ' + json.dumps([str(root)]) + '\n',
+        encoding="utf-8",
+    )
+    path = workspace / "flow.toml"
+    path.write_text(
+        'version = 1\n[[steps]]\nid = "report"\nconfig = "config.toml"\n'
+        'prompt_file = "prompt.md"\nskills = ["development"]\noutput = "report.md"\n'
+        + ('conversation_items = ["one", "two"]\n' if conversation else '')
+        + '[steps.skill_resources]\ndevelopment = ["references/guidelines.md"]\n'
+        '[steps.tool_policy]\nallowed_tools = []\n', encoding="utf-8")
+    seen = []
+
+    async def fake_run(options, *, dependencies=None):
+        seen.append(options)
+        return SimpleNamespace(answer="Finished", web_context_statuses=())
+
+    monkeypatch.setattr(runner, "run_once", fake_run)
+    monkeypatch.setattr(runner, "run_conversation", fake_run)
+    flow = runner.load_flow(path, workspace=workspace)
+    assert flow.steps[0].skill_resources == {"development": ("references/guidelines.md",)}
+    asyncio.run(runner.run_flow(flow, workspace=workspace))
+    assert len(seen) == 1
+    assert seen[0].skill_resources == {"development": ("references/guidelines.md",)}
+    assert seen[0].tool_allowlist == ()
+    assert seen[0].initial_skills == ("development",)
