@@ -343,6 +343,18 @@ MCP access to in-memory binary sandbox artifacts. The standalone terminal can
 use textual stdout and chain artifact references during the question;
 download publication is intended for the Web UI/API and SDK.
 
+## Direct context inputs
+
+Installed skill scripts can receive explicitly configured context snapshots
+without the LLM reading or reserializing the data. Use a named input
+{"name":"data.csv","context_file":"histories/player-001.csv"}.
+The exact registered label must belong to the selected active skill.
+It is mutually exclusive with text, artifact and workspace_path.
+The general interpreter and generated code cannot use this input source.
+No context directory is mounted; only the selected snapshot bytes are copied
+to /work/input under the provided safe name. Ordinary sandbox quotas apply.
+Native Flow skill steps use this same contract and default to offline execution.
+
 ## Sub-runs and evidence
 
 The coordinator delegates already activated skills with the required skills list

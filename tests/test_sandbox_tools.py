@@ -558,3 +558,32 @@ async def test_network_enabled_only_skill_rejects_generated_code(tmp_path):
         {"skill": "pdf", "script": "scripts/run.py", "args": []})
     assert fake.calls[-1][0].network_enabled
     await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_direct_context_input_is_selected_skill_scoped(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    context = workspace / ".cli-agent" / "context"
+    context.mkdir(parents=True)
+    (context / "input.csv").write_text("private-source", encoding="utf-8")
+    agent = CliAgent(workspace, Model(), (), sandbox_policy=POLICY,
+        skills=SkillsConfig(True, (root,), context_files={"pdf": {
+            "source": {"path": "input.csv", "mode": "resource"}}}), initial_skills=("pdf",))
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    assert "private-source" not in agent._skill_prompt_section()
+    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
+        "skill": "pdf", "script": "scripts/run.py", "args": [],
+        "inputs": [{"name": "source.csv", "context_file": "source"}]})
+    assert fake.calls[-1][2]["input/source.csv"] == b"private-source"
+    for name in ("../input.csv", "input.csv", "another-skill/source"):
+        with pytest.raises(SandboxError):
+            await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
+                "skill": "pdf", "script": "scripts/run.py", "args": [],
+                "inputs": [{"name": "source.csv", "context_file": name}]})
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+            "skill": "pdf", "language": "python", "code": "1",
+            "inputs": [{"name": "source.csv", "context_file": "source"}]})
+    assert len(fake.calls) == 1
+    await agent.close()

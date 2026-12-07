@@ -482,3 +482,66 @@ interactive approval or `approve_tools`; the allowlist and admin authorization
 still apply. See [Sandbox](sandbox.md#tool-availability-and-approval).
 Existing checkpoint reuse is unchanged; remove stale checkpoints explicitly
 when changing skill instructions, selection, configuration or context files.
+
+
+## Native skill inventory and script steps
+
+Deterministic steps can explicitly select a configured installed skill without
+creating an LLM agent. A fresh metadata-only inventory of an authorized
+context collection supplies the foreach list:
+
+```toml
+[[steps]]
+id = "inventory"
+output = "results/inventory.json"
+overwrite_output = true
+[steps.skill_context_inventory]
+skill = "table-tennis"
+collection = "histories"
+shared_context_files = ["current_ratings"]
+
+[[steps]]
+id = "analyze"
+foreach = "steps.inventory.output.items"
+iteration_id = "${item.id}"
+output = "results/${item.id}-${item.fingerprint}.json"
+[steps.skill_script]
+skill = "table-tennis"
+script = "scripts/tt.py"
+args = ["--output", "/output/result.json", "player-analysis", "--matches-file", "/work/input/matches.csv", "--player-id=${item.stem}", "--ratings-file", "/work/input/ratings.csv"]
+result_file = "result.json"
+[[steps.skill_script.inputs]]
+name = "matches.csv"
+context_file = "${item.name}"
+[[steps.skill_script.inputs]]
+name = "ratings.csv"
+context_file = "current_ratings"
+```
+
+The inventory's items have id (stable opaque ID), name (registered resource
+label), filename, stem, size_bytes, sha256 and fingerprint. The fingerprint
+includes the resource bytes, declared shared resource bytes, installed
+skill tree, effective approved runtime and static native script declarations
+in that flow. Use it in output paths for content-addressed resume. The
+existing checkpoint engine reuses unchanged startup checkpoints; modified
+input creates a new path. Old checkpoints are not removed automatically.
+For arbitrary scripts with dynamic dependencies not represented by these
+fingerprints use overwrite_output=true or an explicit versioned output path.
+Downstream aggregations/reports should overwrite so they never reuse a stale
+team result. Inventory steps require overwrite_output=true and cannot foreach.
+
+Skill/script/input names and runtime selection are static; only installed
+scripts under scripts/ are permitted. Argument substitution is restricted
+to attached --option=${item.field} (or input/iteration) values, never a dynamic
+command or argument list. Inputs permit exactly one context_file (registered
+label, optionally rendered), text (static or explicit prior output/input
+template), or json_input (name of a verified declared json_inputs entry).
+No arbitrary host workspace imports. The admin must authorize the runtime;
+native steps are offline by default. network=true is only permitted for an
+administrator-network-enabled skill, never grants network by itself.
+The selected skill and context snapshot are shared within the current Flow
+run for the same config/skill; no raw files are given to the model automatically.
+A result is one UTF-8 JSON value on stdout or the exact declared result_file
+from /output. The runner validates JSON and optional output_schema before
+writing the checkpoint. Nonzero exit/missing or malformed result fails the step.
+Neither kind can be combined with LLM, MCP, Python subprocess or subflow steps.

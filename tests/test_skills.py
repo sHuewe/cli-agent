@@ -502,3 +502,68 @@ def test_context_file_description_metadata_budget():
     values = {f"skill-{n}": {f"file-{i}": entry for i in range(16)} for n in range(3)}
     with pytest.raises(ValueError, match="64 KiB"):
         validate_context_files(values)
+
+
+def test_context_resources_catalog_snapshots_and_collections(tmp_path, monkeypatch):
+    from cli_agent.runtime.skills import READ_SKILL_CONTEXT
+    root, workspace, local, global_dir = _context_fixture(tmp_path, monkeypatch)
+    (local / "player-001.csv").write_text("private-single-player-data", encoding="utf-8")
+    (local / "ignore.txt").write_text("not authorized by extension", encoding="utf-8")
+    (global_dir / "player-002.csv").write_text("global must not mix", encoding="utf-8")
+    (local / "shared.json").write_text("private-shared-data", encoding="utf-8")
+    manager = SkillManager((root,), workspace,
+        context_files={"development": {"shared": {"path": "ttrvalues/shared.json", "mode": "resource"}}},
+        context_collections={"development": {"histories": {"directory": "ttrvalues", "extensions": [".csv"]}}})
+    manager.activate("development")
+    prompt = manager.prompt_section(can_activate=True)
+    assert "private-single-player-data" not in prompt and "private-shared-data" not in prompt
+    assert "histories/player-001.csv" in prompt
+    assert "player-002.csv" not in prompt and "ignore.txt" not in prompt
+    assert READ_SKILL_CONTEXT in names(manager.tools())
+    assert manager.call(READ_SKILL_CONTEXT, {"skill": "development", "name": "histories/player-001.csv"}) == "private-single-player-data"
+    assert manager.context_content("development", "shared") == "private-shared-data"
+    for label in ("../private.txt", "histories/ignore.txt", "histories/player-002.csv"):
+        with pytest.raises(ValueError):
+            manager.context_content("development", label)
+    (local / "player-001.csv").write_text("changed", encoding="utf-8")
+    assert manager.delegated(("development",)).context_content("development", "histories/player-001.csv") == "private-single-player-data"
+    with pytest.raises(ValueError):
+        manager.delegated(()).context_content("development", "shared")
+    manager.reset()
+    manager.activate("development")
+    assert manager.context_content("development", "histories/player-001.csv") == "changed"
+
+
+def test_context_collection_project_override_and_validation(tmp_path):
+    from cli_agent.settings.config import load_config, validate_context_collections, validate_context_files
+    _, _, workspace = setup_skill(tmp_path)
+    config = tmp_path / "config.toml"
+    config.write_text('[skills]\nenabled = true\n[skills.context_collections.development.history]\n'
+                      'directory = "old"\nextensions = [".csv"]\ndescription = "Old"\n', encoding="utf-8")
+    (workspace / ".cli-agent").mkdir()
+    (workspace / ".cli-agent" / "project.toml").write_text(
+        '[skills.context_collections.development.history]\ndirectory = "new"\nextensions = [".json"]\n',
+        encoding="utf-8")
+    assert load_config(config, workspace=workspace).skills.context_collections == {
+        "development": {"history": {"directory": "new", "extensions": [".json"]}}}
+    for path in ("../secret", "/absolute", "some/*"):
+        with pytest.raises(ValueError):
+            validate_context_collections({"development": {"history": {"directory": path, "extensions": [".csv"]}}})
+    for extensions in ([], ["*"], [".csv", ".CSV"]):
+        with pytest.raises(ValueError):
+            validate_context_collections({"development": {"history": {"directory": "files", "extensions": extensions}}})
+    with pytest.raises(ValueError):
+        validate_context_files({"development": {"a": {"path": "a.csv", "mode": "unknown"}}})
+
+
+def test_context_collection_rejects_links_and_keeps_activation_atomic(tmp_path, monkeypatch):
+    root, workspace, local, _ = _context_fixture(tmp_path, monkeypatch)
+    private = tmp_path / "private.txt"
+    private.write_text("private", encoding="utf-8")
+    import os
+    os.link(private, local / "player-001.csv")
+    manager = SkillManager((root,), workspace,
+        context_collections={"development": {"histories": {"directory": "ttrvalues", "extensions": [".csv"]}}})
+    with pytest.raises((ValueError, OSError)):
+        manager.activate("development")
+    assert not manager.active

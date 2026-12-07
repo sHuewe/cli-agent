@@ -133,14 +133,14 @@ include source, date, units and rating type in the file or description.
 
 ```toml
 [skills.context_files.table-tennis]
-pech_ratings = "ttrvalues/pech.csv"
+own_ratings = "ttrvalues/own.csv"
 ```
 
 In the same TOML file, a reference can also have an optional user-defined description:
 
 ```toml
-[skills.context_files.table-tennis.fritzdorf_ratings]
-path = "ttrvalues/fritzdorf.csv"
+[skills.context_files.table-tennis.opponent_ratings]
+path = "ttrvalues/opponent.csv"
 description = "Current TTR ratings (not Q-TTR); see the date column."
 ```
 
@@ -154,8 +154,8 @@ For example, the model receives JSON data of the following shape, not host paths
 ```json
 {
   "table-tennis": {
-    "pech_ratings": {"content": "player,ttr,date\n..."},
-    "fritzdorf_ratings": {
+    "own_ratings": {"content": "player,ttr,date\n..."},
+    "opponent_ratings": {
       "content": "player,ttr,date\n...",
       "description": "Current TTR ratings (not Q-TTR); see the date column."
     }
@@ -185,24 +185,57 @@ Only a missing file triggers fallback; invalid, unreadable or oversized local
 files fail activation instead. Both locations are restricted to their dedicated
 context directory. Filenames are relative and slash-separated, with subfolders
 allowed; absolute paths, traversal, wildcards, symlinks/reparse points and
-hardlinks are rejected. Only explicitly named regular UTF-8 text files are read.
-Limits: 16 references per skill, 32 KiB per file, 64 KiB file content per skill.
+hardlinks are rejected. Only explicitly named regular UTF-8 text files or members of configured collections are read.
+Inline limits: 16 named references per skill, 32 KiB per file, 64 KiB inline file content per skill.
 The host loads a snapshot atomically at activation. Explicitly initialized
 skills retain their snapshot on reset; dynamically activated skills are dropped
 on reset and reloaded when next activated. Delegated sub-runs receive only
 the snapshots of delegated skills, without rereading files.
 
-No new tool or sandbox filesystem access is granted. Context files are not
-copied into `/work/skill` or `/work/input` automatically; the model can pass
-relevant data explicitly as arguments or inline text when an authorized tool
-requires it. File contents are included as data alongside active skill instructions; they may be sent to the model provider
-and included in context dumps. The global context directory is an opt-in pool
-of data accessible to projects through this configuration. Do not store secrets
-or files there that should not be disclosed to a model for another project.
-There is no automatic parsing, refresh or recursive file loading. If neither
-location contains a referenced file, activation fails; fix the reference or
-provide the file before retrying. A new agent instance reads a fresh snapshot
-when it activates the skill.
+Named references default to mode="inline", preserving the previous behavior.
+For larger or less frequently needed data, use mode="resource":
+
+```toml
+[skills.context_files.table-tennis.current_ratings]
+path = "ratings/current.csv"
+mode = "resource"
+description = "Current ratings CSV, keyed by player_id"
+
+[skills.context_collections.table-tennis.histories]
+directory = "matches/season"
+extensions = [".csv"]
+description = "One historical singles CSV per player_id"
+```
+
+Collections are explicitly authorized, nonrecursive directories. The local
+directory shadows the entire global collection; fallback occurs only when
+the local directory is missing. Collection members are registered as
+"histories/player-001.csv" (collection label plus filename), not arbitrary
+host paths. Matching regular files are snapshotted at activation via secure
+bounded reads. Links/reparse points, traversal, hardlinks and case-insensitive
+filename collisions are rejected. At most 8 collections, 128 resource files,
+128 KiB per resource and 4 MiB total resource content per skill; each
+inventory examines at most 512 entries. Metadata catalog is limited to 64 KiB.
+Resource mode does not imply binary support: context data remain UTF-8 text.
+Project references and collections atomically replace matching user labels.
+
+Only resource names, optional descriptions and sizes appear in the model
+context; the host freezes the raw text snapshot, not an automatically exposed
+file or model input. The model may explicitly read a registered label with
+agent__read_skill_context(skill, name), or send it directly to an approved
+installed script using inputs [{"name":"matches.csv","context_file":"histories/player-001.csv"}].
+The selected script's skill must own that exact label. Generated code and
+the general interpreter do not accept context_file. Context data are not
+automatically mounted and do not grant OS filesystem or network access.
+The explicit script input may be used without OS read tools. A network-enabled
+installed script may transmit its explicit inputs; only grant network access
+to trusted scripts. Inline contents and explicit read/tool results may be
+sent to the model provider and appear in dumps.
+
+No automatic parsing or refresh is performed. Missing/invalid referenced
+files fail activation atomically. Sub-runs inherit only selected snapshots.
+A new agent instance obtains a fresh snapshot. Do not store secrets or
+unrelated private data in shared context directories.
 
 ## Flow steps
 
@@ -227,7 +260,7 @@ Unknown, disabled or unavailable selected skills fail before the model call.
 Selection is supported for one-shot and conversation LLM steps, not for
 subflow calls or deterministic steps. A step's tool allowlist still applies:
 when using a tool policy, include `agent__read_skill_resource` in `allowed_tools`
-if skill resources should be accessible. To execute authorized skill scripts,
+if skill resources should be accessible, and `agent__read_skill_context` for context reads. To execute authorized skill scripts,
 include `agent__execute_skill_script` and/or `agent__execute_code` as appropriate. Existing checkpoints are not invalidated
 automatically by changes to skill configuration or content.
 
@@ -255,6 +288,7 @@ None of these internal tools requests interactive approval:
 | --- | --- |
 | `agent__activate_skill` | Available, enabled skill and automatic activation allowed |
 | `agent__read_skill_resource` | Active skill; bounded UTF-8 resource under its root |
+| `agent__read_skill_context` | Active skill; explicit registered context snapshot label |
 | Config/context-file injection | Active skill and explicit user/project configuration |
 | `agent__execute_skill_script` | Active skill mapped to an enabled admin sandbox runtime |
 | `agent__execute_code` (with skill) | Active skill mapped to an enabled **offline** runtime |

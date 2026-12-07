@@ -1,0 +1,134 @@
+"""Native sandbox Flow steps, context snapshots, and content-addressed checkpoints."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from cli_agent.platform.execution import ExecutionDependencies
+from cli_agent.sandbox.runtime import ExecutionResult, SandboxRuntime
+from cli_agent.settings.admin_config import AdminConfig
+from cli_agent.settings.config import AppConfig, SkillsConfig
+from cli_agent.settings.sandbox_config import RuntimeConfig, SandboxConfig
+from cli_agent.workflows.flow import load_flow, run_flow
+
+
+FLOW = '''
+version = 1
+
+[[steps]]
+id = "inventory"
+output = "results/inventory.json"
+overwrite_output = true
+[steps.skill_context_inventory]
+skill = "example"
+collection = "histories"
+shared_context_files = ["ratings"]
+
+[[steps]]
+id = "analyze"
+foreach = "steps.inventory.output.items"
+iteration_id = "${item.id}"
+output = "results/players/${item.id}-${item.fingerprint}.json"
+[steps.skill_script]
+skill = "example"
+script = "scripts/run.py"
+args = ["--player-id=${item.stem}"]
+result_file = "result.json"
+[[steps.skill_script.inputs]]
+name = "matches.csv"
+context_file = "${item.name}"
+[[steps.skill_script.inputs]]
+name = "ratings.csv"
+context_file = "ratings"
+
+[[steps]]
+id = "compare"
+output = "results/comparison.json"
+overwrite_output = true
+[steps.skill_script]
+skill = "example"
+script = "scripts/run.py"
+args = ["compare"]
+[[steps.skill_script.inputs]]
+name = "analyses.json"
+text = "${steps.analyze.output}"
+'''
+
+
+def setup(tmp_path, monkeypatch):
+    root = tmp_path / "skills"
+    skill = root / "example"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: example\ndescription: Example.\n---\nUse scripts/run.py.", encoding="utf-8")
+    (skill / "scripts" / "run.py").write_text("print('unused fake backend')", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    histories = workspace / ".cli-agent" / "context" / "histories"
+    histories.mkdir(parents=True)
+    (histories / "player-001.csv").write_text("first-private-data", encoding="utf-8")
+    (histories / "player-002.csv").write_text("second-private-data", encoding="utf-8")
+    ratings = histories.parent / "ratings.csv"
+    ratings.write_text("shared-ratings", encoding="utf-8")
+    monkeypatch.setattr("cli_agent.runtime.skills.application_directory", lambda: tmp_path / "app")
+    cfg = AppConfig(skills=SkillsConfig(True, (root,), context_files={
+        "example": {"ratings": {"path": "ratings.csv", "mode": "resource"}}},
+        context_collections={"example": {"histories": {"directory": "histories", "extensions": [".csv"]}}}))
+    policy = SandboxConfig(True, (RuntimeConfig("python", "sha256:" + "a"*64),),
+                           (("example", "python"),), network_enabled_skills=("example",))
+    deps = ExecutionDependencies(load_config=lambda path: cfg,
+                                 load_admin_config=lambda: AdminConfig(sandbox=policy))
+    (workspace / "flow.toml").write_text(FLOW, encoding="utf-8")
+    return workspace, histories, ratings, deps
+
+
+@pytest.mark.asyncio
+async def test_native_skill_flow_is_offline_and_resumes_unchanged_players(tmp_path, monkeypatch):
+    workspace, histories, ratings, deps = setup(tmp_path, monkeypatch)
+    calls = []
+
+    async def execute(self, runtime, argv, files):
+        assert not runtime.network_enabled
+        assert "skill/scripts/run.py" in files
+        if argv[-1] == "compare":
+            aggregate = json.loads(files["input/analyses.json"])
+            assert len(aggregate["iterations"]) == 2
+            calls.append("compare")
+            return ExecutionResult(0, json.dumps({"count": len(aggregate["iterations"])}), "", {})
+        assert set(k for k in files if k.startswith("input/")) == {"input/matches.csv", "input/ratings.csv"}
+        identity = argv[-1].split("=", 1)[1]
+        calls.append(identity)
+        value = {"player_id": identity, "size": len(files["input/matches.csv"])}
+        return ExecutionResult(0, "", "", {"result.json": json.dumps(value).encode("utf-8")})
+
+    monkeypatch.setattr(SandboxRuntime, "execute", execute)
+    flow = load_flow(Path("flow.toml"), workspace=workspace)
+    await run_flow(flow, workspace=workspace, dependencies=deps)
+    assert sorted(calls) == ["compare", "player-001", "player-002"]
+    raw = (workspace / "results/inventory.json").read_text(encoding="utf-8")
+    assert "first-private-data" not in raw
+    assert len(list((workspace / "results/players").glob("*.json"))) == 2
+    calls.clear()
+    await run_flow(flow, workspace=workspace, dependencies=deps)
+    assert calls == ["compare"]
+    calls.clear()
+    (histories / "player-001.csv").write_text("changed-private-data", encoding="utf-8")
+    await run_flow(flow, workspace=workspace, dependencies=deps)
+    assert calls == ["player-001", "compare"]
+    calls.clear()
+    ratings.write_text("changed-shared-ratings", encoding="utf-8")
+    await run_flow(flow, workspace=workspace, dependencies=deps)
+    assert sorted(calls) == ["compare", "player-001", "player-002"]
+
+
+@pytest.mark.parametrize("old,new", [
+    ('script = "scripts/run.py"', 'script = "../run.py"'),
+    ('"--player-id=${item.stem}"', '"${item.stem}"'),
+    ('context_file = "${item.name}"', 'workspace_path = "private.csv"'),
+    ('overwrite_output = true\n[steps.skill_context_inventory]', 'overwrite_output = false\n[steps.skill_context_inventory]'),
+])
+def test_native_skill_step_rejects_invalid_contracts(tmp_path, monkeypatch, old, new):
+    workspace, _, _, _ = setup(tmp_path, monkeypatch)
+    (workspace / "flow.toml").write_text(FLOW.replace(old, new), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_flow(Path("flow.toml"), workspace=workspace)
