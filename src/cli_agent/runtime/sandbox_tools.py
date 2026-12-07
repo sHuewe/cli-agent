@@ -252,7 +252,8 @@ class SandboxTools:
             total += len(payload)
             files[name] = payload
 
-    async def call(self, agent, name: str, arguments: dict) -> str:
+    async def call(self, agent, name: str, arguments: dict, *,
+                   skill_snapshot: dict[str, bytes] | None = None) -> str:
         if name not in {t["function"]["name"] for t in self.tools(agent._skills.active)}:
             raise SandboxError("Sandbox tool is not authorized.")
         if name == EXECUTE_SKILL_SCRIPT:
@@ -269,7 +270,9 @@ class SandboxTools:
                 raise SandboxError("No approved runtime for this skill.")
             language = arguments.get("language", _SUFFIX_LANGUAGES.get(Path(script).suffix))
             argv = _argv(config, language, "/work/skill/" + script, args)
-            files = snapshot_skill(agent._skills.catalog[skill].root)
+            # Only a trusted host adapter may supply a frozen snapshot.
+            files = (dict(skill_snapshot) if skill_snapshot is not None
+                     else snapshot_skill(agent._skills.catalog[skill].root))
             if "skill/" + script not in files:
                 raise SandboxInputError("No such installed script in the selected authorized skill; use the exact scripts/... path from its instructions.")
         elif name == EXECUTE_CODE:

@@ -47,6 +47,7 @@ from cli_agent.workflows.flow_filesystem_operations import inventory_directory, 
 from cli_agent.workflows.flow_json_grouping import group_assigned_items, verify_assigned_coverage
 from cli_agent.workflows.flow_route_normalization import canonicalize_group_routes
 from cli_agent.workflows.flow_python_script import prepare_script_config, run_script
+from cli_agent.workflows.flow_skill import create_session, validate_inventory, validate_script
 from cli_agent.workflows.flow_json_relations import (
     project_fields, join_by_alias, validate_partition, validate_allowed_values,
 )
@@ -196,8 +197,11 @@ class _FlowExecutionContext:
     completed_json_outputs: dict[str, bytes] | None = None
     preflight_budget: "_SubflowTraversalBudget" | None = None
     delete_invalid_checkpoints: bool = False
+    skill_sessions: dict | None = None
 
     def __post_init__(self) -> None:
+        if self.skill_sessions is None:
+            self.skill_sessions = {}
         if self.claimed_outputs is None:
             self.claimed_outputs = {}
         if self.reserved_inputs is None:
@@ -772,6 +776,13 @@ def _reserved_flow_input_paths(
             if step.output_schema_path is not None:
                 path = step.output_schema_path
                 reserved[_filesystem_path_key(path)] = path
+            continue
+        if step.skill_script is not None or step.skill_context_inventory is not None:
+            if step.output_schema_path is not None:
+                reserved[_filesystem_path_key(step.output_schema_path)] = step.output_schema_path
+            config_path = _workspace_local_config_path(step, workspace=workspace, flow_dir=flow_dir)
+            if config_path is not None:
+                reserved[_filesystem_path_key(config_path)] = config_path
             continue
         if step.json_operation is not None or step.filesystem_operation is not None:
             continue
@@ -1452,6 +1463,8 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         "json_operation",
         "filesystem_operation",
         "python_script",
+        "skill_script",
+        "skill_context_inventory",
         "flow",
         "input",
         "when",
@@ -1503,17 +1516,54 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         if len(skills) > 8:
             raise ValueError(f"steps[{index}].skills permits at most 8 active skills.")
         if "skills" in raw and (child_flow is not None or any(
-            raw.get(name) is not None for name in ("python_script", "json_operation", "filesystem_operation")
+            raw.get(name) is not None for name in ("python_script", "json_operation", "filesystem_operation", "skill_script", "skill_context_inventory")
         )):
             raise ValueError("skills can only be configured on LLM steps, not deterministic or subflow steps.")
         if {"system_prompt_file", "system_prompt_mode"} & raw.keys() and any(
             raw.get(name) is not None
-            for name in ("python_script", "json_operation", "filesystem_operation")
+            for name in ("python_script", "json_operation", "filesystem_operation", "skill_script", "skill_context_inventory")
         ):
             raise ValueError("Deterministic steps cannot configure a system_prompt_file or system_prompt_mode.")
         step_system_prompt = _load_flow_system_prompt(
             raw, workspace=workspace, label=f"steps[{index}]",
         )
+        raw_skill_script = raw.get("skill_script")
+        raw_skill_inventory = raw.get("skill_context_inventory")
+        if raw_skill_script is not None or raw_skill_inventory is not None:
+            if sum(raw.get(key) is not None for key in ("skill_script", "skill_context_inventory",
+                    "python_script", "filesystem_operation", "json_operation", "flow", "prompt_file")) != 1:
+                raise ValueError("A native skill step cannot combine other execution kinds.")
+            forbidden = {"model", "skills", "with_mcp", "with_data", "workspace_access",
+                         "approve_tools", "tool_policy", "vars", "retry", "exclude_paths",
+                         "conversation_items", "conversation_final_prompt_file", "context_file",
+                         "add_file_context", "add_web_context", "json_restart_attempts",
+                         "output_schema_enums", "input"}
+            if forbidden & set(raw):
+                raise ValueError("Native skill steps cannot configure model or tool access.")
+            if "output" not in raw:
+                raise ValueError("Native skill steps require a JSON output checkpoint.")
+            if raw_skill_inventory is not None:
+                raw_skill_inventory = validate_inventory(raw_skill_inventory)
+                if raw.get("overwrite_output") is not True or raw.get("foreach") is not None or "json_inputs" in raw:
+                    raise ValueError("skill_context_inventory requires overwrite_output=true and no foreach/json_inputs.")
+            else:
+                raw_skill_script = validate_script(raw_skill_script)
+                # Reuse the standard Flow expression contract; no dynamic skill, script, input name or runtime.
+                templates = list(raw_skill_script.get("args", []))
+                for entry in raw_skill_script.get("inputs", []):
+                    templates.extend(entry[key] for key in ("context_file", "text") if key in entry)
+                _validate_input_references(templates, declared_inputs=inputs, field=f"steps[{index}].skill_script")
+                for template in templates:
+                    if "${" in _DYNAMIC_VALUE_EXPR.sub("", template):
+                        raise ValueError("Unsupported skill_script placeholder.")
+                    for match in _DYNAMIC_VALUE_EXPR.finditer(template):
+                        if match.group(0).startswith(("${conversation", "${previous_output")):
+                            raise ValueError("Native skill steps cannot use conversation or previous_output.")
+                        if match.group(0).startswith(("${item", "${iteration")) and raw.get("foreach") is None:
+                            raise ValueError("Skill script item placeholders require foreach.")
+                        source_id = match.group("step_output_id")
+                        if source_id is not None and source_id not in known_ids - {step_id}:
+                            raise ValueError("Native skill step must reference only previous outputs.")
         raw_python_script = raw.get("python_script")
         if raw_python_script is not None:
             if (not isinstance(raw_python_script, dict)
@@ -1891,9 +1941,9 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
             raise ValueError(
                 f"steps[{index}] must not set flow and prompt_file simultaneously."
             )
-        if child_flow is None and prompt_value is None and raw_json_operation is None and raw_filesystem_operation is None and raw_python_script is None:
+        if child_flow is None and prompt_value is None and raw_json_operation is None and raw_filesystem_operation is None and raw_python_script is None and raw_skill_script is None and raw_skill_inventory is None:
             raise ValueError(
-                f"steps[{index}] requires prompt_file, flow or json_operation."
+                f"steps[{index}] requires a model, subflow or deterministic operation."
             )
         prompt_file = (
             Path(_string(prompt_value, field=f"steps[{index}].prompt_file"))
@@ -2147,20 +2197,20 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
             )
 
         response_format_value = raw.get(
-            "response_format", "json" if raw_json_operation is not None or raw_filesystem_operation is not None or raw_python_script is not None else "text"
+            "response_format", "json" if any(v is not None for v in (raw_json_operation, raw_filesystem_operation, raw_python_script, raw_skill_script, raw_skill_inventory)) else "text"
         )
         if response_format_value not in {"text", "json"}:
             raise ValueError(
                 f"steps[{index}].response_format must be 'text' or 'json'."
             )
         response_format = str(response_format_value)
-        if raw_python_script is not None and response_format != "json":
-            raise ValueError("python_script requires response_format=json.")
+        if any(v is not None for v in (raw_python_script, raw_skill_script, raw_skill_inventory)) and response_format != "json":
+            raise ValueError("Python and native skill steps require response_format=json.")
         output_schema = None
         schema_path = None
         schema_name = raw.get("output_schema")
         if schema_name is not None:
-            if response_format != "json" or (prompt_value is None and raw_python_script is None) or raw_json_operation is not None or raw_filesystem_operation is not None or child_flow is not None:
+            if response_format != "json" or (prompt_value is None and raw_python_script is None and raw_skill_script is None and raw_skill_inventory is None) or raw_json_operation is not None or raw_filesystem_operation is not None or child_flow is not None:
                 raise ValueError(f"steps[{index}].output_schema requires a JSON model step.")
             if not isinstance(schema_name, str) or not schema_name.strip() or "${" in schema_name:
                 raise ValueError(f"steps[{index}].output_schema must be a static file path.")
@@ -2393,6 +2443,10 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
             json_inputs[name] = JsonInputSpec(
                 path=path_template, iterate=iterate,
             )
+        if raw_skill_script is not None:
+            for entry in raw_skill_script.get("inputs", []):
+                if "json_input" in entry and entry["json_input"] not in json_inputs:
+                    raise ValueError("skill_script json_input must name a declared json_inputs entry.")
         if (
             raw_json_operation is not None
             and raw_json_operation["input"] not in json_inputs
@@ -2632,6 +2686,8 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 when=when,
                 system_prompt=step_system_prompt,
                 skills=skills,
+                skill_script=raw_skill_script,
+                skill_context_inventory=raw_skill_inventory,
             )
         )
 
@@ -4994,7 +5050,7 @@ def validate_flow(
             produced.add(step.step_id)
             continue
 
-        if step.json_operation is not None or step.filesystem_operation is not None or step.python_script is not None:
+        if step.json_operation is not None or step.filesystem_operation is not None or step.python_script is not None or step.skill_script is not None or step.skill_context_inventory is not None:
             if step.filesystem_operation is not None and step.filesystem_operation["kind"] == "inventory":
                 if os.name not in {"posix", "nt"} or (os.name == "posix" and (not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"))):
                     raise ValueError("Secure directory inventory requires POSIX or Windows.")
@@ -5015,8 +5071,16 @@ def validate_flow(
             assert step.output is not None
             if step.workspace_access != "none" or step.response_format != "json":
                 raise ValueError("JSON-Operation requires workspace_access=none und JSON.")
-            if step.foreach is not None and step.python_script is None:
+            if step.foreach is not None and step.python_script is None and step.skill_script is None:
                 raise ValueError("JSON operation does not support foreach.")
+            if step.skill_script is not None or step.skill_context_inventory is not None:
+                spec = step.skill_script or step.skill_context_inventory
+                session = create_session(workspace, _resolve_config(step, flow_dir=flow_dir) if step.config is not None else None,
+                                         spec["skill"], config_loader=config_loader, admin_loader=admin_config_loader)
+                if step.skill_script is not None:
+                    session.validate_script(spec)
+                else:
+                    session.inventory(spec, flow_fingerprint="validation")
             if step.foreach is None and _INPUT_EXPR.search(step.output) is None:
                 static_output = _output_for_iteration(
                     step, workspace=workspace, item=None,
@@ -5727,6 +5791,60 @@ def _execute_filesystem_step(
         workspace, output, overwrite=step.overwrite_output,
     )
     target.write_text(answer)
+    context.completed_json_outputs[_filesystem_path_key(output)] = _checkpoint_fingerprint(answer)
+    return answer
+
+
+@trace_flow_operation("skill")
+async def _execute_native_skill_step(
+    step: FlowStep, *, flow: FlowDefinition, workspace: Path, flow_input: dict[str, Any],
+    item: Any, iteration_id: str | None, output: Path | None,
+    context: _FlowExecutionContext, outputs: dict[str, str],
+) -> str:
+    assert output is not None and context.skill_sessions is not None
+    spec = step.skill_script or step.skill_context_inventory
+    assert spec is not None
+    config_path = _resolve_config(step, flow_dir=flow.source.parent) if step.config is not None else None
+    key = (str(config_path), spec["skill"])
+    session = context.skill_sessions.get(key)
+    if session is None:
+        session = create_session(workspace, config_path, spec["skill"],
+                                 config_loader=context.dependencies.load_config,
+                                 admin_loader=context.dependencies.load_admin_config)
+        context.skill_sessions[key] = session
+    if step.skill_context_inventory is not None:
+        # Include the static script declarations and inputs from this flow
+        # so a changed analysis contract creates new addressed checkpoints.
+        contract = [s.skill_script for s in flow.steps if s.skill_script is not None]
+        flow_fingerprint = hashlib.sha256(json.dumps(contract, sort_keys=True).encode("utf-8")).hexdigest()
+        answer = _json_dumps_preserving_numbers(session.inventory(spec, flow_fingerprint=flow_fingerprint))
+    else:
+        def render(template):
+            return _render_dynamic_text(template, item=item, iteration_id=iteration_id,
+                                        conversation_item=None, previous_output=None,
+                                        outputs=outputs, flow_input=flow_input)
+        json_values = _resolve_json_inputs(
+            step, workspace=workspace, flow_input=flow_input, item=item,
+            iteration_id=iteration_id, completed_json_outputs=context.completed_json_outputs,
+        )
+        inputs = []
+        for entry in spec.get("inputs", []):
+            if "json_input" in entry:
+                inputs.append({"name": entry["name"], "text": json_values[entry["json_input"]]})
+            else:
+                source = next(k for k in entry if k != "name")
+                inputs.append({"name": entry["name"], source: render(entry[source])})
+        answer = await session.execute(spec, workspace=workspace,
+                                       args=[render(arg) for arg in spec.get("args", [])],
+                                       inputs=inputs)
+    answer = _json_dumps_preserving_numbers(_parse_structured_output(answer, step_id=step.step_id))
+    if step.output_schema is not None:
+        from cli_agent.models.json_contract import json_contract_error
+        error = json_contract_error(answer, step.output_schema)
+        if error is not None:
+            raise ValueError(f"Skill step {step.step_id!r} failed output_schema: {error}")
+    prepare_output_target(workspace, output, overwrite=step.overwrite_output).write_text(answer)
+    assert context.completed_json_outputs is not None
     context.completed_json_outputs[_filesystem_path_key(output)] = _checkpoint_fingerprint(answer)
     return answer
 
@@ -7026,6 +7144,15 @@ async def _run_flow_internal(
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
+            if step.skill_script is not None or step.skill_context_inventory is not None:
+                answer = await _execute_native_skill_step(
+                    step, flow=flow, workspace=workspace, flow_input=flow_input,
+                    item=item, iteration_id=iteration_id, output=output,
+                    context=context, outputs=outputs,
+                )
+                record_iteration_answer(answer, True, iteration_id)
+                continue
+
             if step.python_script is not None:
                 answer = await _execute_python_step(
                     step, workspace=workspace, flow_input=flow_input,
@@ -7392,7 +7519,7 @@ def _discover_initial_flow_model_config(
                     ),
                     depth + 1,
                 ))
-            elif step.json_operation is not None or step.filesystem_operation is not None or step.python_script is not None:
+            elif step.json_operation is not None or step.filesystem_operation is not None or step.python_script is not None or step.skill_script is not None or step.skill_context_inventory is not None:
                 continue
             elif step.config is None:
                 return True, None
