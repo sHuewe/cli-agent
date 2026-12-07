@@ -9,7 +9,9 @@ import json
 from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from cli_agent.interfaces.agent_api_sessions import MAX_CONCURRENT_BROWSER_RUNS, _artifact_thread_from_token
+from cli_agent.interfaces.agent_api_sessions import (
+    MAX_CONCURRENT_BROWSER_RUNS, _artifact_thread_from_token, skill_status_snapshot,
+)
 
 
 def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, checked_json: Any) -> dict[str, Any]:
@@ -482,6 +484,7 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         return JSONResponse({
             "messages": messages,
             "restored_preview": restored_preview,
+            **skill_status_snapshot(agent),
             "sub_runs": agent.sub_run_snapshots() if callable(getattr(agent, "sub_run_snapshots", None)) else [],
             "cleanup_runs": agent.cleanup_run_snapshots() if callable(getattr(agent, "cleanup_run_snapshots", None)) else [],
             "tools": agent.tool_states_snapshot(),

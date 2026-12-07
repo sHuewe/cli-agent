@@ -1,9 +1,15 @@
-# Agent Skills (read-only)
+# Agent Skills
 
 The CLI supports a subset of the [Agent Skills specification](https://agentskills.io/specification).
 Skills are separate from workspace MCP tools and do not grant any additional
-workspace permissions. No shell, Python runtime, dependency installation,
-binary resource loading or script execution is provided.
+workspace permissions. By default skills are read-only: activation exposes
+instructions and permits reading UTF-8 resources. Executing installed scripts,
+executing generated code or processing binary skill assets requires a separately
+administrator-authorized [sandbox](sandbox.md); no host shell is provided.
+Generated code is always offline; network-enabled skills can run installed
+scripts only.
+
+## Installation and activation
 
 Enable skills in the global user configuration, or in a replacement configuration
 explicitly selected using `--config`:
@@ -12,8 +18,10 @@ explicitly selected using `--config`:
     enabled = true
     paths = ["~/.cli-agent/skills", "/opt/company/skills"]
 
-If paths is omitted, the application state directory's skills subdirectory
-is used. Roots must be absolute after expanding ~, disjoint from the workspace,
+If paths is omitted, the application state directory's `skills/` subdirectory
+is used. The application directory is `%LOCALAPPDATA%/cli-agent` on Windows,
+`$XDG_STATE_HOME/cli-agent` when XDG_STATE_HOME is set, or `~/.cli-agent`
+otherwise. Roots must be absolute after expanding ~, disjoint from the workspace,
 and must not contain symlink/reparse ancestors. Install only reviewed skills
 in trusted, host-managed directories; do not make those directories writable
 by untrusted processes or external tools.
@@ -21,7 +29,7 @@ by untrusted processes or external tools.
 The `--config` file replaces the default global configuration rather than
 merging with it. Skills are disabled by default; omitting `[skills]` or setting
 `enabled = false` in that replacement configuration disables them. A workspace
-`project.toml` can only restrict the configured skills: set `[skills].enabled = false`
+`project.toml` can supply skill context data (see below) and restrict the configured skills: set `[skills].enabled = false`
 to disable all skills, or `disabled = ["pdf", "data-analysis"]` to exclude
 specific names. Global and project exclusions are combined; a project cannot
 re-enable skills or configure new roots. Disabled skills are not discovered and
@@ -50,9 +58,15 @@ Explicit activation (repeat --skill for multiple skills):
 
     cli-agent --skill development "Review these changes"
 
+The CLI startup banner shows the explicit skill selection (or automatic selection/disabled status).
+The browser header shows the session's active skill names and any additional
+available skill names, updating after successful activation and history reset.
+No skill paths, instructions or context-file values are included in this header.
+
 Without --skill the model can activate a skill using agent__activate_skill.
-After activation the complete SKILL.md is injected into the main system prompt
-on the next call, independent of evidence cleanup. The agent can then use
+After activation the complete SKILL.md, configured values and context-file
+snapshots are injected into the main system prompt on the next call,
+independent of evidence cleanup. The agent can then use
 agent__read_skill_resource(skill, path) to read UTF-8 resources relative to
 the active skill. No absolute host paths are needed in tool parameters.
 Resource paths must use forward slashes. Secure bounded reads reject symlinks,
@@ -62,9 +76,166 @@ hardlinks, nonregular files and traversal. The catalog limit is 100; at most
 Skills stay active for the lifetime of the agent instance. Resetting the
 conversation removes model-activated skills and retains explicitly selected
 skills. This initial implementation supports CLI one-shot, interactive and
-CLI-launched Web UI sessions. Skill tools and instructions are not delegated
-to knowledge phases or sub-runs. Dynamic activations are not serialized into
+CLI-launched Web UI and standalone API sessions. Skill tools and instructions are never delegated to knowledge phases. Sub-runs
+receive only already active skills explicitly listed by the coordinator. Dynamic activations are not serialized into
 persistent API sessions.
+
+## Personal and project skill configuration
+
+This is a cli-agent extension, not part of the Agent Skills specification.
+Use optional skill-specific tables in the user configuration:
+
+```toml
+[skills.config.table-tennis]
+club = "Example club"
+association = "WTTV"
+club_number = "12345"
+default_team = "2"
+
+[skills.config.table-tennis.teams."2"]
+name = "Erwachsene II (4er)"
+season = "26--27"
+
+[skills.config.table-tennis.teams."3"]
+name = "Erwachsene III (4er)"
+season = "26--27"
+```
+
+The workspace `.cli-agent/project.toml` can add or override these values:
+
+```toml
+[skills.config.table-tennis]
+default_team = "3"
+```
+
+Tables merge recursively; scalar values and arrays are replaced by project
+values. Configuring a name never enables a skill, changes discovery, grants
+tools, selects a sandbox or expands permissions. Configuration for unavailable
+or inactive skills is not included in the model context. Once a skill is
+activated its configuration appears alongside its instructions, as JSON data,
+not additional instructions. Explicit user facts override configured defaults;
+reuse existing information unless verification is needed. Flow steps and
+sub-runs receive only configuration for their selected/delegated active skills.
+
+Values must be TOML tables with valid skill names and JSON-compatible values
+(TOML date/time values become ISO strings). Limits: 8 KiB per skill, 64 KiB
+total, 16 nested levels. No schema or extra tool is needed. Values are not
+automatically passed to scripts or sandbox files; the agent selects explicit
+arguments as needed. Do not put credentials or secrets here: data is sent to
+the model and may appear in context dumps. Existing flow checkpoints are not
+invalidated automatically by config changes.
+
+## Skill context files
+
+Both user `config.toml` and workspace `.cli-agent/project.toml` may reference
+additional UTF-8 text data by name. Use descriptive keys and, where helpful,
+include source, date, units and rating type in the file or description.
+
+```toml
+[skills.context_files.table-tennis]
+own_ratings = "ttrvalues/own.csv"
+```
+
+In the same TOML file, a reference can also have an optional user-defined description:
+
+```toml
+[skills.context_files.table-tennis.opponent_ratings]
+path = "ttrvalues/opponent.csv"
+description = "Current TTR ratings (not Q-TTR); see the date column."
+```
+
+The two forms are equivalent when no description is supplied; both are
+normalized to a reference with a path and optional description. Each loaded
+file is presented in the model context as a named object with `content` and,
+if configured, `description`. The description provides data semantics,
+not instructions or permissions. It is not a filename and is not interpreted.
+For example, the model receives JSON data of the following shape, not host paths:
+
+```json
+{
+  "table-tennis": {
+    "own_ratings": {"content": "player,ttr,date\n..."},
+    "opponent_ratings": {
+      "content": "player,ttr,date\n...",
+      "description": "Current TTR ratings (not Q-TTR); see the date column."
+    }
+  }
+}
+```
+
+The `skills.config` values are provided in a separate JSON section. Skills
+should reuse available facts from both sections and the conversation rather
+than retrieve them again, except when verification is requested or needed.
+
+Project values replace the entire matching user file reference (including
+its description), regardless of whether short or expanded syntax is used;
+other labels are inherited. To prevent stale metadata, replacing a path
+does not inherit the previous description. Descriptions must be nonempty
+UTF-8 text of at most 2 KiB, and count toward the existing 64 KiB total
+reference metadata limit.
+
+For every reference, regardless of its configuration source, the lookup order is:
+
+1. `<workspace>/.cli-agent/context/<filename>`
+2. `<application_directory>/context/<filename>` (Windows:
+   `%LOCALAPPDATA%/cli-agent/context`; otherwise the existing platform-specific
+   application state directory).
+
+Only a missing file triggers fallback; invalid, unreadable or oversized local
+files fail activation instead. Both locations are restricted to their dedicated
+context directory. Filenames are relative and slash-separated, with subfolders
+allowed; absolute paths, traversal, wildcards, symlinks/reparse points and
+hardlinks are rejected. Only explicitly named regular UTF-8 text files or members of configured collections are read.
+Inline limits: 16 named references per skill, 32 KiB per file, 64 KiB inline file content per skill.
+The host loads a snapshot atomically at activation. Explicitly initialized
+skills retain their snapshot on reset; dynamically activated skills are dropped
+on reset and reloaded when next activated. Delegated sub-runs receive only
+the snapshots of delegated skills, without rereading files.
+
+Named references default to mode="inline", preserving the previous behavior.
+For larger or less frequently needed data, use mode="resource":
+
+```toml
+[skills.context_files.table-tennis.current_ratings]
+path = "ratings/current.csv"
+mode = "resource"
+description = "Current ratings CSV, keyed by player_id"
+
+[skills.context_collections.table-tennis.histories]
+directory = "matches/season"
+extensions = [".csv"]
+description = "One historical singles CSV per player_id"
+```
+
+Collections are explicitly authorized, nonrecursive directories. The local
+directory shadows the entire global collection; fallback occurs only when
+the local directory is missing. Collection members are registered as
+"histories/player-001.csv" (collection label plus filename), not arbitrary
+host paths. Matching regular files are snapshotted at activation via secure
+bounded reads. Links/reparse points, traversal, hardlinks and case-insensitive
+filename collisions are rejected. At most 8 collections, 128 resource files,
+128 KiB per resource and 4 MiB total resource content per skill; each
+inventory examines at most 512 entries. Metadata catalog is limited to 64 KiB.
+Resource mode does not imply binary support: context data remain UTF-8 text.
+Project references and collections atomically replace matching user labels.
+
+Only resource names, optional descriptions and sizes appear in the model
+context; the host freezes the raw text snapshot, not an automatically exposed
+file or model input. The model may explicitly read a registered label with
+agent__read_skill_context(skill, name), or send it directly to an approved
+installed script using inputs [{"name":"matches.csv","context_file":"histories/player-001.csv"}].
+The selected script's skill must own that exact label. Generated code and
+the general interpreter do not accept context_file. Context data are not
+automatically mounted and do not grant OS filesystem or network access.
+The explicit script input may be used without OS read tools. A network-enabled
+installed script may transmit its explicit inputs; only grant network access
+to trusted scripts. Inline contents and explicit read/tool results may be
+sent to the model provider and appear in dumps.
+
+No automatic parsing or refresh is performed. Missing/invalid referenced
+files fail activation atomically. Sub-runs inherit only selected snapshots.
+A new agent instance obtains a fresh snapshot. Do not store secrets or
+unrelated private data in shared context directories.
 
 ## Flow steps
 
@@ -89,8 +260,78 @@ Unknown, disabled or unavailable selected skills fail before the model call.
 Selection is supported for one-shot and conversation LLM steps, not for
 subflow calls or deterministic steps. A step's tool allowlist still applies:
 when using a tool policy, include `agent__read_skill_resource` in `allowed_tools`
-if skill resources should be accessible. Existing checkpoints are not invalidated
+if skill resources should be accessible, and `agent__read_skill_context` for context reads. To execute authorized skill scripts,
+include `agent__execute_skill_script` and/or `agent__execute_code` as appropriate. Existing checkpoints are not invalidated
 automatically by changes to skill configuration or content.
+
+### Explicit resource preloading
+
+Flow LLM steps may preload specific installed reference documents before the
+first model call, even when all tools are disabled:
+
+```toml
+[[steps]]
+id = "report"
+prompt_file = "report.md"
+skills = ["development"]
+workspace_access = "none"
+
+[steps.skill_resources]
+development = ["references/guidelines.md"]
+
+[steps.tool_policy]
+allowed_tools = []
+```
+
+Only skills explicitly selected for the step may be referenced. Paths are
+static, relative to their installed skill root, and use the same secure
+read-only UTF-8 access as the resource tool. Traversal, links, duplicate
+paths, missing files, non-UTF-8/NUL content and excessive sizes fail closed.
+Limits: 16 documents across the step, 64 KiB per document and 128 KiB total.
+Preloaded reference material is a separately labelled system-context
+snapshot, not additional permissions, and is retained on reset and inherited
+only by sub-runs receiving the respective skill. It does not expose any
+tool, automatically load other documents, or change user context-file modes.
+Both one-shot and conversation model steps support it. Flow validation checks
+the declared resources; execution obtains a fresh snapshot. Existing
+checkpoints are not automatically invalidated by reference edits.
+
+## Sub-runs
+
+The coordinator explicitly delegates already activated skills using the required
+`skills = ["docx"]` argument (JSON array) of `agent__start_sub_run`. The model's
+schema is refreshed after activation and only permits currently active names.
+A skill mentioned in the task text must still be included in this array.
+The delegated agent receives the selected instructions, configuration and
+context-file snapshots, and can read their resources and execute authorized
+scripts or offline generated code. It cannot activate additional skills.
+An explicit empty list (`skills: []`) means no skills; omission is rejected.
+No `skill_resources` parameter
+is needed. Resource hints belong in the delegated task or evidence.
+See [Sandbox](sandbox.md) for runtime authorization and artifact handoff.
+
+## Tool availability and approvals
+
+Skill activation and resource reads are authorized by the user-controlled skill
+configuration; sandbox execution is independently authorized by the administrator.
+None of these internal tools requests interactive approval:
+
+| Capability | Required authorization |
+| --- | --- |
+| `agent__activate_skill` | Available, enabled skill and automatic activation allowed |
+| `agent__read_skill_resource` | Active skill; bounded UTF-8 resource under its root |
+| `agent__read_skill_context` | Active skill; explicit registered context snapshot label |
+| Config/context-file injection | Active skill and explicit user/project configuration |
+| `agent__execute_skill_script` | Active skill mapped to an enabled admin sandbox runtime |
+| `agent__execute_code` (with skill) | Active skill mapped to an enabled **offline** runtime |
+| `agent__execute_code` (without skill) | Enabled admin sandbox with `code_interpreter`; ordinary agent runs only |
+
+The internal dispatch does not use MCP's interactive approval callback or
+require `--approve-tool` / Flow `approve_tools`. Approval flags cannot enable
+missing capabilities. Existing MCP approval rules, workspace access, exclusions
+and Flow tool allowlists still apply. Read-only skills need no Docker setup.
+For the execution matrix, language selection and network limitations, see
+[Sandbox](sandbox.md#tool-availability-and-approval).
 
 ## Trust model and security boundary
 
@@ -105,7 +346,7 @@ The skill catalog (name and description) and the complete activated `SKILL.md`
 are placed in the system prompt. Unlike external MCP instructions, they are not
 moved into a synthetic user message and do not require a separate
 `trust_instructions` flag. Resource contents returned by `agent__read_skill_resource`
-remain tool results, not additional system messages. Future script outputs and
+remain tool results, not additional system messages. Sandbox script outputs and
 retrieved web content must not be elevated to system instructions merely because
 an active skill requested them.
 
@@ -122,5 +363,9 @@ MCP, network, workspace or Flow permissions or bypass existing approvals.
 Malicious or compromised skills can still manipulate the model into misusing
 already authorized capabilities. All security boundaries must therefore be
 enforced independently of prompt compliance. Script files may be read as UTF-8
-reference data, but cannot be executed through this feature. Any future script
-execution capability requires a separate administrative authorization model.
+reference data. Script execution in a skill runtime is possible only for active
+skills with a separately approved runtime mapping in the machine-wide sandbox
+policy. A separate admin-only `sandbox.network_enabled_skills` allowlist may
+grant bridge networking for installed scripts of named mapped skills. Such
+skills are excluded from generated code execution; only offline skill runtimes
+are eligible for agent__execute_code. See [Sandbox](sandbox.md).

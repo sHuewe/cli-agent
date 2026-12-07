@@ -58,7 +58,10 @@ class FlowStep:
     tool_policy: dict[str, Any] | None = None
     system_prompt: FlowSystemPrompt | None = None
     skills: tuple[str, ...] = ()
+    skill_script: dict[str, Any] | None = None
+    skill_context_inventory: dict[str, Any] | None = None
     output_validator: dict[str, Any] | None = None
+    skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

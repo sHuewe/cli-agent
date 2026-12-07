@@ -63,6 +63,17 @@ def _artifact_thread_from_token(token: str) -> str | None:
     return thread_id
 
 
+def skill_status_snapshot(agent: Any) -> dict[str, list[str]]:
+    """Session-local skill names only, never instructions, paths or context."""
+    manager = getattr(agent, "_skills", None)
+    if manager is None:
+        return {"active_skills": [], "available_skills": []}
+    return {
+        "active_skills": sorted(manager.active),
+        "available_skills": sorted(manager.catalog),
+    }
+
+
 @dataclass
 class AgentRun:
     id: str
@@ -568,6 +579,9 @@ class AgentSession:
                 run.emit({"type": "CUSTOM", "name": "tool_status", "value": {
                     "toolCallId": tool_id, "status": str(payload.get("status") or "finished")
                 }})
+            if name == "agent__activate_skill" and payload.get("status") == "success":
+                run.emit({"type": "CUSTOM", "name": "skill_status",
+                          "value": skill_status_snapshot(self.agent)})
 
     async def _send_user_message(self, payload: dict[str, Any]) -> None:
         if self._run is not None and not self._run.done:

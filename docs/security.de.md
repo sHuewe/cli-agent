@@ -148,8 +148,17 @@ zukünftige Skriptausgaben werden nicht zu vertrauenswürdigen Systeminstruktion
 Die aktuelle Freigabe erfolgt über die vom Benutzer kontrollierte globale
 Konfiguration oder eine explizit mit `--config` ausgewählte Ersatzkonfiguration,
 nicht über die maschinenweite Admin-Policy. Die Workspace-`project.toml` darf
-Skills ausschließlich einschränken (`enabled = false` oder eine Liste
-deaktivierter Namen), aber weder aktivieren noch neue Verzeichnisse definieren.
+Skills einschränken (`enabled = false` oder eine Liste deaktivierter Namen)
+und begrenzte Kontextdaten unter `skills.config.<name>` hinterlegen, aber weder
+aktivieren noch neue Verzeichnisse definieren. Projektwerte überschreiben
+Benutzerwerte; sie sind Daten, keine Anweisungen oder Berechtigungen. Nur aktive
+Skills geben ihren Kontext an das Modell, nicht implizit an die Sandbox weiter.
+Beide Konfigurationen können relative UTF-8-Kontextdateien benennen, die nur
+in `.cli-agent/context` des Workspace und danach in `context` des globalen
+Anwendungsverzeichnisses gesucht werden. Der globale Ordner ist ein bewusst
+freigegebener Datenpool für Projekte; private Dateien gehören nicht hinein.
+Begrenzte sichere Lesezugriffe lehnen Links und Pfadtraversierung ab.
+Keine Zugangsdaten oder Geheimnisse in der Skill-Konfiguration speichern.
 Skill-Verzeichnisse dürfen den Workspace nicht überlappen. Nur geprüfte Skills in kontrollierten Verzeichnissen sollten
 installiert werden. Die Freigabe eines Verzeichnisses umfasst auch später
 entdeckte Ergänzungen und Aktualisierungen. Es gibt keine Signaturprüfung
@@ -160,9 +169,10 @@ Dateizugriffsgrenze, nicht die Authentizität der Instruktionen.
 Nutzung bereits gewährter Fähigkeiten bewegen. Instruktionsvertrauen erweitert
 keine MCP-, Netzwerk-, Workspace- oder Flow-Berechtigungen und umgeht keine
 Approvals. Diese Grenzen werden weiterhin unabhängig vom LLM technisch
-durchgesetzt. Skriptausführung wird derzeit nicht unterstützt; eine zukünftige
-Ausführung benötigt eine separate administrative Freigabe. Siehe
-[Agent Skills](skills.md).
+durchgesetzt. Die Ausführung mitgelieferter Skripte und generierten Codes benötigt eine separate maschinenweite
+Sandbox-Freigabe pro Skill-Name und bleibt standardmäßig deaktiviert. Die Freigabe
+ist kein Hash-Pinning eines konkreten Skripts. Netzwerkzugriff für mitgelieferte Skripte erfordert eine separate explizite Admin-Freigabe pro Skill. Siehe [Agent Skills](skills.md)
+und [Sandbox](sandbox.md).
 
 ### Unkontrollierte Tool-Ausführung / MCP-Identität
 
@@ -237,6 +247,30 @@ Der Knowledge-Lauf erhält ausschließlich die beiden internen Read-only-Tools `
 **Problem:** Prompts, Toolargumente, Toolresultate und vollständige Modellkontexte können vertrauliche Daten enthalten und dürfen nicht versehentlich zum Standard-Logging werden.
 
 **Gelöst:** Inhaltliches Logging für Prompts, Toolargumente, Modellnachrichten und Toolresultate ist standardmäßig deaktiviert; Context Dumps sind ebenfalls opt-in. `.cli-agent/`, `.env*` und Logs sind in `.gitignore` ausgeschlossen, und die OS-MCP-Schutzlogik blockiert Lese-/Mutationszugriffe auf diese internen/sensiblen Artefakte. Diagnoseoptionen bleiben bewusst als privilegierte Debug-Funktion dokumentiert.
+
+### Core-Sandbox-Ausführung
+
+Die optionale Core-Sandbox verwendet ausschließlich administrativ freigegebene lokale
+Image-IDs sowie einen vertrauenswürdigen lokalen Docker-Client und -Daemon. Netzwerkzugriff
+ist standardmäßig deaktiviert. Nur explizit zugeordnete Skills in
+`sandbox.network_enabled_skills` erhalten Docker-Bridge-Netzwerkzugriff ausschließlich für
+mitgelieferte Skripte. Netzwerkfähige Skills werden aus dem Tool-Schema für generierten Code
+entfernt und bei Ausführungsversuchen abgelehnt. Der allgemeine Interpreter bleibt offline. Die Host-Allowlisten für
+Modelle, MCP und Web gelten hierfür nicht; interne Dienste können erreichbar sein und
+übergebene Daten können übertragen werden. Bei Bedarf sind externe Netzwerkregeln
+anzuwenden. Host-Netzwerkmodus und Portfreigaben bleiben verboten. Root-Dateisystem read-only, unprivilegierter Benutzer, keine zusätzlichen
+Capabilities oder Host-Bind-Mounts, Ressourcenlimits und Prüfung der effektiven Konfiguration
+vor dem Start. Dateien werden über begrenzte TAR-Snapshots übertragen, Ausgaben als nicht
+vertrauenswürdige Bytes validiert und niemals auf dem Host entpackt. Binäre Ergebnisse bleiben
+als registrierte Artefakte im Speicher; sie verleihen keine Workspace-Schreibberechtigung.
+Workspace-Importe benötigen die aktive OS-Lesefähigkeit und beachten Pfadschutz und Flow-Allowlists.
+Der unabhängige allgemeine Interpreter steht Flows und Sub-Runs nicht zur Verfügung.
+Explizit ausgewählte aktive Skills dürfen mitgelieferte Skripte in ihrer zugeordneten Runtime
+ausführen; generierter Code ist nur für Offline-Skills erlaubt. Sub-Runs erhalten nur die vom Koordinator ausgewählten
+aktiven Skills und importieren registrierte Artefakte aus übergebenen Evidences oder eigenen
+Tool-Ergebnissen. Docker ist keine
+VM-Sicherheitsgrenze; Daemon-/Kernel-Kompromittierung und fehlgeschlagenes Cleanup bleiben
+Restrisiken. Details: [Sandbox](sandbox.md).
 
 ### Docker-/Code-Execution-Angriffsfläche
 

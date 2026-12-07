@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -70,6 +71,10 @@ async def test_two_independent_sessions_reopen_without_shared_access():
 
     service = AgentApiService(factory)
     initial = await service.create()
+    agents[0]._skills = SimpleNamespace(
+        active={"table-tennis": "private instructions"},
+        catalog={"table-tennis": object(), "pdf": object()},
+    )
     registry = BrowserSessionRegistry(service, initial.id)
     origin = "http://127.0.0.1:9191"
     ui = {
@@ -90,6 +95,9 @@ async def test_two_independent_sessions_reopen_without_shared_access():
                 "/ui/bootstrap", headers=_headers(origin=origin), json={}
             )).json()
             assert a["session_id"] == initial.id
+            assert a["active_skills"] == ["table-tennis"]
+            assert a["available_skills"] == ["pdf", "table-tennis"]
+            assert "private instructions" not in json.dumps(a)
             lease_a = a["lease"]
             assert (await client.post(
                 "/ui/bootstrap", headers=_headers(origin=origin), json={}
@@ -107,6 +115,8 @@ async def test_two_independent_sessions_reopen_without_shared_access():
             )
             assert b.status_code == 200
             lease_b = b.json()["lease"]
+            assert b.json()["active_skills"] == []
+            assert b.json()["available_skills"] == []
             assert (await client.post(
                 "/ui/bootstrap", headers=_headers(origin=origin),
                 json={"ticket": ticket},
@@ -122,6 +132,14 @@ async def test_two_independent_sessions_reopen_without_shared_access():
             assert (await client.get(
                 f"/sessions/{b_id}/working-context", headers=_headers(lease_a)
             )).status_code == 403
+
+            # Working-context refresh reflects the actual session state.
+            agents[0]._skills.active["pdf"] = "private PDF instructions"
+            context = (await client.get(
+                f"/sessions/{initial.id}/working-context", headers=_headers(lease_a)
+            )).json()
+            assert context["active_skills"] == ["pdf", "table-tennis"]
+            assert "private PDF instructions" not in json.dumps(context)
 
             # Independent browser tabs communicate via canonical AG-UI.
             runs = await asyncio.gather(

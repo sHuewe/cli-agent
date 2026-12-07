@@ -414,4 +414,4 @@ uv run --frozen python -m pytest
 
 ## Agent Skills
 
-Optional read-only [Agent Skills](docs/skills.md) provide procedural guidance independently of MCP tools. Activate configured skills with `--skill NAME` or let the agent choose them. Script execution is not supported.
+Optional [Agent Skills](docs/skills.md) provide procedural guidance independently of MCP tools. Activate configured skills with `--skill NAME` or let the agent choose them. The separately administrator-authorized [sandbox](docs/sandbox.md) (offline by default, with optional admin-only network grants for installed skill scripts) can execute installed scripts and LLM-generated code in approved runtimes with configured language interpreters. Generated code is restricted to offline runtimes. Active skills can be delegated explicitly to sub-runs. User and project configuration can supply named values and text context files, loaded on activation. Docker is optional; skills remain read-only by default. See [Skill configuration and approvals](docs/skills.md) and the [sandbox execution matrix](docs/sandbox.md#tool-availability-and-approval) for setup, language selection and tool availability.

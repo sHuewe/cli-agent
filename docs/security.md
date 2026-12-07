@@ -92,8 +92,15 @@ Web content and any future script output are not trusted system instructions.
 
 The current configuration is user-controlled (default global configuration or
 an explicit `--config` replacement), not machine-wide admin policy. The workspace
-`project.toml` can only restrict skills (`enabled = false` or a list of disabled
-names), never enable them or select new roots. Roots must not overlap the workspace.
+`project.toml` can restrict skills (`enabled = false` or a list of disabled
+names) and supply bounded `skills.config.<name>` context data, but never enable
+skills or select new roots. Project context overrides user context and is data,
+not instructions or permissions; only active skills expose it to the model,
+never implicitly to the sandbox. Both configurations can also name relative
+UTF-8 context files, resolved only inside workspace `.cli-agent/context` and
+then the application directory's `context` folder. This global folder is an
+opt-in pool of model-visible data for projects; keep private files and secrets
+outside it. Secure bounded reads reject links and traversal. Do not store secrets in skill context. Roots must not overlap the workspace.
 Only reviewed skills in controlled directories should be installed; an enabled
 root trusts subsequently discovered additions and updates as well. There is
 no signature or content-hash pinning. Filesystem containment and bounded reads
@@ -103,8 +110,11 @@ protect the access boundary, not the authenticity of instructions.
 into using already granted capabilities. Instruction trust does not authorize
 additional MCP tools, network destinations, workspace access, Flow capabilities
 or approval bypasses. Those boundaries remain independently enforced.
-There is currently no skill script execution; any future execution requires
-a separate administrative authorization model. See [Agent Skills](skills.md).
+Execution of installed scripts and generated code for a skill requires a separate machine-wide sandbox runtime mapping.
+It remains disabled by default; see [Agent Skills](skills.md) and [Sandbox](sandbox.md).
+The mapping authorizes installed scripts and, for offline skills, generated code,
+not a pinned script hash or additional workspace/network permissions. Network access
+for installed scripts requires a separate explicit per-skill admin grant.
 
 ### Tool execution and MCP identity
 
@@ -159,6 +169,27 @@ The isolated PDF parser receives a minimal environment allowlist and `PYTHONSAFE
 ### Logging, dumps and local artifacts
 
 Prompt, tool argument, tool result, model-message logging and full context dumps are disabled by default. `.cli-agent/`, `.env*` and logs are Git-ignored; OS MCP protections deny access/mutation for these internal/sensitive artifacts. Diagnostic options intentionally remain privileged and may expose confidential data.
+
+### Core sandbox execution
+
+The optional Core sandbox is administrator-authorized and shares a generic byte-oriented
+execution interface across installed scripts and generated code. Images must be pinned
+local IDs; the Docker executable and daemon are local and trusted. Network is none by default; only explicitly mapped skills listed in
+`sandbox.network_enabled_skills` may use Docker bridge networking (installed scripts only).
+Network-enabled skills are excluded from generated code tool schemas and rejected at execution.
+The general interpreter remains offline. Bridge access is not constrained by model/MCP/web
+host allowlists and may reach internal services or transmit supplied data; apply external
+network controls as needed. No host network mode or port publishing is allowed.
+Root filesystem read-only, user non-root, capabilities dropped, no arbitrary host mounts,
+resource limits enforced and effective container configuration verified before execution.
+Explicit file snapshots are transferred by bounded TAR; outputs are parsed as untrusted bytes
+without host extraction. Registered binary artifacts remain in memory and do not imply
+workspace write permission. Workspace imports require the existing active OS read capability,
+protected-path checks and flow allowlists. The independent general interpreter is not exposed in flows or sub-runs. Explicitly
+selected active skills can use their mapped runtime for installed scripts and, if offline,
+for generated code; the same isolation boundary applies. Sub-runs receive only coordinator-selected active skills,
+with registered artifact inputs scoped to selected evidence and newly produced results. Container isolation is not a VM boundary; daemon/kernel compromise and cleanup
+failure are residual risks. See [Sandbox](sandbox.md) for the full contract.
 
 ### Docker/code execution
 

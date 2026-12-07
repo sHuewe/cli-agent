@@ -16,7 +16,8 @@ from cli_agent.context.agent_knowledge import (
 )
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
-from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run
+from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
+from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run, sub_run_tool
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.evidence_state import EvidenceError
@@ -151,9 +152,25 @@ async def run_model_loop(
                 })
         offered_tools = tools
         if phase in {"main", "sub"}:
-            offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES]
-            if phase == "main" and hasattr(agent, "_skill_tools"):
-                offered_tools.extend(agent._skill_tools())
+            offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES]
+            if phase in {"main", "sub"} and hasattr(agent, "_skill_tools"):
+                dynamic = agent._skill_tools()
+                # Sub-runs use the immutable explicitly delegated skill scope.
+                if phase == "sub":
+                    allowed = {t["function"]["name"] for t in tools}
+                    dynamic = [t for t in dynamic if t["function"]["name"] in allowed]
+                offered_tools.extend(dynamic)
+                # A skill may have been activated only in the preceding call.
+                if (phase == "main" and any(t["function"]["name"] in SANDBOX_TOOL_NAMES for t in dynamic)
+                        and agent._tool_is_enabled(PUBLISH_TOOL_NAME)
+                        and not any(t["function"]["name"] == PUBLISH_TOOL_NAME for t in offered_tools)):
+                    from cli_agent.platform.artifact_publication import PUBLISH_TOOL
+                    offered_tools.append(PUBLISH_TOOL)
+        if phase == "main":
+            # The active skills can change after the initial tool list is
+            # assembled, e.g. through agent__activate_skill.
+            offered_tools = [sub_run_tool(agent) if t["function"]["name"] == START_SUB_RUN else t
+                             for t in offered_tools]
         if phase in {"main", "sub"}:
             knowledge_limit = getattr(agent, "max_additional_knowledge_calls", 2)
             knowledge_exhausted = getattr(agent, "_knowledge_reentry_calls", 0) >= knowledge_limit
@@ -502,7 +519,7 @@ async def run_model_loop(
         if tool_calls and phase in {"main", "sub"}:
             # Internal calls bypass the MCP router. Enforce project capability
             # flags even for hallucinated or stale tool calls.
-            disabled = set(SKILL_TOOL_NAMES) - {t["function"]["name"] for t in offered_tools}
+            disabled = set(SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES) - {t["function"]["name"] for t in offered_tools}
             if not getattr(agent, "_evidence_enabled", True):
                 disabled.update({PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME,
                                  UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, START_SUB_RUN})

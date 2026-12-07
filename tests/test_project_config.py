@@ -243,6 +243,7 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
     asyncio.run(execute_sub_run(agent, {
         "task": "Inspect only one small time-series dataset and report its coverage.",
+        "skills": [],
     }))
     assert len(seen) == 1
     assert "You are a project analyst." in seen[0]

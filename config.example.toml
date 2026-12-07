@@ -42,6 +42,36 @@ timeout = 120
 # context_length = 262144
 
 # -----------------------------------------------------------------------------
+# Optional Agent Skills (user config; project config may restrict and add context)
+# -----------------------------------------------------------------------------
+# [skills]
+# enabled = true
+# paths = ["C:/dev/agent-skills"] # absolute roots, disjoint from workspace
+# disabled = ["example-skill"]
+# In .cli-agent/project.toml, [skills] may only set enabled = false,
+# add disabled names, or define the following per-skill context tables.
+# [skills.config.table-tennis]
+# club = "Example club"
+# association = "WTTV"
+# club_number = "12345"
+# default_team = "2"
+# [skills.config.table-tennis.teams."2"]
+# name = "Erwachsene II (4er)"
+# season = "26--27"
+# [skills.config.table-tennis.teams."3"]
+# name = "Erwachsene III (4er)"
+# season = "26--27"
+# [skills.context_files.table-tennis]
+# own_ratings = "ttrvalues/own.csv"
+# [skills.context_files.table-tennis.opponent_ratings]
+# path = "ttrvalues/opponent.csv"
+# description = "Current TTR ratings, not Q-TTR; see date column."
+# Context filenames are relative to workspace/.cli-agent/context first,
+# then the application directory's context/ folder. Contents go to the
+# model on activation, not automatically to scripts. Never store secrets.
+# Sandbox execution and installed-script network access are admin-only.
+#
+# -----------------------------------------------------------------------------
 # Optional MCP servers
 # -----------------------------------------------------------------------------
 

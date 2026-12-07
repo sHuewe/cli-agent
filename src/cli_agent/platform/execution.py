@@ -100,6 +100,7 @@ class OneShotRunOptions:
     system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     initial_skills: tuple[str, ...] = ()
     automatic_skills: bool = True
+    skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
 
@@ -136,6 +137,7 @@ class ConversationRunOptions:
     system_prompt_layers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     initial_skills: tuple[str, ...] = ()
     automatic_skills: bool = True
+    skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
 
@@ -720,8 +722,11 @@ def prepare_agent(
         **({"sdk_configless": True} if project_config is not None else {}),
         **({"skills": config.skills, "initial_skills": options.initial_skills}
            if config.skills.enabled or options.initial_skills else {}),
+        **({"skill_resources": options.skill_resources} if options.skill_resources else {}),
+        **({"sandbox_policy": policy.sandbox} if getattr(getattr(policy, "sandbox", None), "enabled", False) else {}),
         **({"automatic_skills": False}
-           if not options.automatic_skills and (config.skills.enabled or options.initial_skills) else {}),
+           if not options.automatic_skills and (config.skills.enabled or options.initial_skills
+               or getattr(getattr(policy, "sandbox", None), "enabled", False)) else {}),
     )
     agent.telemetry_config = config.telemetry
     return PreparedAgent(

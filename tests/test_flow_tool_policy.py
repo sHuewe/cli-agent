@@ -176,7 +176,7 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
         })
 
     monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_loop)
-    result = asyncio.run(execute_sub_run(agent, {"task": "Inspect the selected artifact only"}))
+    result = asyncio.run(execute_sub_run(agent, {"task": "Inspect the selected artifact only", "skills": []}))
     assert result["status"] == "partial"
     names = {entry["function"]["name"] for entry in captured[0]}
     assert names <= permitted

@@ -695,6 +695,27 @@ def test_run_reports_loaded_project_config_at_startup(
         assert "Projekt-Konfiguration:" not in output
 
 
+@pytest.mark.parametrize("enabled,selected,expected", [
+    (False, [], "(deaktiviert)"),
+    (True, [], "(automatische Auswahl)"),
+    (True, ["table-tennis", "table-tennis"], "table-tennis (Startauswahl)"),
+])
+def test_run_reports_skill_start_selection(tmp_path, monkeypatch, capsys, enabled, selected, expected):
+    from cli_agent.settings.config import SkillsConfig
+    config = AppConfig(skills=SkillsConfig(enabled=enabled))
+    monkeypatch.setattr(cli_module, "load_config", lambda _path, **kwargs: config)
+    monkeypatch.setattr(cli_module, "load_admin_config", lambda: AdminConfig())
+
+    async def fake_run_once(_options, *, dependencies=None):
+        return SimpleNamespace(answer="ok", usage="tokens", web_context_statuses=())
+
+    monkeypatch.setattr(cli_module, "run_once", fake_run_once)
+    args = build_parser().parse_args(["--workspace", str(tmp_path),
+        *[arg for name in selected for arg in ("--skill", name)], "hello"])
+    asyncio.run(cli_module.run(args))
+    assert f"Skills: {expected}" in capsys.readouterr().out
+
+
 def test_run_project_config_startup_path_is_sanitized(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

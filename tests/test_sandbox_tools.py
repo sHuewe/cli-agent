@@ -1,0 +1,589 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from dataclasses import replace
+
+import pytest
+
+from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
+from cli_agent.runtime.agent import CliAgent
+from cli_agent.runtime.sandbox_tools import (
+    EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, SandboxInputError, SandboxTools, snapshot_skill,
+)
+from cli_agent.runtime.skills import ACTIVATE_SKILL
+from cli_agent.sandbox.runtime import ExecutionResult, SandboxError
+from cli_agent.security.mcp_result_artifacts import ArtifactError, McpResultArtifacts
+from cli_agent.settings.config import SkillsConfig
+from cli_agent.settings.sandbox_config import RuntimeConfig, SandboxConfig
+
+RUNTIME = RuntimeConfig("python", "sha256:" + "a" * 64)
+POLICY = SandboxConfig(True, (RUNTIME,), (("pdf", "python"),), "python")
+
+
+def fixture_skill(tmp_path):
+    root = tmp_path / "skills"
+    skill = root / "pdf"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "assets").mkdir()
+    (skill / "SKILL.md").write_text("---\nname: pdf\ndescription: Process PDFs.\n---\nUse scripts/run.py.", encoding="utf-8")
+    (skill / "scripts" / "run.py").write_text("print('done')", encoding="utf-8")
+    (skill / "assets" / "template.bin").write_bytes(b"\xff\x00")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    return root, skill, workspace
+
+
+class FakeRuntime:
+    def __init__(self):
+        self.calls = []
+
+    async def execute(self, runtime, argv, files):
+        self.calls.append((runtime, argv, dict(files)))
+        return ExecutionResult(0, "done", "", {"report.pdf": b"\x00\xff"})
+
+
+class Model:
+    model = "test"
+    base_url = "test://model"
+
+    def __init__(self):
+        self.seen = []
+
+    async def chat(self, messages, tools, **kwargs):
+        self.seen.append((messages, tools))
+        return {"role": "assistant", "content": "Done"}
+
+
+def tool_names(tools):
+    return {tool["function"]["name"] for tool in tools}
+
+
+def test_memory_artifacts_are_session_owned_and_publishable(tmp_path):
+    first = McpResultArtifacts(tmp_path, ())
+    second = McpResultArtifacts(tmp_path, ())
+    ref = first.save_binary_batch({"test.bin": b"\xff\x00"})["test.bin"]
+    assert first.read_registered(ref) == b"\xff\x00"
+    assert not (tmp_path / ".cli-agent").exists()
+    _, published = register_artifact(first, ref, "test.bin")
+    assert published.path == ref
+    with pytest.raises(ArtifactError):
+        second.read_registered(ref)
+    first.cleanup()
+    with pytest.raises(ArtifactError):
+        first.read_registered(ref)
+
+
+@pytest.mark.asyncio
+async def test_skill_activation_authorization_and_artifact_chaining(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)), sandbox_policy=POLICY)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    assert EXECUTE_SKILL_SCRIPT not in tool_names(agent._skill_tools())
+    assert EXECUTE_CODE in tool_names(agent._skill_tools())
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
+            {"skill": "pdf", "script": "scripts/run.py", "args": []})
+    agent._skills.activate("pdf")
+    assert EXECUTE_SKILL_SCRIPT in tool_names(agent._skill_tools())
+    assert "Use the authorized sandbox tool" in agent._skill_prompt_section()
+    result = json.loads(await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
+        {"skill": "pdf", "script": "scripts/run.py", "args": ["--input", "/work/input/data.json"],
+         "inputs": [{"name": "data.json", "text": "{}"}]}))
+    runtime, argv, files = fake.calls[-1]
+    assert runtime == RUNTIME
+    assert argv == [RUNTIME.interpreter, "-B", "-u", "/work/skill/scripts/run.py", "--input", "/work/input/data.json"]
+    assert files["skill/assets/template.bin"] == b"\xff\x00"
+    assert files["input/data.json"] == b"{}"
+    ref = result["artifacts"][0]["artifact"]
+    assert agent._result_artifacts.read_registered(ref) == b"\x00\xff"
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+        {"code": "print(1)", "language": "python", "inputs": [{"name": "report.pdf", "artifact": ref}]})
+    assert fake.calls[-1][2]["input/report.pdf"] == b"\x00\xff"
+    assert not (workspace / ".cli-agent").exists()
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_network_grant_is_only_for_selected_active_skill(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    other = root / "docx"
+    (other / "scripts").mkdir(parents=True)
+    (other / "SKILL.md").write_text("---\nname: docx\ndescription: Process documents.\n---\nUse scripts/run.py.", encoding="utf-8")
+    (other / "scripts" / "run.py").write_text("print('done')", encoding="utf-8")
+    policy = replace(POLICY, skills=(("pdf", "python"), ("docx", "python")),
+                     network_enabled_skills=("pdf",))
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)), sandbox_policy=policy)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+            {"skill": "pdf", "language": "python", "code": "print(1)"})
+    agent._skills.activate("pdf")
+    agent._skills.activate("docx")
+    for skill in ("pdf", "docx"):
+        await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
+            {"skill": skill, "script": "scripts/run.py", "args": []})
+        assert fake.calls[-1][0].network_enabled is (skill == "pdf")
+        if skill == "pdf":
+            with pytest.raises(SandboxError, match="network-enabled"):
+                await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+                    {"skill": skill, "language": "python", "code": "print(1)"})
+        else:
+            await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+                {"skill": skill, "language": "python", "code": "print(1)"})
+            assert not fake.calls[-1][0].network_enabled
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+        {"language": "python", "code": "print(1)"})
+    assert fake.calls[-1][0].network_enabled is False
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+            {"skill": "docx", "language": "python", "code": "print(1)", "network_enabled": True})
+    assert len(fake.calls) == 4
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_mcp_metadata_artifact_can_be_consumed_without_model_roundtrip(tmp_path):
+    agent = CliAgent(tmp_path, Model(), (), sandbox_policy=POLICY)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    ref = agent._result_artifacts.save("large dataset", structured=False)
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+        "code": "print(1)", "language": "python", "inputs": [{"name": "dataset.txt", "artifact": ref}],
+    })
+    assert fake.calls[-1][2]["input/dataset.txt"] == b"large dataset"
+    await agent.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [
+    {"code": "print(1)", "language": "python", "runtime": "other"},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "../x", "text": "x"}]},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "x", "text": "x", "artifact": "bad"}]},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "x", "workspace_path": "private.txt"}]},
+    {"code": "print(1)", "language": "python", "inputs": [{"name": "x", "text": "x"}, {"name": "x", "text": "y"}]},
+])
+async def test_input_validation_precedes_execution(tmp_path, arguments):
+    agent = CliAgent(tmp_path, Model(), (), sandbox_policy=POLICY)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, arguments)
+    assert not fake.calls
+
+
+@pytest.mark.asyncio
+async def test_workspace_import_checks_os_permissions_and_exclusions(tmp_path):
+    from cli_agent.settings.config import McpServerConfig
+
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"\x00\xff")
+    protected = tmp_path / "protected.bin"
+    protected.write_bytes(b"private")
+    config = McpServerConfig(name="os", command="unused", built_in=True,
+                             literal_args=("--protected-path", str(protected)))
+    agent = CliAgent(tmp_path, Model(), (config,), workspace_access="read", sandbox_policy=POLICY)
+    agent._active_servers.add("os")
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
+    assert SandboxTools._workspace_input(agent, "source.bin", 100) == b"\x00\xff"
+    with pytest.raises((ValueError, RuntimeError)):
+        SandboxTools._workspace_input(agent, "protected.bin", 100)
+    agent._disabled_tools.add("os__read_file")
+    with pytest.raises(SandboxError):
+        SandboxTools._workspace_input(agent, "source.bin", 100)
+
+
+@pytest.mark.asyncio
+async def test_flow_explicit_skills_no_general_interpreter(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    model = Model()
+    agent = CliAgent(workspace, model, (), sandbox_policy=POLICY,
+                     skills=SkillsConfig(True, (root,)), automatic_skills=False)
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+    assert not tool_names(model.seen[0][1])
+    model = Model()
+    agent = CliAgent(workspace, model, (), sandbox_policy=POLICY,
+                     skills=SkillsConfig(True, (root,)), initial_skills=("pdf",),
+                     automatic_skills=False, tool_allowlist=(EXECUTE_SKILL_SCRIPT,))
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+    assert tool_names(model.seen[0][1]) == {EXECUTE_SKILL_SCRIPT}
+
+
+@pytest.mark.asyncio
+async def test_model_loop_executes_python_and_offers_publication_without_mcp(tmp_path):
+    class CallingModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((messages, tools))
+            if len(self.seen) == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "run", "type": "function", "function": {
+                        "name": EXECUTE_CODE, "arguments": {"code": "print(1)", "language": "python"},
+                    }},
+                ]}
+            return {"role": "assistant", "content": "Done"}
+
+    model = CallingModel()
+    agent = CliAgent(tmp_path, model, (), sandbox_policy=POLICY)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+        assert len(fake.calls) == 1
+        assert {EXECUTE_CODE, PUBLISH_TOOL_NAME} <= tool_names(model.seen[0][1])
+        assert any('"artifacts"' in m.get("content", "") for m in model.seen[1][0])
+
+
+@pytest.mark.asyncio
+async def test_script_validation_feedback_and_runtime_redaction(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+
+    class CallingModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((list(messages), tools))
+            requests = [
+                {"skill": "pdf", "script": "run.py", "args": []},
+                {"skill": "pdf", "script": "../private.py", "args": []},
+                {"skill": "pdf", "script": "scripts/missing.py", "args": []},
+                {"skill": "pdf", "script": "scripts/run.py", "args": [],
+                 "inputs": [{"name": "a", "text": "x", "artifact": "bad"}]},
+                {"skill": "pdf", "script": "scripts/run.py", "args": []},
+            ]
+            if len(self.seen) <= len(requests):
+                index = len(self.seen) - 1
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"run-{index}", "type": "function", "function": {
+                        "name": EXECUTE_SKILL_SCRIPT, "arguments": requests[index],
+                    }},
+                ]}
+            return {"role": "assistant", "content": "Done"}
+
+    class BrokenRuntime(FakeRuntime):
+        async def execute(self, runtime, argv, files):
+            self.calls.append((runtime, argv, files))
+            raise SandboxError("Private host path /private/host/secret")
+
+    model = CallingModel()
+    agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)),
+                     initial_skills=("pdf",), sandbox_policy=POLICY)
+    fake = BrokenRuntime()
+    agent._sandbox_tools.runtime = fake
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+        assert len(fake.calls) == 1
+        tool = next(t for t in model.seen[0][1] if t["function"]["name"] == EXECUTE_SKILL_SCRIPT)
+        assert "INCLUDING the scripts/ prefix" in tool["function"]["parameters"]["properties"]["script"]["description"]
+        responses = {m["tool_call_id"]: m["content"] for m in model.seen[-1][0]
+                     if m.get("role") == "tool" and "tool_call_id" in m}
+        assert "include the scripts/ prefix" in responses["run-0"]
+        assert "safe relative path" in responses["run-1"]
+        assert "No such installed script" in responses["run-2"]
+        assert "exactly one" in responses["run-3"]
+        assert responses["run-4"] == "Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
+        assert "secret" not in responses["run-4"]
+
+
+def test_skill_snapshot_rejects_symlink(tmp_path):
+    _, skill, workspace = fixture_skill(tmp_path)
+    secret = workspace / "secret.txt"
+    secret.write_text("private", encoding="utf-8")
+    try:
+        (skill / "assets" / "secret.txt").symlink_to(secret)
+    except OSError:
+        pytest.skip("Symlinks not available")
+    with pytest.raises(SandboxError):
+        snapshot_skill(skill)
+
+
+
+@pytest.mark.asyncio
+async def test_skill_runtime_authorizes_generated_javascript_without_general_interpreter(tmp_path):
+    root, skill, workspace = fixture_skill(tmp_path)
+    (skill / "scripts" / "render.js").write_text("console.log('doc')", encoding="utf-8")
+    office = RuntimeConfig("office", RUNTIME.image,
+                           interpreters=(("python", "/usr/local/bin/python"), ("javascript", "/usr/bin/node")))
+    policy = SandboxConfig(True, (office,), (("pdf", "office"),))
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)), sandbox_policy=policy)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    assert EXECUTE_CODE not in tool_names(agent._skill_tools())
+    agent._skills.activate("pdf")
+    assert EXECUTE_CODE in tool_names(agent._skill_tools())
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+        "skill": "pdf", "language": "javascript", "code": "console.log('hello')",
+    })
+    config, argv, files = fake.calls[-1]
+    assert config == office
+    assert argv == ["/usr/bin/node", "/work/main.cjs"]
+    assert files["main.cjs"] == b"console.log('hello')"
+    assert files["skill/assets/template.bin"] == b"\xff\x00"
+    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
+        "skill": "pdf", "script": "scripts/render.js", "args": [],
+    })
+    assert fake.calls[-1][1] == ["/usr/bin/node", "/work/skill/scripts/render.js"]
+    for arguments in (
+        {"language": "javascript", "code": "1"},
+        {"skill": "pdf", "language": "bash", "code": "true"},
+        {"skill": "other", "language": "javascript", "code": "1"},
+    ):
+        with pytest.raises(SandboxError):
+            await agent._sandbox_tools.call(agent, EXECUTE_CODE, arguments)
+    assert len(fake.calls) == 2
+
+
+def tool_call(name, arguments, call_id):
+    return {"role": "assistant", "content": "", "tool_calls": [
+        {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}},
+    ]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code", [0, 3])
+async def test_delegated_skill_sandbox_outcome_becomes_evidence(tmp_path, exit_code):
+    from cli_agent.state.sub_runs import execute_sub_run
+    from cli_agent.runtime.skills import READ_SKILL_RESOURCE
+
+    root, skill, workspace = fixture_skill(tmp_path)
+    other = root / "other"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: other\ndescription: Other skill.\n---\nOther secret guidance.", encoding="utf-8")
+
+    class ResultRuntime(FakeRuntime):
+        async def execute(self, runtime, argv, files):
+            self.calls.append((runtime, argv, dict(files)))
+            return ExecutionResult(exit_code, "done", "", {"report.pdf": b"\x00\xff"} if not exit_code else {})
+
+    class ChildModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((messages, tools))
+            offered = tool_names(tools)
+            assert {EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, READ_SKILL_RESOURCE, "agent__add_evidence"} <= offered
+            assert ACTIVATE_SKILL not in offered
+            assert "agent__start_sub_run" not in offered and PUBLISH_TOOL_NAME not in offered
+            assert "Use scripts/run.py." in messages[0]["content"]
+            assert "Other secret guidance." not in messages[0]["content"]
+            assert "Available skills (activate" not in messages[0]["content"]
+            if len(self.seen) == 1:
+                return tool_call(EXECUTE_CODE, {"skill": "pdf", "language": "python", "code": "print(1)"}, "run-child")
+            if len(self.seen) == 2:
+                result = next(json.loads(m["content"]) for m in messages if m.get("tool_call_id") == "run-child")
+                assert result["exit_code"] == exit_code
+                return tool_call("agent__add_evidence", {
+                    "id": "document-result", "type": "observation",
+                    "statement": "Verified document creation outcome: exit " + str(exit_code),
+                    "source_refs": [result["source_ref"]],
+                }, "save-child")
+            return {"role": "assistant", "content": json.dumps({
+                "status": "partial" if exit_code else "completed",
+                "summary": "Document outcome verified", "evidence_ids": ["document-result"],
+                "confidence": "high", "uncertainties": [],
+            })}
+
+    model = ChildModel()
+    agent = CliAgent(workspace, model, (), sandbox_policy=POLICY,
+                     skills=SkillsConfig(True, (root,)), initial_skills=("pdf", "other"))
+    fake = ResultRuntime()
+    agent._sandbox_tools.runtime = fake
+    parent_manager, parent_sandbox, parent_state = agent._skills, agent._sandbox_tools, agent._evidence_state
+    async with agent:
+        result = await execute_sub_run(agent, {"task": "Create a document and verify its execution outcome", "skills": ["pdf"]})
+        assert result["evidence_ids"] == ["document-result"]
+        assert agent._skills is parent_manager and agent._sandbox_tools is parent_sandbox
+        assert agent._evidence_state is parent_state and not hasattr(agent, "_sub_run_artifact_refs")
+        assert set(agent._skills.active) == {"pdf", "other"}
+        evidence = parent_state.evidences["document-result"]
+        assert evidence["tool_calls"][0]["sandbox_exit_code"] == exit_code
+        source_artifacts = parent_state.model_snapshot().get("source_artifacts", {})
+        if not exit_code:
+            entry = next(iter(source_artifacts.values()))["artifacts"][0]
+            assert agent._result_artifacts.read_registered(entry["artifact"]) == b"\x00\xff"
+            _, published = register_artifact(agent._result_artifacts, entry["artifact"], "report.pdf")
+            assert published.filename == "report.pdf"
+            parent_state.begin_task()
+            assert not parent_state.model_snapshot().get("source_artifacts")
+        else:
+            assert not source_artifacts
+
+
+@pytest.mark.asyncio
+async def test_sub_run_rejects_unactivated_and_does_not_inherit_skills(tmp_path, monkeypatch):
+    from cli_agent.state.sub_runs import execute_sub_run
+    root, _, workspace = fixture_skill(tmp_path)
+    agent = CliAgent(workspace, Model(), (), sandbox_policy=POLICY, skills=SkillsConfig(True, (root,)))
+    with pytest.raises(ValueError, match="already be active"):
+        await execute_sub_run(agent, {"task": "Create a document from provided input", "skills": ["pdf"]})
+    agent._skills.activate("pdf")
+    parent = agent._skills
+    async def child_loop(child, **kwargs):
+        assert not child._skills.active
+        assert not child._skills.automatic_activation
+        assert not set(tool_names(kwargs["tools"])) & {EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, ACTIVATE_SKILL}
+        return json.dumps({"status": "blocked", "summary": "No assigned skills",
+                           "evidence_ids": [], "confidence": "high", "uncertainties": []})
+    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    with pytest.raises(ValueError, match="skills is required"):
+        await execute_sub_run(agent, {"task": "Create a document from provided input"})
+    await execute_sub_run(agent, {"task": "Create a document from provided input", "skills": []})
+    assert agent._skills is parent and "pdf" in parent.active
+
+
+@pytest.mark.asyncio
+async def test_sub_run_schema_refreshes_after_skill_activation(tmp_path):
+    from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_TOOL
+    root, _, workspace = fixture_skill(tmp_path)
+    other = root / "other"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: other\ndescription: Other skill.\n---\nOther guidance.", encoding="utf-8")
+
+    class ActivatingModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((list(messages), tools))
+            if len(self.seen) == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "activate", "type": "function", "function": {
+                        "name": ACTIVATE_SKILL, "arguments": {"name": "pdf"},
+                    }},
+                ]}
+            return {"role": "assistant", "content": "Done"}
+
+    def schema(tools):
+        return next(t["function"]["parameters"] for t in tools
+                    if t["function"]["name"] == START_SUB_RUN)
+
+    model = ActivatingModel()
+    agent = CliAgent(workspace, model, (), sandbox_policy=POLICY,
+                     skills=SkillsConfig(True, (root,)))
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+        before, after = [schema(tools) for _, tools in model.seen[:2]]
+        assert "skills" in before["required"] and "skills" in after["required"]
+        assert before["properties"]["skills"]["maxItems"] == 0
+        assert "enum" not in before["properties"]["skills"]["items"]
+        assert after["properties"]["skills"]["items"]["enum"] == ["pdf"]
+        assert after["properties"]["skills"]["maxItems"] == 1
+        assert "enum" not in SUB_RUN_TOOL["function"]["parameters"]["properties"]["skills"]["items"]
+        assert schema(agent._model_tools())["properties"]["skills"]["items"]["enum"] == ["pdf"]
+        agent._skills.reset()
+        assert schema(agent._model_tools())["properties"]["skills"]["maxItems"] == 0
+
+
+@pytest.mark.asyncio
+async def test_sub_run_artifact_scope_accepts_only_selected_evidence_and_new_outputs(tmp_path, monkeypatch):
+    from cli_agent.state.sub_runs import execute_sub_run
+    root, _, workspace = fixture_skill(tmp_path)
+    agent = CliAgent(workspace, Model(), (), sandbox_policy=POLICY,
+                     skills=SkillsConfig(True, (root,)), initial_skills=("pdf",))
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    store = agent._result_artifacts
+    refs = store.save_binary_batch({"allowed.txt": b"a", "private.txt": b"b"})
+    state = agent._evidence_state
+    for i, (name, ref) in enumerate(refs.items(), 1):
+        source = state.register_result("call-" + str(i), tool_name=EXECUTE_CODE, sandbox_exit_code=0,
+            sandbox_artifacts=[{"name": name, "artifact": ref, "size": 1}])
+        state.add_evidence({"id": "e-" + str(i), "type": "observation", "statement": name, "source_refs": [source]})
+    async def child_loop(child, **kwargs):
+        assert child._sub_run_artifact_refs == {refs["allowed.txt"]}
+        with pytest.raises(SandboxError, match="not delegated"):
+            await child._sandbox_tools.call(child, EXECUTE_CODE, {"skill": "pdf", "language": "python", "code": "1",
+                "inputs": [{"name": "private.txt", "artifact": refs["private.txt"]}]})
+        assert "call-2" not in child._evidence_state.tool_results
+        result = json.loads(await child._sandbox_tools.call(child, EXECUTE_CODE, {
+            "skill": "pdf", "language": "python", "code": "1",
+            "inputs": [{"name": "allowed.txt", "artifact": refs["allowed.txt"]}]}))
+        assert fake.calls[-1][2]["input/allowed.txt"] == b"a"
+        assert result["artifacts"][0]["artifact"] in child._sub_run_artifact_refs
+        return json.dumps({"status": "blocked", "summary": "Scope verified",
+                           "evidence_ids": [], "confidence": "high", "uncertainties": []})
+    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    await execute_sub_run(agent, {"task": "Process explicitly delegated input artifact", "skills": ["pdf"], "evidence_ids": ["e-1"]})
+    assert not hasattr(agent, "_sub_run_artifact_refs")
+    assert store.read_registered(refs["private.txt"]) == b"b"
+
+
+def test_execution_tools_advertise_only_eligible_skills_and_languages():
+    online = RuntimeConfig("online", RUNTIME.image,
+                           interpreters=(("bash", "/bin/bash"),))
+    offline = RuntimeConfig("office", RUNTIME.image,
+                            interpreters=(("javascript", "/usr/bin/node"),))
+    policy = SandboxConfig(True, (RUNTIME, online, offline),
+                           (("tt", "online"), ("docx", "office")), "python",
+                           network_enabled_skills=("tt",))
+    sandbox = SandboxTools(policy, runtime=FakeRuntime())
+    tools = {t["function"]["name"]: t["function"] for t in sandbox.tools({"tt": "", "docx": ""})}
+    script = tools[EXECUTE_SKILL_SCRIPT]
+    code = tools[EXECUTE_CODE]
+    assert script["parameters"]["properties"]["skill"]["enum"] == ["docx", "tt"]
+    assert script["parameters"]["properties"]["language"]["enum"] == ["bash", "javascript"]
+    assert "docx: javascript" in script["description"]
+    assert "tt: bash" in script["description"]
+    assert code["parameters"]["properties"]["skill"]["enum"] == ["docx"]
+    assert code["parameters"]["properties"]["language"]["enum"] == ["javascript", "python"]
+    assert "docx: javascript" in code["description"]
+    assert "General (omit skill): python" in code["description"]
+    assert "tt: bash" not in code["description"]
+    assert "skill" not in code["parameters"]["required"]
+    general_only = next(t["function"] for t in sandbox.tools({"tt": ""})
+                        if t["function"]["name"] == EXECUTE_CODE)
+    assert "skill" not in general_only["parameters"]["properties"]
+    assert general_only["parameters"]["properties"]["language"]["enum"] == ["python"]
+    no_general = SandboxTools(replace(policy, code_interpreter=None), runtime=FakeRuntime())
+    assert tool_names(no_general.tools({"tt": ""})) == {EXECUTE_SKILL_SCRIPT}
+    assert tool_names(no_general.tools({})) == set()
+    code_only_skill = next(t["function"] for t in no_general.tools({"docx": "", "tt": ""})
+                           if t["function"]["name"] == EXECUTE_CODE)
+    assert "skill" in code_only_skill["parameters"]["required"]
+    assert code_only_skill["parameters"]["properties"]["skill"]["enum"] == ["docx"]
+    delegated = SandboxTools(policy, allow_interpreter=False, runtime=FakeRuntime())
+    assert tool_names(delegated.tools({"tt": ""})) == {EXECUTE_SKILL_SCRIPT}
+
+
+@pytest.mark.asyncio
+async def test_network_enabled_only_skill_rejects_generated_code(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    policy = replace(POLICY, code_interpreter=None, network_enabled_skills=("pdf",))
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)),
+                     initial_skills=("pdf",), sandbox_policy=policy)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    assert EXECUTE_CODE not in tool_names(agent._skill_tools())
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE,
+            {"skill": "pdf", "language": "python", "code": "print(1)"})
+    assert not fake.calls
+    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
+        {"skill": "pdf", "script": "scripts/run.py", "args": []})
+    assert fake.calls[-1][0].network_enabled
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_direct_context_input_is_selected_skill_scoped(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    context = workspace / ".cli-agent" / "context"
+    context.mkdir(parents=True)
+    (context / "input.csv").write_text("private-source", encoding="utf-8")
+    agent = CliAgent(workspace, Model(), (), sandbox_policy=POLICY,
+        skills=SkillsConfig(True, (root,), context_files={"pdf": {
+            "source": {"path": "input.csv", "mode": "resource"}}}), initial_skills=("pdf",))
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    assert "private-source" not in agent._skill_prompt_section()
+    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
+        "skill": "pdf", "script": "scripts/run.py", "args": [],
+        "inputs": [{"name": "source.csv", "context_file": "source"}]})
+    assert fake.calls[-1][2]["input/source.csv"] == b"private-source"
+    for name in ("../input.csv", "input.csv", "another-skill/source"):
+        with pytest.raises(SandboxError):
+            await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
+                "skill": "pdf", "script": "scripts/run.py", "args": [],
+                "inputs": [{"name": "source.csv", "context_file": name}]})
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+            "skill": "pdf", "language": "python", "code": "1",
+            "inputs": [{"name": "source.csv", "context_file": "source"}]})
+    assert len(fake.calls) == 1
+    await agent.close()
