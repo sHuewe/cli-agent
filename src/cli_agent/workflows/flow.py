@@ -5105,8 +5105,9 @@ def validate_flow(
                                 "Inventory output must not be inside the inventoried directory."
                             )
             assert step.output is not None
-            if step.workspace_access != "none" or step.response_format != "json":
-                raise ValueError("JSON-Operation requires workspace_access=none und JSON.")
+            allowed_formats = {"json", "text"} if step.skill_script is not None else {"json"}
+            if step.workspace_access != "none" or step.response_format not in allowed_formats:
+                raise ValueError("Deterministic steps require workspace_access=none and a supported response format.")
             if step.foreach is not None and step.python_script is None and step.skill_script is None:
                 raise ValueError("JSON operation does not support foreach.")
             if step.skill_script is not None or step.skill_context_inventory is not None:
