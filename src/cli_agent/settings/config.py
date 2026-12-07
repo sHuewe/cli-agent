@@ -210,6 +210,7 @@ class SkillsConfig:
     disabled: tuple[str, ...] = ()
     config: dict[str, dict[str, Any]] = field(default_factory=dict)
     context_files: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    context_collections: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
 
 
 def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
@@ -276,11 +277,13 @@ def validate_context_files(values: Any, *, section: str = "skills.context_files"
                 raise ValueError(f"{section} file labels must be 1..128 letters, digits, underscores or hyphens.")
             if isinstance(reference, str):
                 entry = {"path": reference}
-            elif isinstance(reference, dict) and "path" in reference and not set(reference) - {"path", "description"}:
+            elif isinstance(reference, dict) and "path" in reference and not set(reference) - {"path", "description", "mode"}:
                 entry = dict(reference)
             else:
-                raise ValueError(f"{section} entries must be filenames or tables with path and optional description.")
+                raise ValueError(f"{section} entries must be filenames or tables with path and optional description and mode.")
             filename = entry["path"]
+            if entry.get("mode", "inline") not in ("inline", "resource"):
+                raise ValueError(f"{section} mode must be inline or resource.")
             if "description" in entry:
                 description = entry["description"]
                 if (not isinstance(description, str) or not description.strip()
@@ -301,8 +304,44 @@ def validate_context_files(values: Any, *, section: str = "skills.context_files"
     return result
 
 
+def validate_context_collections(values: Any, *, section: str = "skills.context_collections") -> dict:
+    """Explicit nonrecursive directories of text resources, never implicit roots."""
+    if not isinstance(values, dict) or len(values) > 100:
+        raise ValueError(f"{section} must be a table of named skill tables.")
+    validate_skill_names(list(values), field=section)
+    result = {}
+    total = 0
+    for skill, entries in values.items():
+        if not isinstance(entries, dict) or len(entries) > 8:
+            raise ValueError(f"{section} permits at most 8 collections per skill.")
+        result[skill] = {}
+        for label, entry in entries.items():
+            if (not isinstance(entry, dict) or set(entry) - {"directory", "extensions", "description"}
+                    or not {"directory", "extensions"} <= set(entry)):
+                raise ValueError(f"{section} requires directory and extensions.")
+            # Share the exact same path, label and description validation as named files.
+            validated = validate_context_files({skill: {label: {
+                "path": entry["directory"], **({"description": entry["description"]}
+                                                if "description" in entry else {})
+            }}}, section=section)[skill][label]
+            extensions = entry["extensions"]
+            if (not isinstance(extensions, list) or not 1 <= len(extensions) <= 8
+                    or any(not isinstance(ext, str) or not re.fullmatch(r"\.[a-zA-Z0-9]{1,16}", ext)
+                           for ext in extensions)
+                    or len({ext.casefold() for ext in extensions}) != len(extensions)):
+                raise ValueError(f"{section} extensions must be unique file suffixes, e.g. .csv.")
+            normalized = {"directory": validated["path"], "extensions": [ext.lower() for ext in extensions]}
+            if "description" in validated:
+                normalized["description"] = validated["description"]
+            total += len(json.dumps({label: normalized}, ensure_ascii=False).encode("utf-8"))
+            if total > 65536:
+                raise ValueError(f"{section} exceeds the 64 KiB reference limit.")
+            result[skill][label] = normalized
+    return result
+
+
 def _skills_config(values: Any) -> SkillsConfig:
-    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config", "context_files"}:
+    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config", "context_files", "context_collections"}:
         raise ValueError("[skills] contains invalid options.")
     enabled = _bool_value(values, "enabled", False, section="skills")
     paths = values.get("paths", [str(application_directory() / "skills")])
@@ -311,7 +350,8 @@ def _skills_config(values: Any) -> SkillsConfig:
     disabled = validate_skill_names(values.get("disabled", []), field="skills.disabled")
     return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths), disabled,
                         validate_skill_config(values.get("config", {})),
-                        validate_context_files(values.get("context_files", {})))
+                        validate_context_files(values.get("context_files", {})),
+                        validate_context_collections(values.get("context_collections", {})))
 
 
 @dataclass(frozen=True)
@@ -818,7 +858,7 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
         overrides = read_project_overrides(workspace)
         if "skills" in overrides:
             project_skills = overrides["skills"]
-            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files"}:
+            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections"}:
                 raise ValueError("Project [skills] may only restrict globally configured skills or supply context data.")
             if "enabled" in project_skills and project_skills["enabled"] is not False:
                 raise ValueError("Project skills.enabled may only be false.")
@@ -831,6 +871,8 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
             project_context = validate_skill_config(project_skills.get("config", {}), section="project skills.config")
             project_files = validate_context_files(project_skills.get("context_files", {}),
                                                    section="project skills.context_files")
+            project_collections = validate_context_collections(project_skills.get("context_collections", {}),
+                                                               section="project skills.context_collections")
             values["skills"] = {
                 "enabled": base_skills.enabled and project_skills.get("enabled", True),
                 "paths": [str(p) for p in base_skills.paths],
@@ -841,6 +883,10 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
                 "context_files": {
                     name: {**base_skills.context_files.get(name, {}), **project_files.get(name, {})}
                     for name in dict.fromkeys((*base_skills.context_files, *project_files))
+                },
+                "context_collections": {
+                    name: {**base_skills.context_collections.get(name, {}), **project_collections.get(name, {})}
+                    for name in dict.fromkeys((*base_skills.context_collections, *project_collections))
                 },
             }
             overrides = {key: value for key, value in overrides.items() if key != "skills"}

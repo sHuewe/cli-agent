@@ -69,6 +69,11 @@ SKILL_SCRIPT_TOOL = _tool(
      "args": _ARGS},
 )
 SKILL_SCRIPT_TOOL["function"]["parameters"]["properties"]["language"] = _LANGUAGE
+# Only installed scripts can import registered context data directly.
+_context_inputs = copy.deepcopy(_INPUTS)
+_context_inputs["description"] += " Alternatively context_file selects an exact registered context label of the selected skill."
+_context_inputs["items"]["properties"]["context_file"] = {"type": "string"}
+SKILL_SCRIPT_TOOL["function"]["parameters"]["properties"]["inputs"] = _context_inputs
 CODE_TOOL = _tool(
     EXECUTE_CODE,
     "Execute generated code with an approved language in the selected active skill's sandbox. Omit skill only when a general interpreter is authorized. Inputs are under /work/input; write files to /output. No direct host paths. Generated code is always offline; network-enabled skills are not eligible. Print concise results.",
@@ -204,17 +209,17 @@ class SandboxTools:
             raise SandboxError("Protected configuration file.")
         return _read_pinned(path, limit)
 
-    def _inputs(self, agent, raw: Any, files: dict[str, bytes]) -> None:
+    def _inputs(self, agent, raw: Any, files: dict[str, bytes], *, context_skill: str | None = None) -> None:
         if not isinstance(raw, list) or len(raw) > MAX_INPUTS:
             raise SandboxInputError("inputs must be an array of at most 64 input objects.")
         total = sum(map(len, files.values()))
         for item in raw:
-            if not isinstance(item, dict) or set(item) - {"name", "artifact", "text", "workspace_path"}:
-                raise SandboxInputError("Each input must be an object with name and one of text, artifact or workspace_path.")
+            if not isinstance(item, dict) or set(item) - {"name", "artifact", "text", "workspace_path", "context_file"}:
+                raise SandboxInputError("Each input must be an object with name and one of text, artifact, workspace_path or context_file.")
             name = "input/" + _input_path(item.get("name"), "Input name must be a safe relative file path; no absolute paths or traversal.")
             sources = set(item) - {"name"}
             if len(sources) != 1 or name in files:
-                raise SandboxInputError("Each input needs a unique name and exactly one of text, artifact or workspace_path.")
+                raise SandboxInputError("Each input needs a unique name and exactly one of text, artifact, workspace_path or context_file.")
             if len(files) >= MAX_FILES:
                 raise SandboxError("Sandbox file quota exceeded.")
             source = sources.pop()
@@ -231,6 +236,13 @@ class SandboxTools:
                 payload = agent._result_artifacts.read_registered(value)
             elif source == "workspace_path":
                 payload = self._workspace_input(agent, value, limit)
+            elif source == "context_file":
+                if context_skill is None:
+                    raise SandboxInputError("context_file requires an installed skill script.")
+                try:
+                    payload = agent._skills.context_content(context_skill, value).encode("utf-8")
+                except ValueError:
+                    raise SandboxInputError("Use an exact context resource name from the selected active skill.") from None
             else:
                 if len(value) > limit:
                     raise SandboxError("Inline input exceeds quota.")
@@ -293,7 +305,8 @@ class SandboxTools:
             files[script] = payload
         else:
             raise SandboxError("Unknown sandbox tool.")
-        self._inputs(agent, arguments.get("inputs", []), files)
+        self._inputs(agent, arguments.get("inputs", []), files,
+                     context_skill=skill if name == EXECUTE_SKILL_SCRIPT else None)
         result = await self.runtime.execute(config, argv, files)
         identifiers = agent._result_artifacts.save_binary_batch(result.files)
         scope = getattr(agent, "_sub_run_artifact_refs", None)

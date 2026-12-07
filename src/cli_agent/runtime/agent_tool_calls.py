@@ -19,7 +19,7 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, ACTIVATE_SKILL
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES, SandboxInputError
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
@@ -188,7 +188,7 @@ async def process_tool_calls(
                 else:
                     result = agent._skills.call(exposed_name, arguments)
                     evidence = getattr(agent, "_evidence_state", None)
-                    if exposed_name == READ_SKILL_RESOURCE and evidence is not None:
+                    if exposed_name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT} and evidence is not None:
                         source_ref = evidence.register_result(event_id, tool_name=exposed_name)
                         if source_ref:
                             result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
