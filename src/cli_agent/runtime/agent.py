@@ -133,7 +133,7 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = 2, evidence_enabled: bool = True, sub_runs_enabled: bool = True, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = 2, evidence_enabled: bool = True, sub_runs_enabled: bool = True, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None) -> None:
         self.workspace_directory = workspace_directory.resolve()
         self._skills = SkillManager(
             skills.paths if skills and skills.enabled else (), self.workspace_directory,
@@ -143,7 +143,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             context_files=skills.context_files if skills else None,
             context_collections=skills.context_collections if skills else None,
         )
-        self._skills.initialize(initial_skills)
+        self._skills.initialize(initial_skills, resources=skill_resources)
         self._sandbox_tools = SandboxTools(sandbox_policy or SandboxConfig(),
                                           allow_interpreter=automatic_skills)
         for name, value in (("evidence_enabled", evidence_enabled), ("sub_runs_enabled", sub_runs_enabled)):

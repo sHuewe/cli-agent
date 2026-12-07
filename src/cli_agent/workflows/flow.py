@@ -49,6 +49,7 @@ from cli_agent.workflows.flow_route_normalization import canonicalize_group_rout
 from cli_agent.workflows.flow_python_script import prepare_script_config, run_script
 from cli_agent.workflows.flow_output_validator import prepare_validator_config, validate_answer
 from cli_agent.workflows.flow_skill import create_session, validate_inventory, validate_script
+from cli_agent.runtime.skills import SkillManager, validate_skill_resources
 from cli_agent.workflows.flow_json_relations import (
     project_fields, join_by_alias, validate_partition, validate_allowed_values,
 )
@@ -1458,6 +1459,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         "approve_tools",
         "tool_policy",
         "skills",
+        "skill_resources",
         "vars",
         "foreach",
         "conversation_items",
@@ -1519,6 +1521,12 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         skills = validate_skill_names(raw.get("skills", []), field=f"steps[{index}].skills")
         if len(skills) > 8:
             raise ValueError(f"steps[{index}].skills permits at most 8 active skills.")
+        skill_resources = validate_skill_resources(raw.get("skill_resources", {}), skills)
+        if "skill_resources" in raw and (prompt_value is None or child_flow is not None or any(
+                raw.get(name) is not None for name in (
+                    "python_script", "json_operation", "filesystem_operation", "skill_script", "skill_context_inventory"
+                ))):
+            raise ValueError("skill_resources can only be configured on LLM steps.")
         if "skills" in raw and (child_flow is not None or any(
             raw.get(name) is not None for name in ("python_script", "json_operation", "filesystem_operation", "skill_script", "skill_context_inventory")
         )):
@@ -2702,6 +2710,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 skill_script=raw_skill_script,
                 skill_context_inventory=raw_skill_inventory,
                 output_validator=raw_validator,
+                skill_resources=skill_resources,
             )
         )
 
@@ -5239,6 +5248,16 @@ def validate_flow(
                 f"is invalid: {exc}"
             ) from exc
 
+        if step.skill_resources:
+            # Match the effective user/project skill selection used at execution.
+            from cli_agent.settings.project_config import read_project_overrides
+            effective = (load_config(config_argument, workspace=workspace)
+                         if read_project_overrides(workspace) else config)
+            settings = effective.skills
+            manager = SkillManager(settings.paths if settings.enabled else (), workspace,
+                                   disabled=settings.disabled, selected=step.skills)
+            manager.initialize(step.skills, resources=step.skill_resources)
+
         if step.with_mcp:
             # MCP selection is static: reject invalid admin/identity/access
             # combinations before any previous step can invoke tools or write.
@@ -6368,6 +6387,7 @@ async def _execute_model_iteration(
                         dump_file_prefix=dump_file_prefix,
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
+                        skill_resources=step.skill_resources,
                         automatic_skills=False,
                         **validator_options,
                     ),
@@ -6400,6 +6420,7 @@ async def _execute_model_iteration(
                         dump_file_prefix=dump_file_prefix,
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
+                        skill_resources=step.skill_resources,
                         automatic_skills=False,
                         **validator_options,
                     ),

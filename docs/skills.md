@@ -264,6 +264,38 @@ if skill resources should be accessible, and `agent__read_skill_context` for con
 include `agent__execute_skill_script` and/or `agent__execute_code` as appropriate. Existing checkpoints are not invalidated
 automatically by changes to skill configuration or content.
 
+### Explicit resource preloading
+
+Flow LLM steps may preload specific installed reference documents before the
+first model call, even when all tools are disabled:
+
+```toml
+[[steps]]
+id = "report"
+prompt_file = "report.md"
+skills = ["development"]
+workspace_access = "none"
+
+[steps.skill_resources]
+development = ["references/guidelines.md"]
+
+[steps.tool_policy]
+allowed_tools = []
+```
+
+Only skills explicitly selected for the step may be referenced. Paths are
+static, relative to their installed skill root, and use the same secure
+read-only UTF-8 access as the resource tool. Traversal, links, duplicate
+paths, missing files, non-UTF-8/NUL content and excessive sizes fail closed.
+Limits: 16 documents across the step, 64 KiB per document and 128 KiB total.
+Preloaded reference material is a separately labelled system-context
+snapshot, not additional permissions, and is retained on reset and inherited
+only by sub-runs receiving the respective skill. It does not expose any
+tool, automatically load other documents, or change user context-file modes.
+Both one-shot and conversation model steps support it. Flow validation checks
+the declared resources; execution obtains a fresh snapshot. Existing
+checkpoints are not automatically invalidated by reference edits.
+
 ## Sub-runs
 
 The coordinator explicitly delegates already activated skills using the required

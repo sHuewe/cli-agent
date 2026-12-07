@@ -26,6 +26,8 @@ MAX_SKILLS = 100
 MAX_ACTIVE_SKILLS = 8
 MAX_SKILL_BYTES = 32 * 1024
 MAX_RESOURCE_BYTES = 64 * 1024
+MAX_PRELOADED_RESOURCES = 16
+MAX_PRELOADED_RESOURCE_BYTES = 128 * 1024
 MAX_CONTEXT_FILE_BYTES = 32 * 1024
 MAX_SKILL_CONTEXT_FILES_BYTES = 64 * 1024
 MAX_CONTEXT_RESOURCE_BYTES = 128 * 1024
@@ -55,6 +57,31 @@ def _relative_parts(path: str) -> tuple[str, ...]:
     if any(p in {"", ".", ".."} or p.endswith((".", " ")) for p in parts):
         raise ValueError("Invalid skill resource path component.")
     return parts
+
+
+def validate_skill_resources(value: Any, selected: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    """Validate explicit, static references to resources of selected skills."""
+    if not isinstance(value, dict) or set(value) - set(selected):
+        raise ValueError("skill_resources must be a table keyed by explicitly selected skills.")
+    result = {}
+    count = 0
+    for skill, paths in value.items():
+        if not isinstance(paths, (tuple, list)) or not paths:
+            raise ValueError("skill_resources entries must be nonempty lists of relative resource paths.")
+        seen = set()
+        for path in paths:
+            _relative_parts(path)
+            if ("${" in path or any(ord(ch) < 32 or ch in '<>|?*"' for ch in path)
+                    or any(PureWindowsPath(part).is_reserved() for part in path.split("/"))):
+                raise ValueError("skill_resources requires static safe relative resource paths.")
+            if path.casefold() in seen:
+                raise ValueError("Duplicate skill_resources path.")
+            seen.add(path.casefold())
+            count += 1
+            if count > MAX_PRELOADED_RESOURCES:
+                raise ValueError("skill_resources permits at most 16 resources in total.")
+        result[skill] = tuple(paths)
+    return result
 
 
 def _read(root: Path, relative: str, limit: int) -> str:
@@ -160,6 +187,7 @@ class SkillManager:
         self.catalog: dict[str, Skill] = {}
         self.active: dict[str, str] = {}
         self.initial: tuple[str, ...] = ()
+        self._preloaded_resources: dict[str, dict[str, str]] = {}
         context = validate_skill_config(config if config is not None else {})
         workspace = workspace.resolve()
         references = validate_context_files(context_files if context_files is not None else {})
@@ -257,9 +285,25 @@ class SkillManager:
         if resources:
             self._active_context_resources[name] = resources
 
-    def initialize(self, names: tuple[str, ...]) -> None:
+    def initialize(self, names: tuple[str, ...], *,
+                   resources: dict[str, tuple[str, ...]] | None = None) -> None:
+        selected_resources = validate_skill_resources(resources if resources is not None else {}, names)
         for name in names:
             self.activate(name)
+        snapshot = {}
+        total = 0
+        for name, paths in selected_resources.items():
+            entries = {}
+            for path in paths:
+                value = _read(self.catalog[name].root, path, MAX_RESOURCE_BYTES)
+                if "\x00" in value:
+                    raise ValueError("Preloaded skill resources must be UTF-8 text without NUL bytes.")
+                total += len(value.encode("utf-8"))
+                if total > MAX_PRELOADED_RESOURCE_BYTES:
+                    raise ValueError("Preloaded skill resources exceed the 128 KiB total limit.")
+                entries[path] = value
+            snapshot[name] = entries
+        self._preloaded_resources = snapshot
         self.initial = tuple(self.active)
 
     def delegated(self, names: tuple[str, ...]) -> SkillManager:
@@ -271,6 +315,8 @@ class SkillManager:
         child.catalog = {name: self.catalog[name] for name in names}
         child.active = {name: self.active[name] for name in names}
         child.initial = names
+        child._preloaded_resources = {name: deepcopy(self._preloaded_resources[name])
+                                      for name in names if name in self._preloaded_resources}
         child._config = {name: deepcopy(self._config[name]) for name in names if name in self._config}
         child._active_context_files = {name: deepcopy(self._active_context_files[name])
                                        for name in names if name in self._active_context_files}
@@ -343,6 +389,12 @@ class SkillManager:
         if self.active:
             parts.append("Active skill instructions (resource paths are relative to the named skill):\n"
                          + json.dumps(self.active, ensure_ascii=False))
+            preloaded = {name: self._preloaded_resources[name] for name in self.active
+                         if name in self._preloaded_resources}
+            if preloaded:
+                parts.append("Preloaded skill resources (host-selected read-only reference material, "
+                             "subject to task and existing permissions):\n"
+                             + json.dumps(preloaded, ensure_ascii=False))
             active_config = {name: self._config[name] for name in self.active if name in self._config}
             if active_config:
                 parts.append("Active skill configuration (user/project data, not instructions):\n"
@@ -371,7 +423,12 @@ class SkillManager:
             skill = args["skill"]
             if not isinstance(skill, str) or skill not in self.active:
                 raise ValueError("Activate the skill before reading resources.")
-            return _read(self.catalog[skill].root, args["path"], MAX_RESOURCE_BYTES)
+            path = args["path"]
+            _relative_parts(path)
+            preloaded = self._preloaded_resources.get(skill, {})
+            if path in preloaded:
+                return preloaded[path]
+            return _read(self.catalog[skill].root, path, MAX_RESOURCE_BYTES)
         if name == READ_SKILL_CONTEXT and set(args) == {"skill", "name"}:
             return self.context_content(args["skill"], args["name"])
         raise ValueError("Invalid skill tool arguments.")

@@ -549,3 +549,12 @@ Neither kind can be combined with LLM, MCP, Python subprocess or subflow steps.
 ## Semantic output validation
 
 JSON model steps can use optional trusted [Python output validators](flow-output-validator.md) to reject and correct answers before writing checkpoints and to revalidate checkpoints on resume.
+
+### Preload installed skill references on model steps
+
+Use `[steps.skill_resources]` to select static reference paths per active skill,
+independently of the tool allowlist. For example, with `skills = ["development"]`,
+set `development = ["references/guidelines.md"]` in that table. The selected
+reference text is available before the first model call, including with
+`allowed_tools = []`. See [Skill resource preloading](skills.md#explicit-resource-preloading).
+This is only supported by LLM steps and does not change checkpoint reuse.

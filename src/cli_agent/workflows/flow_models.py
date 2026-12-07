@@ -61,6 +61,7 @@ class FlowStep:
     skill_script: dict[str, Any] | None = None
     skill_context_inventory: dict[str, Any] | None = None
     output_validator: dict[str, Any] | None = None
+    skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
