@@ -558,3 +558,14 @@ set `development = ["references/guidelines.md"]` in that table. The selected
 reference text is available before the first model call, including with
 `allowed_tools = []`. See [Skill resource preloading](skills.md#explicit-resource-preloading).
 This is only supported by LLM steps and does not change checkpoint reuse.
+
+### Text output from native skill scripts
+
+Native `skill_script` steps default to JSON. Set `response_format = "text"`
+explicitly on a script step to persist its UTF-8 stdout or declared
+`result_file` as text (for example Markdown), without JSON parsing. The
+normal workspace output controls and sandbox policy still apply. Text
+outputs cannot use JSON output schemas or be consumed as JSON inputs;
+pass them as explicit `text = "${steps.report.output}"` script inputs.
+Skill inventory and host Python steps remain JSON-only. Set
+`overwrite_output = true` for refreshed downstream reports.

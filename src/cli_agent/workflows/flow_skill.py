@@ -155,7 +155,7 @@ class FlowSkillSession:
             if "result_file" in spec:
                 matches = [item for item in result["artifacts"] if item["name"] == spec["result_file"]]
                 if len(matches) != 1:
-                    raise ValueError("Flow skill script did not produce its declared JSON result_file.")
+                    raise ValueError("Flow skill script did not produce its declared result_file.")
                 return store.read_registered(matches[0]["artifact"]).decode("utf-8")
             return result["stdout"]
         finally:
