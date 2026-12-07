@@ -11,7 +11,7 @@ from cli_agent.sandbox.runtime import ExecutionResult, SandboxRuntime
 from cli_agent.settings.admin_config import AdminConfig
 from cli_agent.settings.config import AppConfig, SkillsConfig
 from cli_agent.settings.sandbox_config import RuntimeConfig, SandboxConfig
-from cli_agent.workflows.flow import load_flow, run_flow
+from cli_agent.workflows.flow import load_flow, run_flow, validate_flow
 
 
 FLOW = '''
@@ -131,4 +131,71 @@ def test_native_skill_step_rejects_invalid_contracts(tmp_path, monkeypatch, old,
     workspace, _, _, _ = setup(tmp_path, monkeypatch)
     (workspace / "flow.toml").write_text(FLOW.replace(old, new), encoding="utf-8")
     with pytest.raises(ValueError):
+        load_flow(Path("flow.toml"), workspace=workspace)
+
+
+@pytest.mark.asyncio
+async def test_native_skill_text_output_and_handoff(tmp_path, monkeypatch):
+    workspace, _, _, deps = setup(tmp_path, monkeypatch)
+    (workspace / "flow.toml").write_text("""
+version = 1
+[[steps]]
+id = "report"
+output = "results/tables.md"
+response_format = "text"
+overwrite_output = true
+[steps.skill_script]
+skill = "example"
+script = "scripts/run.py"
+args = ["report"]
+result_file = "tables.md"
+
+[[steps]]
+id = "assemble"
+output = "results/report.md"
+response_format = "text"
+overwrite_output = true
+[steps.skill_script]
+skill = "example"
+script = "scripts/run.py"
+args = ["assemble"]
+[[steps.skill_script.inputs]]
+name = "tables.md"
+text = "${steps.report.output}"
+""", encoding="utf-8")
+    markdown = "# Results\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
+
+    async def execute(self, runtime, argv, files):
+        assert not runtime.network_enabled
+        if argv[-1] == "report":
+            return ExecutionResult(0, "", "", {"tables.md": markdown.encode("utf-8")})
+        assert files["input/tables.md"].decode("utf-8") == markdown
+        return ExecutionResult(0, markdown + "\n## Interpretation\n", "", {})
+
+    monkeypatch.setattr(SandboxRuntime, "execute", execute)
+    flow = load_flow(Path("flow.toml"), workspace=workspace)
+    validate_flow(flow, workspace=workspace, config_loader=deps.load_config,
+                  admin_config_loader=deps.load_admin_config)
+    await run_flow(flow, workspace=workspace, dependencies=deps)
+    assert (workspace / "results/tables.md").read_text(encoding="utf-8") == markdown
+    assert (workspace / "results/report.md").read_text(encoding="utf-8") == markdown + "\n## Interpretation\n"
+
+
+@pytest.mark.parametrize("kind", ["skill_context_inventory", "python_script"])
+def test_non_script_deterministic_steps_still_reject_text(tmp_path, monkeypatch, kind):
+    workspace, _, _, _ = setup(tmp_path, monkeypatch)
+    if kind == "skill_context_inventory":
+        source = FLOW.replace('id = "inventory"\n', 'id = "inventory"\nresponse_format = "text"\n')
+    else:
+        (workspace / "run.py").write_text("print('{}')", encoding="utf-8")
+        source = '''version = 1
+[[steps]]
+id = "python"
+output = "results/test.txt"
+response_format = "text"
+[steps.python_script]
+path = "run.py"
+'''
+    (workspace / "flow.toml").write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match="require response_format=json"):
         load_flow(Path("flow.toml"), workspace=workspace)

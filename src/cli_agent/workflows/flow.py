@@ -1553,7 +1553,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
             if forbidden & set(raw):
                 raise ValueError("Native skill steps cannot configure model or tool access.")
             if "output" not in raw:
-                raise ValueError("Native skill steps require a JSON output checkpoint.")
+                raise ValueError("Native skill steps require an output file.")
             if raw_skill_inventory is not None:
                 raw_skill_inventory = validate_inventory(raw_skill_inventory)
                 if raw.get("overwrite_output") is not True or raw.get("foreach") is not None or "json_inputs" in raw:
@@ -2216,8 +2216,8 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 f"steps[{index}].response_format must be 'text' or 'json'."
             )
         response_format = str(response_format_value)
-        if any(v is not None for v in (raw_python_script, raw_skill_script, raw_skill_inventory)) and response_format != "json":
-            raise ValueError("Python and native skill steps require response_format=json.")
+        if any(v is not None for v in (raw_python_script, raw_skill_inventory)) and response_format != "json":
+            raise ValueError("Python and skill inventory steps require response_format=json.")
         raw_validator = raw.get("output_validator")
         if raw_validator is not None:
             if (response_format != "json" or prompt_value is None or child_flow is not None
@@ -5105,8 +5105,9 @@ def validate_flow(
                                 "Inventory output must not be inside the inventoried directory."
                             )
             assert step.output is not None
-            if step.workspace_access != "none" or step.response_format != "json":
-                raise ValueError("JSON-Operation requires workspace_access=none und JSON.")
+            allowed_formats = {"json", "text"} if step.skill_script is not None else {"json"}
+            if step.workspace_access != "none" or step.response_format not in allowed_formats:
+                raise ValueError("Deterministic steps require workspace_access=none and a supported response format.")
             if step.foreach is not None and step.python_script is None and step.skill_script is None:
                 raise ValueError("JSON operation does not support foreach.")
             if step.skill_script is not None or step.skill_context_inventory is not None:
@@ -5883,15 +5884,17 @@ async def _execute_native_skill_step(
         answer = await session.execute(spec, workspace=workspace,
                                        args=[render(arg) for arg in spec.get("args", [])],
                                        inputs=inputs)
-    answer = _json_dumps_preserving_numbers(_parse_structured_output(answer, step_id=step.step_id))
+    if step.response_format == "json":
+        answer = _json_dumps_preserving_numbers(_parse_structured_output(answer, step_id=step.step_id))
     if step.output_schema is not None:
         from cli_agent.models.json_contract import json_contract_error
         error = json_contract_error(answer, step.output_schema)
         if error is not None:
             raise ValueError(f"Skill step {step.step_id!r} failed output_schema: {error}")
     prepare_output_target(workspace, output, overwrite=step.overwrite_output).write_text(answer)
-    assert context.completed_json_outputs is not None
-    context.completed_json_outputs[_filesystem_path_key(output)] = _checkpoint_fingerprint(answer)
+    if step.response_format == "json":
+        assert context.completed_json_outputs is not None
+        context.completed_json_outputs[_filesystem_path_key(output)] = _checkpoint_fingerprint(answer)
     return answer
 
 
@@ -7287,7 +7290,7 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id, output=output,
                     context=context, outputs=outputs,
                 )
-                record_iteration_answer(answer, True, iteration_id)
+                record_iteration_answer(answer, step.response_format == "json", iteration_id)
                 continue
 
             if step.python_script is not None:
