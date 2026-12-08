@@ -221,7 +221,35 @@ Project references and collections atomically replace matching user labels.
 
 Only resource names, optional descriptions and sizes appear in the model
 context; the host freezes the raw text snapshot, not an automatically exposed
-file or model input. The model may explicitly read a registered label with
+file or model input. The prompt catalog groups named resource files under
+`files` and collections under `collections`, with one description per
+collection and only filenames and sizes for members. For example:
+
+```json
+{
+  "table-tennis": {
+    "files": {
+      "current_ratings": {"size_bytes": 512, "description": "Current ratings CSV"}
+    },
+    "collections": {
+      "histories": {
+        "description": "One historical singles CSV per player_id",
+        "files": {
+          "player-001.csv": {"size_bytes": 1024},
+          "player-002.csv": {"size_bytes": 2048}
+        }
+      }
+    }
+  }
+}
+```
+
+Empty sections are omitted. All entries in this catalog are resource-mode
+context data. A standalone resource name is its key under `files`; a member's
+resource name remains `collection-label/filename` (e.g.
+`histories/player-001.csv`). The 64 KiB catalog budget applies to the compact
+per-skill metadata object. The internal flat catalog, resource access and Flow
+input contracts are unchanged. The model may explicitly read a registered label with
 agent__read_skill_context(skill, name), or send it directly to an approved
 installed script using inputs [{"name":"matches.csv","context_file":"histories/player-001.csv"}].
 The selected script's skill must own that exact label. Generated code and

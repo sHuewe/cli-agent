@@ -517,7 +517,15 @@ def test_context_resources_catalog_snapshots_and_collections(tmp_path, monkeypat
     manager.activate("development")
     prompt = manager.prompt_section(can_activate=True)
     assert "private-single-player-data" not in prompt and "private-shared-data" not in prompt
-    assert "histories/player-001.csv" in prompt
+    catalog = json.loads(prompt.split(
+        "Active skill context resource catalog (metadata only, user/project data):\n", 1
+    )[1].split("\n\n", 1)[0])
+    assert catalog == {"development": {
+        "files": {"shared": {"size_bytes": len("private-shared-data")}},
+        "collections": {"histories": {"files": {
+            "player-001.csv": {"size_bytes": len("private-single-player-data")}}}},
+    }}
+    assert "collection-label/filename" in prompt
     assert "player-002.csv" not in prompt and "ignore.txt" not in prompt
     assert READ_SKILL_CONTEXT in names(manager.tools())
     assert manager.call(READ_SKILL_CONTEXT, {"skill": "development", "name": "histories/player-001.csv"}) == "private-single-player-data"
@@ -532,6 +540,94 @@ def test_context_resources_catalog_snapshots_and_collections(tmp_path, monkeypat
     manager.reset()
     manager.activate("development")
     assert manager.context_content("development", "histories/player-001.csv") == "changed"
+
+
+def _prompt_resource_catalog(manager):
+    prompt = manager.prompt_section(can_activate=True)
+    return json.loads(prompt.split(
+        "Active skill context resource catalog (metadata only, user/project data):\n", 1
+    )[1].split("\n\n", 1)[0])
+
+
+def test_grouped_context_resource_catalog_and_flat_lookup(tmp_path, monkeypatch):
+    from cli_agent.runtime.skills import READ_SKILL_CONTEXT
+    root, workspace, local, _ = _context_fixture(tmp_path, monkeypatch)
+    (local / "a.csv").write_text("ä", encoding="utf-8")
+    (local / "b.csv").write_text("secret-b", encoding="utf-8")
+    second = local / "other"
+    second.mkdir()
+    (second / "a.csv").write_text("secret-other", encoding="utf-8")
+    (local / "ratings.json").write_text("secret-ratings", encoding="utf-8")
+    (local / "inline.txt").write_text("inline-value", encoding="utf-8")
+    manager = SkillManager((root,), workspace,
+        context_files={"development": {
+            "histories": {"path": "ttrvalues/ratings.json", "mode": "resource",
+                          "description": "standalone-description"},
+            "inline": "ttrvalues/inline.txt",
+        }},
+        context_collections={"development": {
+            "histories": {"directory": "ttrvalues", "extensions": [".csv"],
+                          "description": "shared-collection-description"},
+            "other": {"directory": "ttrvalues/other", "extensions": [".csv"]},
+        }})
+    manager.activate("development")
+    expected = {"development": {
+        "files": {"histories": {"size_bytes": len("secret-ratings"),
+                                "description": "standalone-description"}},
+        "collections": {
+            "histories": {"description": "shared-collection-description",
+                          "files": {"a.csv": {"size_bytes": 2},
+                                    "b.csv": {"size_bytes": len("secret-b")}}},
+            "other": {"files": {"a.csv": {"size_bytes": len("secret-other")}}},
+        },
+    }}
+    assert _prompt_resource_catalog(manager) == expected
+    prompt = manager.prompt_section(can_activate=True)
+    assert prompt.count("shared-collection-description") == 1
+    assert "secret-ratings" not in prompt and "secret-other" not in prompt
+    assert "secret-b" not in prompt and "ttrvalues/" not in prompt
+    assert "inline-value" in prompt
+    assert manager.context_catalog("development") == {
+        "histories": {"mode": "resource", "size_bytes": len("secret-ratings"),
+                      "description": "standalone-description"},
+        "histories/a.csv": {"mode": "resource", "size_bytes": 2,
+                            "description": "shared-collection-description"},
+        "histories/b.csv": {"mode": "resource", "size_bytes": len("secret-b"),
+                            "description": "shared-collection-description"},
+        "other/a.csv": {"mode": "resource", "size_bytes": len("secret-other")},
+        "inline": {"mode": "inline", "size_bytes": len("inline-value")},
+    }
+    assert manager.context_content("development", "histories") == "secret-ratings"
+    assert manager.call(READ_SKILL_CONTEXT, {
+        "skill": "development", "name": "histories/a.csv"}) == "ä"
+    assert manager.context_content("development", "other/a.csv") == "secret-other"
+    assert _prompt_resource_catalog(manager.delegated(("development",))) == expected
+    manager.reset()
+    assert "Active skill context resource catalog" not in manager.prompt_section(can_activate=True)
+    manager.activate("development")
+    assert _prompt_resource_catalog(manager) == expected
+
+
+def test_context_collection_catalog_budget_counts_shared_description_once(tmp_path, monkeypatch):
+    root, workspace, local, _ = _context_fixture(tmp_path, monkeypatch)
+    description = "d" * 2048
+    for i in range(40):
+        (local / f"player-{i:03}.csv").write_text("x", encoding="utf-8")
+    manager = SkillManager((root,), workspace,
+        context_collections={"development": {"histories": {
+            "directory": "ttrvalues", "extensions": [".csv"],
+            "description": description}}})
+    # Previously the repeated descriptions alone exceeded 64 KiB.
+    manager.activate("development")
+    catalog = _prompt_resource_catalog(manager)["development"]
+    assert len(catalog["collections"]["histories"]["files"]) == 40
+    assert json.dumps(catalog).count(description) == 1
+    actual_size = len(json.dumps(catalog, ensure_ascii=False).encode("utf-8"))
+    monkeypatch.setattr("cli_agent.runtime.skills.MAX_CONTEXT_CATALOG_BYTES", actual_size - 1)
+    manager.reset()
+    with pytest.raises(ValueError, match="catalog exceeds"):
+        manager.activate("development")
+    assert not manager.active
 
 
 def test_context_collection_project_override_and_validation(tmp_path):
