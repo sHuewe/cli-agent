@@ -55,3 +55,21 @@ registered data artifact is a separate authorized operation. Explicit saved
 sessions retain only snapshots cited by stored evidence and are still
 subject to the existing session size limit. Old saved sessions without
 snapshots remain readable; revalidation may require retrieving the source.
+
+
+Prefer independently verifiable findings with individual supporting sources.
+A technical provider or response-format failure triggers at most one extra
+validator attempt with the same request; a domain rejection does not retry.
+A failed retry leaves the evidence state unchanged.
+
+Each validator attempt is logged under the model phase
+`evidence_validation` (provider-reported token usage and elapsed time) and
+emits the existing SDK model lifecycle events with that phase. Accepted
+evidence tool results explicitly report successful validation. The
+authenticated Web UI's working-context selector exposes recent attempts with
+the actual source snapshots, skill knowledge, reply, status, tokens and
+duration. This works independently of disk dumps. Diagnostics are per task,
+bounded to 64 attempts and an approximately 8 MiB serialized budget, and
+are not added to model context or saved sessions. If `dump_llm_context`
+is enabled, `evidence_validation_runs.json` contains the same diagnostics;
+it can include sensitive source data, like existing context dumps.

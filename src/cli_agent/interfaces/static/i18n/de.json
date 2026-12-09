@@ -28,6 +28,8 @@
   "context.mainRun": "Hauptlauf",
   "context.subRun": "Sub-Run: {task}",
   "context.cleanupRun": "Cleanup #{number} – {cause}",
+  "context.validationRun": "Evidence-Validierung: {evidence} – Versuch {attempt} ({status})",
+  "validation.processing": "Status: {status} | Versuch: {attempt}\nModell: {model} | Dauer: {duration} ms\nTokens: {input} / {output} / {total}\nQuellen: {sources}",
   "context.planChanged": "Planänderung",
   "context.toolLimit": "20 Toolaufrufe",
   "context.messages": "Messages",

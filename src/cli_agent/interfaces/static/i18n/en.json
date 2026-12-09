@@ -28,6 +28,8 @@
   "context.mainRun": "Main run",
   "context.subRun": "Sub-run: {task}",
   "context.cleanupRun": "Cleanup #{number} – {cause}",
+  "context.validationRun": "Evidence validation: {evidence} – attempt {attempt} ({status})",
+  "validation.processing": "Status: {status} | Attempt: {attempt}\nModel: {model} | Duration: {duration} ms\nTokens: {input} / {output} / {total}\nSources: {sources}",
   "context.planChanged": "Plan changed",
   "context.toolLimit": "20 tool calls",
   "context.messages": "Messages",
