@@ -764,6 +764,7 @@ async def run(args: argparse.Namespace) -> None:
         agent_timezone=config.agent.timezone,
         system_prompt=project_system_prompt,
         evidence_enabled=config.agent.evidence_enabled,
+        **({"evidence_validation_enabled": True} if config.agent.evidence_validation_enabled else {}),
         sub_runs_enabled=config.agent.sub_runs_enabled,
         config_file=args.config or default_config_file(),
         dump_llm_context=config.dump_llm_context,

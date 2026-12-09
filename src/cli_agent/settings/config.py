@@ -101,6 +101,7 @@ class AgentConfig:
     system_prompt: str | None = None
     evidence_enabled: bool = True
     sub_runs_enabled: bool = True
+    evidence_validation_enabled: bool = False
 
 
 
@@ -379,7 +380,7 @@ def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str
 def _agent_config(values: Any) -> AgentConfig:
     if not isinstance(values, dict):
         raise ValueError("[agent] must be a table.")
-    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled"}:
+    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled"}:
         raise ValueError("[agent] contains unknown options.")
     timezone = values.get("timezone")
     if timezone is not None:
@@ -393,8 +394,8 @@ def _agent_config(values: Any) -> AgentConfig:
     if system_prompt is not None and (not isinstance(system_prompt, str) or not system_prompt.strip()):
         raise ValueError("agent.system_prompt must be a nonempty filename.")
     flags = {}
-    for key in ("evidence_enabled", "sub_runs_enabled"):
-        value = values.get(key, True)
+    for key in ("evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled"):
+        value = values.get(key, key != "evidence_validation_enabled")
         if type(value) is not bool:
             raise ValueError(f"agent.{key} must be a boolean.")
         flags[key] = value

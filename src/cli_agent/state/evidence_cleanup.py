@@ -174,6 +174,8 @@ def apply_cleanup_delta(state: Any, delta: Any) -> bool:
             raise ValueError("Invalid update operation.")
         claim(operation["id"])
         _validate_statement(operation["statement"])
+        if candidate[operation["id"]]["statement"] != operation["statement"]:
+            candidate[operation["id"]].pop("validation_status", None)
         candidate[operation["id"]]["statement"] = operation["statement"]
 
     for operation in delta["merge"]:
@@ -206,6 +208,7 @@ def apply_cleanup_delta(state: Any, delta: Any) -> bool:
             raise ValueError("Merged evidence exceeds 16 source references.")
         target["tool_calls"] = sources
         target["statement"] = operation["statement"]
+        target.pop("validation_status", None)
 
     state._check_budget(candidate)
     if candidate == before:
@@ -305,7 +308,20 @@ async def maybe_cleanup_evidences(agent: Any) -> None:
                 if error is not None:
                     raise ValueError(error)
                 delta = json.loads(normalized)
-                changed = apply_cleanup_delta(state, delta)
+                if getattr(agent, "_evidence_validation_enabled", False):
+                    # Cleanup is another LLM writer. Never let it bypass the
+                    # same grounding gate used for add/update operations.
+                    from cli_agent.state.evidence_validation import preview_state, validate_record
+                    preview = preview_state(state)
+                    changed = apply_cleanup_delta(preview, delta)
+                    for key, entry in preview.evidences.items():
+                        if entry != state.evidences.get(key):
+                            await validate_record(agent, state, entry)
+                            entry["validation_status"] = "supported"
+                    state.evidences = preview.evidences
+                    state.refresh_model_tools()
+                else:
+                    changed = apply_cleanup_delta(state, delta)
             except (ValueError, TypeError, KeyError) as exc:
                 if attempt == MAX_RESPONSE_FORMAT_REPAIRS:
                     raise ValueError(

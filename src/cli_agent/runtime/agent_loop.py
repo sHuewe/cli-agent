@@ -204,6 +204,8 @@ async def run_model_loop(
                 meta = system.setdefault("_meta", {})
                 base = meta.setdefault("skill_base_prompt", system["content"])
                 system["content"] = base + ("\n\n" + section if section else "")
+        if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None:
+            agent._evidence_state.sync_evidence_sources()
         agent._dump_context(messages, phase=phase)
         # Model lifecycle telemetry is an SDK opt-in. Existing CLI/API event
         # consumers use a tool-only protocol and must remain unchanged.
@@ -684,11 +686,19 @@ async def run_model_loop(
                         note_plan_update(agent, before_plan, evidence.plan)
                     result_text = json.dumps(plan_result, ensure_ascii=False)
                 elif tool_name == ADD_EVIDENCE_TOOL_NAME:
+                    from cli_agent.state.evidence_validation import validate_operation
+                    await validate_operation(agent, evidence, "add_evidence", args)
                     evidence.add_evidence(args)
+                    if getattr(agent, "_evidence_validation_enabled", False):
+                        evidence.evidences[args["id"]]["validation_status"] = "supported"
                 elif tool_name == REMOVE_EVIDENCE_TOOL_NAME:
                     evidence.remove_evidence(args)
                 else:
+                    from cli_agent.state.evidence_validation import validate_operation
+                    checked = await validate_operation(agent, evidence, "update_evidence", args)
                     evidence.update_evidence(args)
+                    if checked:
+                        evidence.evidences[args["id"]]["validation_status"] = "supported"
                 if tool_name != PLAN_TOOL_NAME:
                     result_text = (
                         "Evidence state successfully updated. "

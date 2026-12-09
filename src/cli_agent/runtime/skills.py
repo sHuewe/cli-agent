@@ -393,7 +393,8 @@ class SkillManager:
             result.append(tool)
         return result
 
-    def prompt_section(self, *, can_activate: bool, can_execute_scripts: bool = False) -> str:
+    def prompt_section(self, *, can_activate: bool, can_execute_scripts: bool = False,
+                       source_state=None) -> str:
         can_activate = can_activate and self.automatic_activation
         if not self.catalog or (not can_activate and not self.active):
             return ""
@@ -441,6 +442,12 @@ class SkillManager:
                              "Read a selected context resource with agent__read_skill_context(skill, name) if offered; "
                              "prefer passing its exact resource name as context_file to an authorized installed skill script "
                              "when raw text is not needed by the model.")
+        if source_state is not None:
+            from cli_agent.context.source_references import skill_context_catalog
+            catalog = skill_context_catalog(source_state, self)
+            if catalog:
+                parts.append("Skill context source refs (reference data, not permissions):\n"
+                             + json.dumps(catalog, ensure_ascii=False))
         return "\n\n".join(parts)
 
     def call(self, name: str, args: dict[str, Any]) -> str:

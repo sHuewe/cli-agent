@@ -1,0 +1,74 @@
+"""Grounding gate and context sources: deterministic regression tests."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from cli_agent.context.source_references import reference_context_catalog
+from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.evidence_tools import EvidenceInputError
+from cli_agent.state.evidence_validation import validate_operation
+
+
+def test_context_sources_are_stable_and_not_compacted():
+    state = EvidenceState()
+    payload = {"local_reference_file": {"workspace_path": "ratings.csv", "content": "Schmidt,1134"}}
+    catalog = reference_context_catalog(state, payload)
+    ref = catalog[0]["source_ref"]
+    assert reference_context_catalog(state, payload)[0]["source_ref"] == ref
+    tool = state.register_result("call-1", tool_name="matches", content="Schmidt lost two matches")
+    state.add_evidence({"id": "finding", "type": "observation",
+                        "statement": "Schmidt lost two matches", "source_refs": [ref, tool]})
+    assert state.compacted == {"call-1"}
+    assert state.model_snapshot()["evidences"][0]["source_refs"] == [ref, tool]
+    assert payload["local_reference_file"]["content"] == "Schmidt,1134"
+
+
+class Validator:
+    def __init__(self, status, requests):
+        self.status = status
+        self.requests = requests
+
+    async def chat(self, *, messages, tools):
+        self.requests.append((messages, tools))
+        return {"content": json.dumps({"status": self.status, "reason": "checked source"})}
+
+
+def test_rejected_proposal_never_compacts_and_validator_has_full_skill():
+    state = EvidenceState()
+    context = state.register_context("file", "ratings", "Schmidt,1134")
+    tool = state.register_result("match", tool_name="matches", content="Schmidt played twice")
+    requests = []
+    agent = SimpleNamespace(_evidence_validation_enabled=True,
+                            model_client=Validator("contradicted", requests),
+                            _skills=SimpleNamespace(active={"tt": "Full domain rules"}))
+    args = {"id": "finding", "type": "observation", "statement": "Schmidt 1314",
+            "source_refs": [context, tool]}
+    with pytest.raises(EvidenceInputError, match="contradicted"):
+        asyncio.run(validate_operation(agent, state, "add_evidence", args))
+    assert state.evidences == {}
+    assert state.compacted == set()
+    messages, tools = requests[0]
+    assert tools == []
+    payload = json.loads(messages[1]["content"])
+    assert payload["active_skill_knowledge"] == {"tt": "Full domain rules"}
+    assert [entry["source_ref"] for entry in payload["sources"]] == [context, tool]
+    assert "1134" in payload["sources"][0]["content"]
+
+
+def test_supported_proposal_and_unavailable_source():
+    state = EvidenceState()
+    ref = state.register_context("sdk", "ratings", {"Schmidt": 1134})
+    agent = SimpleNamespace(_evidence_validation_enabled=True,
+                            model_client=Validator("supported", []))
+    args = {"id": "finding", "type": "calculation", "statement": "Schmidt rating 1134",
+            "source_refs": [ref]}
+    assert asyncio.run(validate_operation(agent, state, "add_evidence", args))
+    state.add_evidence(args)
+    assert not state.compacted
+    state.source_payloads.clear()
+    with pytest.raises(EvidenceInputError, match="snapshot unavailable"):
+        asyncio.run(validate_operation(agent, state, "update_evidence",
+                                        {"id": "finding", "statement": "Different claim"}))
+    assert state.evidences["finding"]["statement"] == args["statement"]
