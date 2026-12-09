@@ -3,11 +3,22 @@
 All model-visible reference context (file, web, SDK, application/AG-UI,
 initial OKF/Chroma knowledge, untrusted MCP instructions, active skill
 configuration, inline skill files and preloaded resources) can be cited with
-server-generated C references. Context snapshots are identified by their
-kind, label and exact content. Changing the content changes its reference.
-The catalog identifies each source by its path in the existing payload, or
-its skill/name. Tool results keep their S references. Existing findings have
-immutable E references distinct from evidence IDs.
+server-generated short references C1, C2, etc. Context snapshots are
+identified internally by a hash of their kind, label and exact content;
+the hash is not a model-facing source reference. Changing the content
+allocates a new alias, and re-registering an identical version reuses its
+original alias. The catalog identifies each source by its path in the
+existing payload, or its skill/name. Tool results keep their S1, S2, ...
+references. Existing findings have immutable short E1, E2, ... references
+distinct from evidence IDs.
+
+C and E have independent session-wide sequences, shared across sub-runs.
+Aliases are never reassigned to a different source, even after eviction or
+a failed sub-run. Saved sessions persist the allocator independently of
+source snapshots; legacy hash-based provenance is migrated on load.
+The allocator retains at most 16,384 distinct C/E identities per session;
+after that, new identities cannot be registered, while existing aliases
+remain valid whenever the corresponding source is available.
 
 Use the same `source_refs` field for mixed sources. Do not save raw context
 facts redundantly. Context sources are never compacted; tool results may be

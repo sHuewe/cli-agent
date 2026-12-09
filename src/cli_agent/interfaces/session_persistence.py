@@ -183,6 +183,10 @@ class SessionPersistence:
         if sum(len(value.encode("utf-8")) for value in payloads.values()) > 16 * 1024 * 1024:
             raise ValueError("Saved source snapshots exceed limit.")
         evidence.source_payloads = payloads
+        evidence.context_source_aliases.restore(
+            state.get("context_source_aliases"),
+            evidence.tool_results, evidence.evidences,
+        )
         # Plan belongs to the prior task; keep no active plan when continuing.
         # Existing evidence must not contain dead plan-step references.
         for entry in evidence.evidences.values():
@@ -226,6 +230,7 @@ class SessionPersistence:
                 "evidences": _remove_artifact_paths(copy.deepcopy(list(evidence.evidences.values()))),
                 "tool_results": _remove_artifact_paths(copy.deepcopy(evidence.tool_results)),
                 "next_source_number": evidence._next_source_number,
+                "context_source_aliases": dict(evidence.context_source_aliases.refs),
                 # Snapshots are needed to revalidate cited findings after resume.
                 # Do not persist unrelated raw tool or context data.
                 "source_payloads": {

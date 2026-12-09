@@ -288,6 +288,10 @@ async def execute_sub_run(
         artifact_refs.update(item["artifact"] for item in entry.get("artifacts", []))
     run_id = "sub-" + uuid.uuid4().hex[:12]
     local = EvidenceState()
+    # Share only the session-wide identity-to-alias allocator, never source
+    # contents or visibility. Even an unsuccessful child reserves its aliases;
+    # neither parent nor subsequent children can assign them to other sources.
+    local.context_source_aliases = parent.context_source_aliases
     local._sub_run_inherited_ids = set(ids)
     # The child has no plan. Its evidence tool schemas must not advertise
     # coordinator plan-step metadata, even after dynamic tool refreshes.

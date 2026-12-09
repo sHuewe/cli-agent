@@ -207,3 +207,36 @@ async def test_model_exception_restores_parent_state_even_if_child_mutates_it(mo
     assert agent._evidence_state is parent
     assert parent.snapshot() == before
     assert agent._sub_runs[0]["status"] == "failed"
+
+
+
+@pytest.mark.asyncio
+async def test_context_aliases_shared_but_sources_isolated_across_failed_child(monkeypatch):
+    agent = _coordinator_with_evidence()
+    parent = agent._evidence_state
+    assert parent.register_context("file", "parent", "private context") == "C1"
+    refs = []
+
+    async def child_loop(child_agent, **kwargs):
+        local = child_agent._evidence_state
+        assert "C1" not in local.active_context_refs
+        ref = local.register_context("file", "child", "context version")
+        refs.append(ref)
+        assert ref == "C2"
+        local.add_evidence({"id": "child", "type": "observation",
+                            "statement": "Child finding", "source_refs": [ref]})
+        local.sync_evidence_sources()
+        assert local.evidence_source_refs["child"] == "E1"
+        return _answer("blocked", [])
+
+    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    result = await sub_runs.execute_sub_run(
+        agent, {"task": "Review a narrowly scoped context and report a blocker", "skills": []},
+    )
+    assert result["evidence_ids"] == []
+    assert refs == ["C2"]
+    assert all(source.get("source_ref") != "C2" for source in parent.tool_results.values())
+    assert parent.register_context("file", "parent", "updated context") == "C3"
+    assert parent.register_context("file", "child", "context version") == "C2"
+    parent.sync_evidence_sources()
+    assert parent.evidence_source_refs["inherited"] == "E2"

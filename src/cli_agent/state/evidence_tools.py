@@ -121,7 +121,7 @@ _STEP_FIELDS = {
 }
 _REF_FIELDS = {
     "type": "array", "minItems": 1, "maxItems": 16,
-    "items": {"type": "string", "pattern": r"^(?:S[1-9][0-9]*|[CE][0-9a-f]{16})$"},
+    "items": {"type": "string", "pattern": r"^[SCE][1-9][0-9]*$"},
 }
 _EVIDENCE_FIELDS = {
     "id": {"type": "string", "maxLength": 80},

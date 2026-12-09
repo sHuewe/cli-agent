@@ -16,6 +16,7 @@ def test_context_sources_are_stable_and_not_compacted():
     payload = {"local_reference_file": {"workspace_path": "ratings.csv", "content": "Schmidt,1134"}}
     catalog = reference_context_catalog(state, payload)
     ref = catalog[0]["source_ref"]
+    assert ref == "C1"
     assert reference_context_catalog(state, payload)[0]["source_ref"] == ref
     tool = state.register_result("call-1", tool_name="matches", content="Schmidt lost two matches")
     state.add_evidence({"id": "finding", "type": "observation",
@@ -82,7 +83,7 @@ def test_evidence_sources_have_stable_versions_and_json_projection():
                         "statement": "A finding", "source_refs": [ref]})
     state.sync_evidence_sources()
     derived = state.evidence_source_refs["first"]
-    assert derived.startswith("E")
+    assert derived == "E1"
     projected = state.project([])
     assert json.loads(projected[-1]["content"].split("\n", 1)[1]) == state.model_snapshot()
     with pytest.raises(EvidenceInputError, match="cannot support itself"):
@@ -91,4 +92,44 @@ def test_evidence_sources_have_stable_versions_and_json_projection():
                         "statement": "A derived finding", "source_refs": [derived]})
     state.sync_evidence_sources()
     assert state.evidence_source_refs["first"] == derived
+    assert state.compacted == set()
+
+
+
+def test_context_aliases_survive_task_reset_and_source_eviction(monkeypatch):
+    state = EvidenceState()
+    assert state.register_context("file", "ratings", "first version") == "C1"
+    assert state.register_context("file", "ratings", "second version") == "C2"
+    assert state.register_result("tool-call", tool_name="matches") == "S1"
+    state.begin_task()
+    assert not any(source.get("source_kind") == "context"
+                   for source in state.tool_results.values())
+    assert state.register_context("file", "ratings", "first version") == "C1"
+    assert state.register_context("file", "other", "first version") == "C3"
+
+    # Force eviction of an uncited inactive snapshot; its alias is retained.
+    monkeypatch.setattr("cli_agent.state.evidence_state.MAX_SOURCE_CALLS", 3)
+    state.active_context_refs.clear()
+    assert state.register_context("file", "new", "fourth version") == "C4"
+    assert state.register_context("file", "ratings", "second version") == "C2"
+    assert state.register_context("file", "different", "value") == "C5"
+
+
+def test_evidence_revision_allocates_new_alias_and_preserves_old_version():
+    state = EvidenceState()
+    ref = state.register_context("file", "ratings", "data")
+    state.add_evidence({"id": "first", "type": "observation",
+                        "statement": "first version", "source_refs": [ref]})
+    state.sync_evidence_sources()
+    assert state.evidence_source_refs["first"] == "E1"
+    state.add_evidence({"id": "second", "type": "observation",
+                        "statement": "derived finding", "source_refs": ["E1"]})
+    state.update_evidence({"id": "first", "statement": "second version"})
+    state.sync_evidence_sources()
+    assert state.evidence_source_refs == {"first": "E2", "second": "E3"}
+    assert state.evidences["second"]["tool_calls"][0]["source_ref"] == "E1"
+    state.update_evidence({"id": "first", "statement": "first version"})
+    state.sync_evidence_sources()
+    assert state.evidence_source_refs["first"] == "E1"
+    assert state.evidence_source_refs["second"] == "E3"
     assert state.compacted == set()

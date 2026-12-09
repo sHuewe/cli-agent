@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from cli_agent.state.message_visibility import messages_for_model
+from cli_agent.state.source_aliases import ContextSourceAliases
 from cli_agent.state.evidence_tools import EvidenceOperationsMixin, visible_evidence_state
 
 EVIDENCE_TOOL_NAME = "agent__update_evidence"
@@ -165,6 +166,7 @@ class EvidenceState(EvidenceOperationsMixin):
         self.source_payloads: dict[str, str] = {}
         self.active_context_refs: set[str] = set()
         self.evidence_source_refs: dict[str, str] = {}
+        self.context_source_aliases = ContextSourceAliases()
         self._next_source_number = 1
         self.compacted: set[str] = set()
         self.pending_error: str | None = None
@@ -254,12 +256,11 @@ class EvidenceState(EvidenceOperationsMixin):
             json.dumps([kind, label, content], ensure_ascii=False).encode("utf-8")
         ).hexdigest()
         prefix = "E" if kind == "evidence" else "C"
-        ref = prefix + identity[:16]
         call_id = "context:" + identity
+        ref = self.context_source_aliases.allocate(call_id, prefix)
+        if ref is None:
+            return None
         if call_id not in self.tool_results:
-            if any(meta.get("source_ref") == ref for meta in self.tool_results.values()):
-                # Never allow an ambiguous short hash reference.
-                return None
             if len(self.tool_results) >= MAX_SOURCE_CALLS:
                 cited = {source["call_id"] for e in self.evidences.values()
                          for source in e["tool_calls"]}
