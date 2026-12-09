@@ -77,6 +77,10 @@ finding BEFORE moving to the next subtask. Do not wait until the end to save
 multiple findings together. Not every tool result or plan step needs an evidence.
 Keep evidence statements concise: a precise finding with required numbers,
 limits, and uncertainties, not the investigation history or raw data.
+Prefer one independently verifiable finding per evidence. Split unrelated
+claims or separate entity-level results rather than combining a large table
+of findings into one statement. Keep tightly coupled facts and their necessary
+qualifications together. Each finding must cite its own supporting sources.
 Use agent__remove_evidence to remove outdated or duplicate evidence in batches.
 Use agent__update_evidence when new data refute, constrain, or clarify a prior
 finding. For follow-up questions, treat earlier evidence as verifiable prior

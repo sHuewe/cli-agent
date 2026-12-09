@@ -676,6 +676,7 @@ async def run_model_loop(
             debug_error = None
             previous_count = len(evidence.evidences)
             previous_compacted = len(evidence.compacted)
+            checked = False
             try:
                 raw_args = (internal_call.get("function") or {}).get("arguments") or {}
                 args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
@@ -687,9 +688,9 @@ async def run_model_loop(
                     result_text = json.dumps(plan_result, ensure_ascii=False)
                 elif tool_name == ADD_EVIDENCE_TOOL_NAME:
                     from cli_agent.state.evidence_validation import validate_operation
-                    await validate_operation(agent, evidence, "add_evidence", args)
+                    checked = await validate_operation(agent, evidence, "add_evidence", args)
                     evidence.add_evidence(args)
-                    if getattr(agent, "_evidence_validation_enabled", False):
+                    if checked:
                         evidence.evidences[args["id"]]["validation_status"] = "supported"
                 elif tool_name == REMOVE_EVIDENCE_TOOL_NAME:
                     evidence.remove_evidence(args)
@@ -708,6 +709,8 @@ async def run_model_loop(
                         f"(previously {previous_compacted}). "
                         "Do not save again unless a correction is needed."
                     )
+                if checked:
+                    result_text += " Evidence validation: supported."
                 logger.info("evidence_state_updated entries=%d hidden=%d",
                             len(evidence.evidences), len(evidence.compacted))
             except (EvidenceError, EvidenceInputError, TypeError, ValueError, json.JSONDecodeError) as exc:

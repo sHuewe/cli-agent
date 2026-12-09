@@ -96,6 +96,7 @@ def reset_cleanup_tracking(agent: Any, question: str) -> None:
     """A fresh user task keeps prior evidences, but resets cleanup cadence."""
     agent._cleanup_question = question
     agent._cleanup_runs = []
+    agent._evidence_validation_runs = []
     agent._cleanup_run_sequence = 0
     agent._cleanup_tool_call_count = 0
     agent._cleanup_last_tool_count = 0

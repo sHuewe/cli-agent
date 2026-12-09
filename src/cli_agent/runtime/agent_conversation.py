@@ -83,6 +83,7 @@ class ConversationMixin:
                 "main_full_working_messages.json",
                 "main_evidence_state.json",
                 "main_evidence_update_debug.json",
+                "evidence_validation_runs.json",
                 "main_system_prompt.json",
                 "knowledge_working_messages.json",
                 "knowledge_system_prompt.json",
@@ -139,6 +140,7 @@ class ConversationMixin:
             self._skills.reset()
         getattr(self, "_sub_runs", []).clear()
         getattr(self, "_cleanup_runs", []).clear()
+        getattr(self, "_evidence_validation_runs", []).clear()
         self._last_working_messages = []
         self._last_working_tools = []
         if getattr(self, "_evidence_state", None) is not None:
@@ -420,6 +422,10 @@ class ConversationMixin:
     def cleanup_run_snapshots(self) -> list[dict[str, Any]]:
         """Return cleanup diagnostics, never include them in model history."""
         return copy.deepcopy(getattr(self, "_cleanup_runs", []))
+
+    def evidence_validation_run_snapshots(self) -> list[dict[str, Any]]:
+        """Bounded validator diagnostics for the authenticated context viewer."""
+        return copy.deepcopy(getattr(self, "_evidence_validation_runs", []))
 
     def restored_working_messages_snapshot(self) -> list[dict[str, Any]]:
         """Preview the resumed context from persisted dialogue and current policy.

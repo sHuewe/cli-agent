@@ -5,12 +5,18 @@ import asyncio
 import copy
 import json
 import logging
+import time
+import uuid
 from typing import Any
 
 from cli_agent.state.evidence_tools import EvidenceInputError
 
 LOGGER = logging.getLogger(__name__)
 MAX_VALIDATION_BYTES = 2 * 1024 * 1024
+MAX_VALIDATION_DIAGNOSTIC_BYTES = 8 * 1024 * 1024
+MAX_VALIDATION_DIAGNOSTIC_RUNS = 64
+MAX_VALIDATION_RETRIES = 1
+VALIDATION_PHASE = "evidence_validation"
 VALIDATION_SYSTEM_PROMPT = """You are an independent evidence-grounding verifier.
 Return exactly one JSON object with status and reason. Allowed statuses:
 supported, contradicted, insufficient_sources.
@@ -65,35 +71,119 @@ async def validate_record(agent: Any, state: Any, record: dict) -> None:
         {"role": "system", "content": VALIDATION_SYSTEM_PROMPT},
         {"role": "user", "content": payload},
     ]
-    try:
-        # Keep provider usage accounting, but isolate last-response diagnostics
-        # and the context-limit latch just as delegated runs do.
-        from cli_agent.state.sub_runs import _isolated_sub_run_client
-        client = _isolated_sub_run_client(agent.model_client)
-        response = await client.chat(messages=request, tools=[])
-        if not isinstance(response, dict) or response.get("tool_calls"):
-            raise ValueError("Unexpected validator response.")
-        raw = response.get("content")
-        if not isinstance(raw, str) or len(raw) > 4000:
-            raise ValueError("Invalid validator output size.")
-        from cli_agent.runtime.agent_conversation import _normalize_json_response
-        normalized, error = _normalize_json_response(raw)
-        if error is not None:
-            raise ValueError("Invalid validator JSON.")
-        result = json.loads(normalized)
-        if (not isinstance(result, dict) or set(result) != {"status", "reason"}
-                or result["status"] not in ("supported", "contradicted", "insufficient_sources")
-                or not isinstance(result["reason"], str)
-                or not result["reason"].strip() or len(result["reason"]) > 1000):
-            raise ValueError("Invalid validator result schema.")
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        LOGGER.warning("evidence_validation_failed type=%s", type(exc).__name__)
-        raise EvidenceInputError("Evidence validation unavailable; proposal not saved.") from exc
-    LOGGER.info("evidence_validation status=%s", result["status"])
-    if result["status"] != "supported":
-        raise EvidenceInputError(result["status"] + ": " + result["reason"])
+    for attempt in range(1, MAX_VALIDATION_RETRIES + 2):
+        diagnostic = {
+            "id": "validation-" + uuid.uuid4().hex,
+            "evidence_id": record["id"],
+            "attempt": attempt,
+            "source_refs": [source["source_ref"] for source in sources],
+            "parent_phase": "sub" if getattr(agent, "_coordinator_evidence_state", None) is not None else "main",
+            "model": getattr(agent.model_client, "model", "unknown"),
+            "messages": copy.deepcopy(request),
+            "processing_result": {"status": "running"},
+        }
+        diagnostics = getattr(agent, "_evidence_validation_runs", None)
+        if diagnostics is None:
+            diagnostics = []
+            agent._evidence_validation_runs = diagnostics
+        diagnostics.append(diagnostic)
+        _bound_diagnostics(diagnostics)
+        started = time.monotonic()
+        model_event = (getattr(agent, "event_callback", None)
+                       if getattr(agent, "_sdk_event_reporting", False) else None)
+        call_id = diagnostic["id"]
+        result = None
+        failure = None
+        client = None
+        if model_event is not None:
+            await model_event("model_started", {"call_id": call_id, "phase": VALIDATION_PHASE})
+        try:
+            from cli_agent.state.sub_runs import _isolated_sub_run_client
+            from cli_agent.models.model import log_model_call_diagnostics
+            from cli_agent.platform.telemetry import span, set_attribute
+            client = _isolated_sub_run_client(agent.model_client)
+            with span("llm.request", phase=VALIDATION_PHASE,
+                      model=getattr(client, "model", "unknown")) as llm_span:
+                response = await client.chat(messages=request, tools=[])
+                usage = getattr(client, "last_usage", None)
+                for field in ("input_tokens", "output_tokens", "total_tokens"):
+                    set_attribute(llm_span, "llm." + field, getattr(usage, field, None))
+            log_model_call_diagnostics(client, phase=VALIDATION_PHASE)
+            raw = response.get("content") if isinstance(response, dict) else None
+            if isinstance(raw, str):
+                diagnostic["messages"].append({
+                    "role": "assistant", "content": raw[:4000],
+                })
+                if len(raw) > 4000:
+                    diagnostic["response_truncated"] = True
+            if not isinstance(response, dict) or response.get("tool_calls"):
+                raise ValueError("Unexpected validator response.")
+            if not isinstance(raw, str) or len(raw) > 4000:
+                raise ValueError("Invalid validator output size.")
+            from cli_agent.runtime.agent_conversation import _normalize_json_response
+            normalized, error = _normalize_json_response(raw)
+            if error is not None:
+                raise ValueError("Invalid validator JSON.")
+            result = json.loads(normalized)
+            if (not isinstance(result, dict) or set(result) != {"status", "reason"}
+                    or result["status"] not in ("supported", "contradicted", "insufficient_sources")
+                    or not isinstance(result["reason"], str)
+                    or not result["reason"].strip() or len(result["reason"]) > 1000):
+                result = None
+                raise ValueError("Invalid validator result schema.")
+        except asyncio.CancelledError:
+            diagnostic["processing_result"] = {"status": "cancelled"}
+            raise
+        except Exception as exc:
+            failure = exc
+            diagnostic["processing_result"] = {
+                "status": "technical_error", "error_type": type(exc).__name__,
+                "will_retry": attempt <= MAX_VALIDATION_RETRIES,
+            }
+            LOGGER.warning("evidence_validation_failed type=%s attempt=%d retry=%s",
+                           type(exc).__name__, attempt, attempt <= MAX_VALIDATION_RETRIES)
+        else:
+            diagnostic["processing_result"] = dict(result)
+            LOGGER.info("evidence_validation status=%s attempt=%d", result["status"], attempt)
+        finally:
+            diagnostic["duration_ms"] = round((time.monotonic() - started) * 1000, 2)
+            usage = getattr(client, "last_usage", None)
+            diagnostic["usage"] = {
+                field: getattr(usage, field, None)
+                for field in ("input_tokens", "output_tokens", "total_tokens")
+            }
+            _bound_diagnostics(diagnostics)
+            LOGGER.info("evidence_validation_attempt attempt=%d duration_ms=%s status=%s",
+                        attempt, diagnostic["duration_ms"], diagnostic["processing_result"]["status"])
+            if model_event is not None:
+                await model_event("model_finished", {
+                    "call_id": call_id, "phase": VALIDATION_PHASE,
+                    "status": "success" if diagnostic["processing_result"]["status"] in
+                    ("supported", "contradicted", "insufficient_sources") else "error",
+                })
+            if getattr(agent, "dump_llm_context", False):
+                agent._dump_value("evidence_validation_runs.json", diagnostics)
+        if failure is not None:
+            if attempt <= MAX_VALIDATION_RETRIES:
+                continue
+            raise EvidenceInputError(
+                "Evidence validation unavailable; proposal not saved. "
+                "Technical retry exhausted; do not rewrite the claim solely because of this error."
+            ) from failure
+        if result["status"] != "supported":
+            raise EvidenceInputError(result["status"] + ": " + result["reason"])
+        return
+
+
+def _bound_diagnostics(records: list[dict]) -> None:
+    """Keep recent exact requests only; never put diagnostics into model history."""
+    if len(records) > MAX_VALIDATION_DIAGNOSTIC_RUNS:
+        del records[:-MAX_VALIDATION_DIAGNOSTIC_RUNS]
+    sizes = [len(json.dumps(record, ensure_ascii=False).encode("utf-8")) for record in records]
+    total = sum(sizes)
+    while len(records) > 1 and total > MAX_VALIDATION_DIAGNOSTIC_BYTES:
+        total -= sizes.pop(0)
+        records.pop(0)
 
 
 async def validate_operation(agent: Any, state: Any, operation: str, args: dict) -> bool:

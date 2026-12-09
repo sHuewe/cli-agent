@@ -133,3 +133,72 @@ def test_evidence_revision_allocates_new_alias_and_preserves_old_version():
     assert state.evidence_source_refs["first"] == "E1"
     assert state.evidence_source_refs["second"] == "E3"
     assert state.compacted == set()
+
+
+class SequenceValidator:
+    model = "test-validator"
+
+    def __init__(self, replies, requests):
+        self.replies = iter(replies)
+        self.requests = requests
+        self.last_usage = None
+
+    async def chat(self, *, messages, tools):
+        self.requests.append((messages, tools))
+        reply = next(self.replies)
+        if isinstance(reply, Exception):
+            raise reply
+        self.last_usage = SimpleNamespace(input_tokens=20, output_tokens=5, total_tokens=25)
+        return {"content": reply}
+
+
+@pytest.mark.parametrize("first_reply", ["not JSON", RuntimeError("provider failed")])
+def test_validator_retries_technical_errors_only_and_records_attempts(first_reply):
+    state = EvidenceState()
+    ref = state.register_context("file", "ratings", "Schmidt 1134")
+    requests, events = [], []
+
+    async def event(kind, payload):
+        events.append((kind, payload))
+
+    agent = SimpleNamespace(_evidence_validation_enabled=True, _sdk_event_reporting=True,
+                            event_callback=event, model_client=SequenceValidator(
+                                [first_reply, '{"status":"supported","reason":"checked"}'], requests))
+    args = {"id": "finding", "type": "observation", "statement": "Schmidt 1134",
+            "source_refs": [ref]}
+    assert asyncio.run(validate_operation(agent, state, "add_evidence", args))
+    assert requests[0] == requests[1]
+    assert requests[0][1] == []
+    runs = agent._evidence_validation_runs
+    assert [r["processing_result"]["status"] for r in runs] == ["technical_error", "supported"]
+    assert runs[0]["processing_result"]["will_retry"]
+    assert runs[1]["messages"][0:2] == requests[1][0]
+    assert runs[1]["usage"]["total_tokens"] == 25
+    assert runs[1]["source_refs"] == [ref]
+    assert runs[1]["duration_ms"] >= 0
+    assert [kind for kind, _ in events] == ["model_started", "model_finished"] * 2
+    assert all(p["phase"] == "evidence_validation" for _, p in events)
+    assert state.evidences == {}
+    assert not state.compacted
+
+
+@pytest.mark.parametrize("replies, expected, count", [
+    (['{"status":"contradicted","reason":"wrong value"}'], "contradicted", 1),
+    (['{"status":"insufficient_sources","reason":"missing source"}'], "insufficient_sources", 1),
+    (["bad JSON", "also bad"], "retry exhausted", 2),
+])
+def test_validator_no_retry_on_domain_rejection_and_no_commit_on_failure(replies, expected, count):
+    state = EvidenceState()
+    ref = state.register_result("call", tool_name="ratings", content="Schmidt 1134")
+    requests = []
+    agent = SimpleNamespace(_evidence_validation_enabled=True,
+                            model_client=SequenceValidator(replies, requests))
+    with pytest.raises(EvidenceInputError, match=expected):
+        asyncio.run(validate_operation(agent, state, "add_evidence", {
+            "id": "finding", "type": "observation", "statement": "Schmidt 1314",
+            "source_refs": [ref],
+        }))
+    assert len(requests) == count
+    assert not state.evidences
+    assert not state.compacted
+    assert len(agent._evidence_validation_runs) == count
