@@ -176,6 +176,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._request_tool_calls = 0
         self.max_additional_knowledge_calls = max_additional_knowledge_calls
         self.logging_config = logging_config or LoggingConfig()
+        logger.info("evidence_validation_config enabled=%s",
+                    evidence_enabled and evidence_validation_enabled)
         self.telemetry_config = TelemetryConfig()  # Set by configured entry points.
         self.config_file = config_file
         self.base_system_prompt = system_prompt if system_prompt is not None else BASE_SYSTEM_PROMPT
