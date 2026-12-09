@@ -342,7 +342,18 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
         max_tool_calls=5, phase="main",
     ))
     assert result == "100 W"
-    assert len(state.tool_results) == 1
+    # The source registry now also contains immutable evidence references.
+    # Only the actual completed tool call may be compacted.
+    tool_sources = {key: value for key, value in state.tool_results.items()
+                    if value.get("source_kind", "tool") == "tool"}
+    assert set(tool_sources) == set(model.saw_ids)
+    assert tool_sources[model.saw_ids[0]]["source_ref"] == "S1"
+    derived_sources = [value for value in state.tool_results.values()
+                       if value.get("source_kind") == "evidence"]
+    assert len(derived_sources) == 1
+    assert derived_sources[0]["label"] == "reading"
+    assert derived_sources[0]["source_ref"] == state.evidence_source_refs["reading"]
+    assert derived_sources[0]["source_ref"].startswith("E")
     assert state.snapshot()["compacted_tool_call_ids"] == model.saw_ids
     assert messages[1]["tool_calls"][0]["id"] == model.saw_ids[0]
 
