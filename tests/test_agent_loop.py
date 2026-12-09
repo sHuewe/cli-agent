@@ -460,3 +460,38 @@ def test_additional_knowledge_limit_hides_only_reentry(monkeypatch):
     agent._knowledge_reentry_calls = 0
     assert _run(agent, tools=[reentry, other]) == "answer"
     assert agent.model_client.tool_sets == [[reentry, other], [other]]
+
+
+def test_knowledge_stops_after_four_rounds_without_progress() -> None:
+    state = _KnowledgeRunState(allowed_calls={"area": {"knowledge_index"}})
+    def rejected():
+        return {"role": "assistant", "content": "", "tool_calls": [{
+            "function": {"name": "okf__knowledge_index", "arguments": {"path": "invented"}}
+        }]}
+    agent = LoopAgent([rejected() for _ in range(4)])
+    agent._requires_approval = lambda *args, **kwargs: False
+    tools = [{"function": {"name": "okf__knowledge_index"}}]
+    routes = {"okf__knowledge_index": (object(), "knowledge_index", SimpleNamespace(name="okf"))}
+    result = json.loads(_run(agent, phase="knowledge", state=state, tools=tools, routes=routes))
+    assert result["reason_code"] == "retrieval_incomplete"
+    assert len(agent.model_client.tool_sets) == 4
+
+
+def test_knowledge_stall_forces_selection_with_existing_concepts() -> None:
+    state = _KnowledgeRunState()
+    token = state.register_concept({"kind": "concept", "path": "a.md", "content": "A"})
+    def rejected():
+        return {"role": "assistant", "content": "", "tool_calls": [{
+            "function": {"name": "okf__knowledge_index", "arguments": {"path": "invented"}}
+        }]}
+    agent = LoopAgent([rejected() for _ in range(4)] + [{
+        "role": "assistant", "content": json.dumps({
+            "found_content": True, "selected_okf_tokens": [token], "warnings": []
+        })
+    }])
+    agent._requires_approval = lambda *args, **kwargs: False
+    tools = [{"function": {"name": "okf__knowledge_index"}}]
+    routes = {"okf__knowledge_index": (object(), "knowledge_index", SimpleNamespace(name="okf"))}
+    result = json.loads(_run(agent, phase="knowledge", state=state, tools=tools, routes=routes))
+    assert result["selected_okf_tokens"] == [token]
+    assert agent.model_client.tool_sets[-1] == []

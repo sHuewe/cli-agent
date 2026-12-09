@@ -98,3 +98,21 @@ Security therefore does not depend on retrieval-model compliance alone. Determin
 - Selected OKF material gains no privileges in the main phase and remains untrusted reference context.
 
 Even the internal OKF MCP server's `instructions` are subordinate to the central Knowledge rules and are not a separate security boundary.
+
+
+### Navigation and recovery
+
+Links to existing `index.md` files are offered as directory paths with
+`next_tool=knowledge_index`. Follow the normalized path and tool in the
+structured result rather than copying the original Markdown link. Missing
+or unsafe links do not grant navigation permissions.
+
+Knowledge tool-result compression preserves the structured navigation and
+metadata; only the prose content can be summarized. The original verified
+Concept text remains the source for final selection.
+
+After four consecutive tool-request rounds without a successful Knowledge
+call, the agent stops retrieval and requests selection from already read
+Concepts. If none were read, it reports incomplete retrieval rather than
+claiming that no matching knowledge exists. The host-initiated root index
+call is included in SDK tool lifecycle events and optional argument tracing.

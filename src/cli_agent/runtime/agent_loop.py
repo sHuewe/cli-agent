@@ -109,6 +109,11 @@ async def run_model_loop(
     budget_notice = False
     knowledge_notice = False
     exhausted_tool_retries = 0
+    knowledge_stalled_rounds = 0
+    knowledge_attempted = False
+    last_knowledge_progress = (
+        knowledge_state.successful_followup_calls if knowledge_state is not None else 0
+    )
 
     def partial_sub_result(reason: str) -> str:
         evidence_state = getattr(agent, "_evidence_state", None)
@@ -130,6 +135,37 @@ async def run_model_loop(
     ] = []
 
     while True:
+        if phase == "knowledge" and knowledge_state is not None and knowledge_attempted:
+            progress = knowledge_state.successful_followup_calls
+            knowledge_stalled_rounds = (
+                0 if progress > last_knowledge_progress else knowledge_stalled_rounds + 1
+            )
+            last_knowledge_progress = progress
+            knowledge_attempted = False
+            if knowledge_stalled_rounds >= 4 and not knowledge_selection_only_mode:
+                logger.warning("knowledge_no_progress rounds=%d", knowledge_stalled_rounds)
+                if not knowledge_state.concepts:
+                    fallback = _fallback_knowledge_selection(
+                        None, knowledge_state,
+                        reason="Repeated Knowledge tool calls made no progress before any concept was read.",
+                    )
+                    agent._dump_value("knowledge_selection_fallback.json", fallback)
+                    return json.dumps(fallback, ensure_ascii=False)
+                knowledge_selection_only_mode = True
+                valid_tokens = {
+                    token: document["path"]
+                    for token, document in knowledge_state.concepts.items()
+                }
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Repeated Knowledge tool calls made no progress. "
+                        "No further tools are available. Select only materially relevant "
+                        "already read concepts, report remaining uncertainty in warnings, "
+                        "and return the required final JSON. Valid tokens: "
+                        + json.dumps(valid_tokens, ensure_ascii=False)
+                    ),
+                })
         if phase == "main":
             await maybe_cleanup_evidences(agent)
         if phase == "sub" and calls >= SUB_RUN_SOFT_TOOL_LIMIT:
@@ -497,6 +533,8 @@ async def run_model_loop(
             )
             continue
 
+        if tool_calls and phase == "knowledge":
+            knowledge_attempted = True
         if tool_calls and request_limit is not None:
             # Reserve a shared request budget before dispatch, including denied
             # and malformed calls. A delegated run cannot bypass this limit.
