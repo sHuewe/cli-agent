@@ -190,6 +190,10 @@ the investigation, not only at its end. Usually produce at least one new
 source-backed evidence, preferably one per significant result. NEVER invent
 evidence IDs, sources or findings. Previously inherited evidences are context,
 not your new output. Do not edit them.
+The optional user_message_sources contains original user messages with C refs.
+Use them as source data for the assigned task; cite them for user-provided
+premises and distinguish explicit premises from assumptions or independently
+verified facts. The coordinator-generated task is not an original user source.
 On success, return the IDs of the NEW evidences you saved; the coordinator
 will receive these evidences and their verified provenance automatically.
 A completed sub-run MUST create at least one new evidence. If no finding can
@@ -299,6 +303,27 @@ async def execute_sub_run(
     # Do not advertise undelegated sandbox sources as candidate evidence.
     delegated_source_calls = {source["call_id"] for i in ids
                               for source in parent.evidences[i]["tool_calls"]}
+    # The current original user request is relevant to every delegated step.
+    # Older user messages are transferred only when cited by an explicitly
+    # delegated finding. Never register the generated task as user input.
+    user_sources = []
+    for call_id, source in parent.tool_results.items():
+        if source.get("tool_name") != "user_message" or source.get("source_kind") != "context":
+            continue
+        if (source.get("source_ref") != parent.current_user_source_ref
+                and call_id not in delegated_source_calls):
+            continue
+        payload = parent.source_payloads.get(call_id)
+        if payload is None:
+            continue
+        content = json.loads(payload)
+        if not isinstance(content, str):
+            continue
+        delegated_source_calls.add(call_id)
+        local.active_context_refs.add(source["source_ref"])
+        user_sources.append({"source_ref": source["source_ref"], "content": content})
+    if user_sources:
+        delegated_context["user_message_sources"] = user_sources
     local.tool_results = {call_id: copy.deepcopy(source)
                           for call_id, source in parent.tool_results.items()
                           if call_id in delegated_source_calls or (

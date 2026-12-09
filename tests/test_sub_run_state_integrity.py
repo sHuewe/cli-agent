@@ -240,3 +240,37 @@ async def test_context_aliases_shared_but_sources_isolated_across_failed_child(m
     assert parent.register_context("file", "child", "context version") == "C2"
     parent.sync_evidence_sources()
     assert parent.evidence_source_refs["inherited"] == "E2"
+
+
+@pytest.mark.asyncio
+async def test_sub_run_receives_original_user_sources_not_generated_task(monkeypatch):
+    agent = _coordinator_with_evidence()
+    parent = agent._evidence_state
+    parent.user_message_for_model("Unrelated older message")
+    parent.user_message_for_model("Earlier relevant pairing")
+    parent.add_evidence({"id": "pairing", "type": "observation",
+                         "statement": "User reported pairing",
+                         "source_refs": ["C2"], "plan_step_id": "read"})
+    parent.user_message_for_model("Current user request", current=True)
+    async def child_loop(child_agent, **kwargs):
+        local = child_agent._evidence_state
+        task = json.loads(kwargs["messages"][-1]["content"])
+        assert task["user_message_sources"] == [
+            {"source_ref": "C2", "content": "Earlier relevant pairing"},
+            {"source_ref": "C3", "content": "Current user request"},
+        ]
+        assert "C1" not in local.active_context_refs
+        assert {"C2", "C3"} <= local.active_context_refs
+        assert all("Generated task" not in value for value in local.source_payloads.values())
+        local.add_evidence({"id": "child", "type": "hypothesis",
+                            "statement": "Conditional result",
+                            "source_refs": ["C2", "C3"]})
+        return _answer("completed", ["child"])
+
+    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    result = await sub_runs.execute_sub_run(
+        agent, {"task": "Generated task for the scoped analysis", "skills": [],
+                "plan_step_id": "read", "evidence_ids": ["pairing"]},
+    )
+    promoted = parent.evidences[result["evidence_ids"][0]]
+    assert [s["source_ref"] for s in promoted["tool_calls"]] == ["C2", "C3"]

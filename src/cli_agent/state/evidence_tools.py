@@ -220,6 +220,7 @@ class EvidenceOperationsMixin:
         self.plan = None
         self.compacted.clear()
         self.active_context_refs.clear()
+        self.current_user_source_ref = None
         self.evidence_source_refs.clear()
         # Keep cited historical snapshots for revisions; discard inactive,
         # uncited context snapshots. User-supplied context itself is untouched.

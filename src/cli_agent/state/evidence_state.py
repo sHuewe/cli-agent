@@ -165,6 +165,7 @@ class EvidenceState(EvidenceOperationsMixin):
         # Context entries share the reference registry, never the compaction set.
         self.source_payloads: dict[str, str] = {}
         self.active_context_refs: set[str] = set()
+        self.current_user_source_ref: str | None = None
         self.evidence_source_refs: dict[str, str] = {}
         self.context_source_aliases = ContextSourceAliases()
         self._next_source_number = 1
@@ -280,6 +281,16 @@ class EvidenceState(EvidenceOperationsMixin):
         self.active_context_refs.add(ref)
         self.refresh_model_tools()
         return ref
+
+    def user_message_for_model(self, content: str, *, current: bool = False) -> dict[str, Any]:
+        """Register actual user input; leave stored dialogue and its role intact."""
+        ref = self.register_context("user_message", "user_message", content)
+        if current:
+            self.current_user_source_ref = ref
+        return {
+            "role": "user",
+            "content": f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content,
+        }
 
     def sync_evidence_sources(self) -> None:
         """Expose current immutable evidence versions as optional derived sources."""

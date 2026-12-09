@@ -73,3 +73,16 @@ bounded to 64 attempts and an approximately 8 MiB serialized budget, and
 are not added to model context or saved sessions. If `dump_llm_context`
 is enabled, `evidence_validation_runs.json` contains the same diagnostics;
 it can include sensitive source data, like existing context dumps.
+
+
+Original user messages are context sources of type `user_message`. The main
+model receives the unchanged user text prefixed by `[Quelle Cn: user_message]`,
+with role `user` preserved. Stored history remains raw. On subsequent tasks,
+original history messages are re-registered with the same aliases; generated
+reference, repair and delegation messages are not registered as user input.
+A delegated run receives the current original user message plus older user
+messages cited by explicitly delegated findings, as separate source data.
+Its generated task is not a user source. A validator can accept explicitly
+stipulated user premises for conditional findings without independently
+verifying them, but must distinguish such premises and labeled assumptions
+from independently established facts.

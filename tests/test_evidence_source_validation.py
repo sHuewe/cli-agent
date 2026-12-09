@@ -202,3 +202,34 @@ def test_validator_no_retry_on_domain_rejection_and_no_commit_on_failure(replies
     assert not state.evidences
     assert not state.compacted
     assert len(agent._evidence_validation_runs) == count
+
+
+def test_original_user_messages_are_context_sources_without_changing_role():
+    state = EvidenceState()
+    original = "We play A/B and C/D in doubles."
+    message = state.user_message_for_model(original, current=True)
+    ref = state.current_user_source_ref
+    assert ref == "C1"
+    assert message == {"role": "user", "content": "[Quelle C1: user_message]\n" + original}
+    assert state.user_message_for_model(original) == message
+    source = next(iter(state.tool_results.values()))
+    assert source["source_kind"] == "context"
+    assert source["tool_name"] == "user_message"
+    requests = []
+    agent = SimpleNamespace(_evidence_validation_enabled=True,
+                            model_client=Validator("supported", requests))
+    args = {"id": "finding", "type": "calculation",
+            "statement": "Conditional on the user's pairing, assuming A/B is D1.",
+            "source_refs": [ref]}
+    assert asyncio.run(validate_operation(agent, state, "add_evidence", args))
+    payload = json.loads(requests[0][0][1]["content"])
+    assert payload["sources"][0]["source_type"] == "user_message"
+    assert json.loads(payload["sources"][0]["content"]) == original
+    state.add_evidence(args)
+    assert not state.compacted
+    assert state.project([message])[0] == message
+    state.begin_task()
+    assert state.current_user_source_ref is None
+    assert state.user_message_for_model(original) == message
+    assert state.user_message_for_model("Changed pairing.", current=True)["content"].startswith(
+        "[Quelle C2: user_message]")

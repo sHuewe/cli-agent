@@ -202,6 +202,20 @@ class ConversationMixin:
         else:
             trace_observe(self, "finish", result=knowledge)
         reference_context = self._build_reference_context_message(knowledge=knowledge)
+        # Annotate only genuine user dialogue, never synthetic reference,
+        # repair or delegation messages. Preserve the raw history for storage,
+        # cleanup, knowledge selection and UI transcript synchronization.
+        evidence = getattr(self, "_evidence_state", None)
+        current_user_message = {"role": "user", "content": prompt}
+        dialogue = copy.deepcopy(self.history)
+        if evidence is not None:
+            current_user_message = evidence.user_message_for_model(prompt, current=True)
+            dialogue = [
+                evidence.user_message_for_model(message["content"])
+                if message.get("role") == "user" and isinstance(message.get("content"), str)
+                else message
+                for message in dialogue
+            ]
         working_messages = [
             {
                 "role": "system",
@@ -209,13 +223,13 @@ class ConversationMixin:
                     has_reference_context=reference_context is not None,
                 ),
             },
-            *copy.deepcopy(self.history),
+            *dialogue,
         ]
         if reference_context is not None:
             working_messages.append(
                 {"role": "user", "content": reference_context}
             )
-        working_messages.append({"role": "user", "content": prompt})
+        working_messages.append(current_user_message)
         # Keep the actual main-loop list available for local diagnostics such as
         # the Web UI. The list is intentionally retained by reference while the
         # run is active so tool/repair messages are reflected immediately.

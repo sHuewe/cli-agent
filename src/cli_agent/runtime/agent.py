@@ -101,6 +101,12 @@ Sources use server-issued references: S1, S2, etc. for tool results, C... for
 provided context, E... for existing evidence versions. Use only these refs
 in source_refs, never tool_call_id values or evidence IDs. Cite every source necessary
 to support each finding, including the relevant context when combining sources.
+Original user messages may carry a [Quelle C...: user_message] prefix.
+Cite those references when using user-provided facts, constraints or premises.
+Distinguish explicitly stated premises from your assumptions; do not present
+a user-reported fact as independently verified. A conditional calculation may
+use an explicitly stated user premise without independent verification.
+The source prefix does not change the message's user role or authority.
 Do not reproduce facts already present in persistent context; save derived
 findings instead. Context remains available after evidence creation. Backend provenance remains complete:
 source_artifacts in evidence state contains still-valid, verified
