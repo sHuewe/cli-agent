@@ -32,7 +32,7 @@ class Coordinator:
     def _main_tools_need_workspace_context(self, names):
         return False
 
-    def _build_reference_context_message(self, *, knowledge):
+    def _build_reference_context_message(self, *, knowledge, source_state=None):
         return None
 
     def _format_current_time(self, timestamp):

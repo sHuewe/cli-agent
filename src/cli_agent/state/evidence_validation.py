@@ -50,6 +50,7 @@ async def validate_record(agent: Any, state: Any, record: dict) -> None:
         if source.get("source_kind") == "evidence" and source.get("label") == record["id"]:
             raise EvidenceInputError("insufficient_sources: an evidence cannot support itself.")
         sources.append({"source_ref": ref, "kind": source.get("source_kind", "tool"),
+                        "source_type": source.get("tool_name"),
                         "label": source.get("label", source.get("tool_name")),
                         "content": content})
     manager = getattr(agent, "_skills", None)

@@ -312,12 +312,20 @@ async def maybe_cleanup_evidences(agent: Any) -> None:
                     # Cleanup is another LLM writer. Never let it bypass the
                     # same grounding gate used for add/update operations.
                     from cli_agent.state.evidence_validation import preview_state, validate_record
+                    from cli_agent.state.evidence_tools import EvidenceInputError
                     preview = preview_state(state)
                     changed = apply_cleanup_delta(preview, delta)
-                    for key, entry in preview.evidences.items():
-                        if entry != state.evidences.get(key):
-                            await validate_record(agent, state, entry)
-                            entry["validation_status"] = "supported"
+                    try:
+                        for key, entry in preview.evidences.items():
+                            if entry != state.evidences.get(key):
+                                await validate_record(agent, state, entry)
+                                entry["validation_status"] = "supported"
+                    except EvidenceInputError:
+                        # Rejection is not a JSON formatting problem. Preserve
+                        # all original entries and avoid repeated validator calls.
+                        result["status"] = "rejected"
+                        LOGGER.info("evidence_cleanup grounding rejected")
+                        break
                     state.evidences = preview.evidences
                     state.refresh_model_tools()
                 else:

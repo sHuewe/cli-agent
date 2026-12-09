@@ -72,3 +72,23 @@ def test_supported_proposal_and_unavailable_source():
         asyncio.run(validate_operation(agent, state, "update_evidence",
                                         {"id": "finding", "statement": "Different claim"}))
     assert state.evidences["finding"]["statement"] == args["statement"]
+
+
+
+def test_evidence_sources_have_stable_versions_and_json_projection():
+    state = EvidenceState()
+    ref = state.register_context("file", "ratings", "Schmidt 1134")
+    state.add_evidence({"id": "first", "type": "observation",
+                        "statement": "A finding", "source_refs": [ref]})
+    state.sync_evidence_sources()
+    derived = state.evidence_source_refs["first"]
+    assert derived.startswith("E")
+    projected = state.project([])
+    assert json.loads(projected[-1]["content"].split("\n", 1)[1]) == state.model_snapshot()
+    with pytest.raises(EvidenceInputError, match="cannot support itself"):
+        state.update_evidence({"id": "first", "source_refs": [derived]})
+    state.add_evidence({"id": "second", "type": "observation",
+                        "statement": "A derived finding", "source_refs": [derived]})
+    state.sync_evidence_sources()
+    assert state.evidence_source_refs["first"] == derived
+    assert state.compacted == set()

@@ -257,6 +257,9 @@ class EvidenceState(EvidenceOperationsMixin):
         ref = prefix + identity[:16]
         call_id = "context:" + identity
         if call_id not in self.tool_results:
+            if any(meta.get("source_ref") == ref for meta in self.tool_results.values()):
+                # Never allow an ambiguous short hash reference.
+                return None
             if len(self.tool_results) >= MAX_SOURCE_CALLS:
                 cited = {source["call_id"] for e in self.evidences.values()
                          for source in e["tool_calls"]}
@@ -286,6 +289,8 @@ class EvidenceState(EvidenceOperationsMixin):
                 "evidence_id": evidence_id, "type": record["type"],
                 "statement": record["statement"],
                 "validation_status": record.get("validation_status", "not_validated"),
+                "source_refs": [source.get("source_ref", source["call_id"])
+                                for source in record["tool_calls"]],
             })
             if ref:
                 self.evidence_source_refs[evidence_id] = ref
@@ -606,7 +611,13 @@ class EvidenceState(EvidenceOperationsMixin):
 
     def model_snapshot(self) -> dict[str, Any]:
         """Only task-relevant working memory; omit internal compaction IDs."""
-        return visible_evidence_state(self.evidences, self.plan)
+        result = visible_evidence_state(self.evidences, self.plan)
+        if self.evidence_source_refs:
+            result["evidence_source_refs"] = {
+                key: ref for key, ref in self.evidence_source_refs.items()
+                if key in self.evidences
+            }
+        return result
 
     def snapshot(self) -> dict[str, Any]:
         """Complete diagnostic snapshot, including hidden-call bookkeeping."""
@@ -649,9 +660,6 @@ class EvidenceState(EvidenceOperationsMixin):
                     "request for verification. Source links verify provenance, "
                     "not factual correctness; hypotheses remain uncertain.]\n"
                     + json.dumps(self.model_snapshot(), ensure_ascii=False)
-                    + ("\nExisting evidence source refs (not evidence IDs): "
-                       + json.dumps(self.evidence_source_refs, ensure_ascii=False)
-                       if self.evidence_source_refs else "")
                 ),
             }
             projected.append(note)

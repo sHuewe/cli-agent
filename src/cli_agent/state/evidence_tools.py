@@ -285,9 +285,13 @@ class EvidenceOperationsMixin:
                 raise EvidenceInputError("plan_step_id muss einen aktuellen Planschritt bezeichnen.")
         elif "plan_step_id" in args and not getattr(self, "_sub_run_no_plan", False):
             raise EvidenceInputError("plan_step_id is not allowed without a plan.")
+        sources = self._resolve_refs(args["source_refs"])
+        if any(source.get("source_kind") == "evidence" and source.get("label") == evidence_id
+               for source in sources):
+            raise EvidenceInputError("An evidence cannot support itself.")
         return {
             "id": evidence_id, "type": args["type"], "statement": statement,
-            "tool_calls": self._resolve_refs(args["source_refs"]),
+            "tool_calls": sources,
             **({"plan_step_id": step} if self.plan is not None else {}),
         }
 
@@ -356,6 +360,9 @@ class EvidenceOperationsMixin:
             record["plan_step_id"] = sid
         if "source_refs" in args:
             record["tool_calls"] = self._resolve_refs(args["source_refs"])
+        if any(source.get("source_kind") == "evidence" and source.get("label") == key
+               for source in record["tool_calls"]):
+            raise EvidenceInputError("An evidence cannot support itself.")
         if record == self.evidences[key]:
             raise EvidenceInputError("Evidence update contains no changes.")
         if any(record.get(field) != self.evidences[key].get(field)
