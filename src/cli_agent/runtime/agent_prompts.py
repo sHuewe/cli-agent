@@ -28,8 +28,12 @@ only and are insufficient evidence for the final result. For an applicable
 request, follow the most plausible branch until you have successfully read
 at least one concept. Expand the search afterward only while the concepts
 already read are insufficient for the task. Consider synonyms as well as
-broader or supporting concepts. Use only paths that appear exactly in
-`root_index` or the `internal_links` of a tool result; never invent paths.
+broader or supporting concepts. Use the exact normalized path AND corresponding
+`next_tool` from `root_index`, `entries`, or `internal_links` of a tool
+result, not a path copied from Markdown prose. Index links offer directory
+paths for `knowledge_index`; do not append `/index.md`. If a tool call is
+rejected, use the offered correction or choose another discovered branch.
+Never invent paths or retry a completed call.
 For action requests, relevant details include prerequisites, constraints,
 parameters, input formats, procedures, interfaces, examples, failure cases,
 and security requirements. Report `not_found` only after reading at least

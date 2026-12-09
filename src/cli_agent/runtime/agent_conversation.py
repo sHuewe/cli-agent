@@ -579,13 +579,37 @@ class ConversationMixin:
                     raise RuntimeError("The OKF tool 'knowledge_index' is unavailable.")
                 root_session, root_tool_name, _ = root_route
                 root_arguments = {"path": "."}
-                root_result = await await_mcp_operation(
-                    root_session.call_tool(root_tool_name, root_arguments),
-                    timeout_seconds=MCP_TOOL_CALL_TIMEOUT_SECONDS,
-                    operation="MCP-Tool 'okf__knowledge_index'",
+                from uuid import uuid4
+
+                # The root is host-initiated, but should be observable just
+                # like model-requested tools in the SDK (including failures).
+                callback = (
+                    getattr(self, "event_callback", None)
+                    if getattr(self, "_sdk_event_reporting", False) else None
                 )
-                if bool(getattr(root_result, "isError", False)):
-                    raise RuntimeError("OKF-Root-Index konnte nicht gelesen werden.")
+                root_call_id = uuid4().hex
+                recorder = getattr(self, "_sdk_tool_argument_recorder", None)
+                if recorder is not None:
+                    recorder(root_call_id, root_arguments)
+                event_data = {
+                    "call_id": root_call_id, "tool": "okf__knowledge_index",
+                    "phase": "knowledge",
+                }
+                if callback is not None:
+                    await callback("tool_started", event_data)
+                status = "error"
+                try:
+                    root_result = await await_mcp_operation(
+                        root_session.call_tool(root_tool_name, root_arguments),
+                        timeout_seconds=MCP_TOOL_CALL_TIMEOUT_SECONDS,
+                        operation="MCP-Tool 'okf__knowledge_index'",
+                    )
+                    if bool(getattr(root_result, "isError", False)):
+                        raise RuntimeError("OKF-Root-Index konnte nicht gelesen werden.")
+                    status = "success"
+                finally:
+                    if callback is not None:
+                        await callback("tool_finished", {**event_data, "status": status})
                 root_result_text = tool_result_text(root_result)
                 try:
                     root_index: Any = json.loads(root_result_text)

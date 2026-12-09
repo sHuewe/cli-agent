@@ -769,3 +769,27 @@ def test_cleanup_run_snapshots_are_isolated_from_diagnostic_storage() -> None:
     assert original["processing_result"]["status"] == "applied"
     agent.reset_history()
     assert agent.cleanup_run_snapshots() == []
+
+
+def test_host_root_index_emits_sdk_tool_lifecycle_and_arguments() -> None:
+    agent = ConversationHarness()
+    session = KnowledgeRootSession(_knowledge_root_result())
+    _configure_knowledge(agent, session)
+    events = []
+    arguments = []
+    async def callback(kind, payload):
+        events.append((kind, payload))
+    async def fake_loop(**kwargs):
+        return json.dumps({"found_content": False, "selected_okf_tokens": [],
+                           "warnings": [], "reason_code": "not_applicable"})
+    agent.event_callback = callback
+    agent._sdk_event_reporting = True
+    agent._sdk_tool_argument_recorder = lambda call_id, args: arguments.append((call_id, args))
+    agent._run_model_loop = fake_loop
+    assert asyncio.run(agent._collect_knowledge("question")) is None
+    assert [kind for kind, _ in events] == ["tool_started", "tool_finished"]
+    call_id = events[0][1]["call_id"]
+    assert events[1][1]["call_id"] == call_id
+    assert events[1][1]["status"] == "success"
+    assert events[0][1]["tool"] == "okf__knowledge_index"
+    assert arguments == [(call_id, {"path": "."})]

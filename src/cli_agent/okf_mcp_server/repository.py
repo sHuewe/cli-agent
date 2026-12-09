@@ -240,6 +240,17 @@ class OkfRepository(RepositoryMetadataMixin):
                 is_okf = self._is_okf_document(target)
                 validation_cache[target] = is_okf
             if is_okf:
+                # A verified index document is a navigation target, not a
+                # Concept. Offer its directory through the dedicated tool.
+                # Missing or unsafe index files must never grant access to
+                # their parent directory merely by naming it.
+                if target.name == "index.md" and target.is_file():
+                    link = {
+                        **link,
+                        "path": self.workspace.relative(target.parent),
+                        "kind": "directory",
+                        "next_tool": "knowledge_index",
+                    }
                 safe_links.append(link)
         return safe_links, links_truncated
 
