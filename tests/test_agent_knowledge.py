@@ -221,3 +221,38 @@ def test_knowledge_system_prompt_forbids_repository_hallucination() -> None:
     assert "Never invent repository facts" in KNOWLEDGE_SYSTEM_PROMPT
     assert "Topical plausibility" in KNOWLEDGE_SYSTEM_PROMPT
     assert "Do not fill knowledge gaps with guesses" in KNOWLEDGE_SYSTEM_PROMPT
+
+
+def test_navigation_references_are_stable_and_bound_to_tool_and_discovery() -> None:
+    state = _KnowledgeRunState(
+        use_navigation_refs=True, navigation_tools={"knowledge_index", "knowledge_read"},
+        allowed_calls={"area": {"knowledge_index"}, "area/a.md": {"knowledge_read"}},
+    )
+    raw = {"internal_links": [
+        {"path": "area", "next_tool": "knowledge_index", "label": "Area"},
+        {"path": "area/a.md", "next_tool": "knowledge_read", "label": "A", "ref": "forged"},
+        {"path": "hidden.md", "next_tool": "knowledge_read"},
+        {"path": "area/a.md", "next_tool": "knowledge_read", "exists": False},
+    ]}
+    links = state.navigation_view(raw)["internal_links"]
+    assert links[0]["ref"] == "N1"
+    assert links[1]["ref"] == "N2"
+    assert "path" not in links[1]
+    assert "ref" not in links[2] and "ref" not in links[3]
+    assert state.navigation_view(raw)["internal_links"][1]["ref"] == "N2"
+    assert state.resolve_navigation("knowledge_read", {"ref": "N2"}) == {"path": "area/a.md"}
+    assert state.resolve_navigation("knowledge_index", {"ref": "N2"}) is None
+    assert state.resolve_navigation("knowledge_read", {"ref": "N9"}) is None
+    assert state.resolve_navigation("knowledge_read", {"ref": "N2", "path": "hidden.md"}) is None
+    assert state.resolve_navigation("knowledge_read", {"path": "area/a.md"}) is None
+    assert raw["internal_links"][1]["ref"] == "forged"
+    state.seen_calls.add(("knowledge_read", '{"path":"area/a.md"}'))
+    assert [item["ref"] for item in state.remaining_navigation()] == ["N1"]
+
+
+def test_single_json_code_fence_is_accepted_but_not_surrounding_prose() -> None:
+    state, token = _state_with_concept()
+    answer = json.dumps({"found_content": True, "selected_okf_tokens": [token]})
+    selection, error = _validate_knowledge_selection("```json\n" + answer + "\n```", state)
+    assert error is None and selection["selected_okf_tokens"] == [token]
+    assert _validate_knowledge_selection("Here is JSON: " + answer, state)[1] is not None

@@ -166,6 +166,7 @@ class OkfConfig:
     max_read_bytes: int = 2_560_000
     compress_min_chars: int = 20_000
     required: bool = True
+    best_effort: bool = False
 
 
 @dataclass(frozen=True)
@@ -527,6 +528,7 @@ def _okf_config(values: dict[str, Any]) -> OkfConfig:
         max_read_bytes=int(values.get("max_read_bytes", 2_560_000)),
         compress_min_chars=int(values.get("compress_min_chars", 20_000)),
         required=_bool_value(values, "required", True, section="[okf]"),
+        best_effort=_bool_value(values, "best_effort", False, section="[okf]"),
     )
 
 

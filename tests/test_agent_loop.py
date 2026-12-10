@@ -495,3 +495,11 @@ def test_knowledge_stall_forces_selection_with_existing_concepts() -> None:
     result = json.loads(_run(agent, phase="knowledge", state=state, tools=tools, routes=routes))
     assert result["selected_okf_tokens"] == [token]
     assert agent.model_client.tool_sets[-1] == []
+
+
+def test_knowledge_loop_canonicalizes_valid_fenced_selection() -> None:
+    state = _KnowledgeRunState()
+    token = state.register_concept({"kind": "concept", "path": "a.md", "content": "A"})
+    selection = {"found_content": True, "selected_okf_tokens": [token], "warnings": []}
+    agent = LoopAgent([{"role": "assistant", "content": "```json\n" + json.dumps(selection) + "\n```"}])
+    assert json.loads(_run(agent, phase="knowledge", state=state)) == selection

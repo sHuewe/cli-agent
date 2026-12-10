@@ -401,3 +401,23 @@ def test_knowledge_compression_preserves_navigation_and_selection() -> None:
     assert agent.compressions[0]["result_text"] == raw["content"]
     assert state.concepts[payload["agent_selection"]["token"]]["content"] == raw["content"]
     assert state.allowed_calls["area"] == {"knowledge_index"}
+
+
+def test_reference_call_dispatches_real_path_and_rejects_wrong_tool() -> None:
+    agent = ToolAgent()
+    raw = {"kind": "concept", "path": "area/a.md", "content": "A", "internal_links": []}
+    session = FakeSession(SimpleNamespace(structuredContent=raw, content=[], isError=False))
+    config = McpServerConfig(name="okf", command="unused", built_in=True)
+    state = _KnowledgeRunState(use_navigation_refs=True, navigation_tools={"knowledge_read"},
+                               allowed_calls={"area/a.md": {"knowledge_read"}})
+    state.navigation_view({"entries": [{"path": "area/a.md", "next_tool": "knowledge_read"}]})
+    routes = {"okf__knowledge_read": (session, "knowledge_read", config)}
+    for arguments in ({"ref": "N9"}, {"path": "area/a.md"}):
+        _, messages, _ = _run(agent=agent, routes=routes, phase="knowledge", state=state,
+                              tool_calls=[_tool_call("okf__knowledge_read", arguments)])
+        assert "Unknown reference" in messages[-1]["content"]
+    assert session.calls == []
+    _, messages, _ = _run(agent=agent, routes=routes, phase="knowledge", state=state,
+                          tool_calls=[_tool_call("okf__knowledge_read", {"ref": "N1"})])
+    assert session.calls == [("knowledge_read", {"path": "area/a.md"})]
+    assert json.loads(messages[-1]["content"])["agent_selection"]["path"] == "area/a.md"

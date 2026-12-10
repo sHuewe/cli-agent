@@ -4,6 +4,7 @@ import copy
 import json
 import logging
 import re
+from time import monotonic
 from typing import Any
 
 from cli_agent.context.agent_knowledge import (
@@ -509,6 +510,20 @@ class ConversationMixin:
                 "no other explicitly available sources can verify it, "
                 "state this knowledge gap transparently."
             )
+        if knowledge is not None:
+            try:
+                knowledge_data = json.loads(knowledge)
+            except (TypeError, ValueError):
+                knowledge_data = None
+            if isinstance(knowledge_data, dict) and (
+                knowledge_data.get("reason_code") == "retrieval_incomplete"
+                or knowledge_data.get("retrieval_incomplete") is True
+            ):
+                prefix += (
+                    "\n\nThe Knowledge retrieval was incomplete. Do not treat missing material as absent "
+                    "from the repository. Use only verified retrieved material or other explicitly "
+                    "available sources for repository-specific claims; state remaining uncertainty."
+                )
         return prefix + "\n\n" + json.dumps(payload, ensure_ascii=False, indent=2)
 
     async def _collect_knowledge(self, prompt: str) -> str | None:
@@ -562,13 +577,21 @@ class ConversationMixin:
         )
         required = okf_required or (vector_required and active_vector)
         if active_okf and self._knowledge_session is None:
+            logger.error("knowledge_run_finished backend=okf status=failed reason=server_unavailable concepts_read=0 concepts_selected=0")
             if okf_required:
                 raise RuntimeError("The configured OKF Knowledge server is unavailable.")
             trace_observe(self, "outcome", status="error")
             return None
         if vector_config is not None and not active_vector and vector_required:
+            logger.error("knowledge_run_finished backend=okf status=failed reason=vector_unavailable concepts_read=0 concepts_selected=0")
             raise RuntimeError("The configured vector index is unavailable.")
 
+        started = monotonic()
+        knowledge_state = None
+        final_status = "failed"
+        final_reason = "root_index"
+        selected_count = 0
+        error_type = "-"
         try:
             seen_calls = set()
             allowed_calls = {}
@@ -620,6 +643,7 @@ class ConversationMixin:
                 for path, names in _knowledge_allowed_calls(root_result).items():
                     allowed_calls.setdefault(path, set()).update(names)
 
+            final_reason = "initial_search"
             if active_vector:
                 try:
                     initial_search = await self._vector_session.search(prompt)
@@ -662,7 +686,32 @@ class ConversationMixin:
             knowledge_state = _KnowledgeRunState(
                 seen_calls=seen_calls,
                 allowed_calls=allowed_calls,
+                use_navigation_refs=True,
+                navigation_tools={
+                    name.removeprefix("okf__") for name in run_routes
+                    if name in {"okf__knowledge_index", "okf__knowledge_read"}
+                },
             )
+            for key in ("root_index", "initial_search"):
+                if key in knowledge_request_data:
+                    knowledge_request_data[key] = knowledge_state.navigation_view(knowledge_request_data[key])
+            # Only the model-facing schema changes. The MCP route and registered
+            # input schema remain path-based and are validated after resolution.
+            run_tools = [
+                {
+                    **tool, "function": {
+                        **tool["function"],
+                        "description": "Navigate to a previously offered reference using its exact ref.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"ref": {"type": "string", "description": "Host-issued navigation reference, e.g. N12"}},
+                            "required": ["ref"],
+                            "additionalProperties": False,
+                        },
+                    },
+                } if tool["function"]["name"] in {"okf__knowledge_index", "okf__knowledge_read"} else tool
+                for tool in run_tools
+            ]
             knowledge_request_data["selection_state"] = {
                 "valid_tokens": [],
                 "found_content_true_allowed": False,
@@ -677,6 +726,7 @@ class ConversationMixin:
                 {"role": "user", "content": knowledge_request},
             ]
 
+            final_reason = "model_loop"
             result = await self._run_model_loop(
                 messages=messages,
                 tools=run_tools,
@@ -688,26 +738,46 @@ class ConversationMixin:
                 knowledge_state=knowledge_state,
             )
 
+            final_reason = "selection"
             result = result.strip()
             selection = json.loads(result)
             if not isinstance(selection, dict):
                 raise RuntimeError(
                     "The OKF Knowledge run did not return a JSON object."
                 )
+            if knowledge_state.retrieval_limited:
+                if selection.get("found_content") is True:
+                    selection["retrieval_incomplete"] = True
+                    warning = "Knowledge retrieval stopped before completion; verify missing aspects independently."
+                    selection["warnings"] = list(dict.fromkeys([*selection.get("warnings", []), warning]))
+                else:
+                    selection["reason_code"] = "retrieval_incomplete"
             self._dump_value("knowledge_selection.json", selection)
 
             if not selection.get("found_content", False):
                 self._dump_value("knowledge_result.json", selection)
                 reason_code = selection.get("reason_code")
                 if reason_code == "not_applicable":
+                    final_status, final_reason = "not_applicable", "unrelated_request"
                     trace_observe(self, "outcome", status="not_applicable")
                     return None
                 if reason_code == "not_found":
+                    final_status, final_reason = "not_found", "no_relevant_concept"
                     trace_observe(self, "outcome", status="not_found")
                     if required:
                         return json.dumps(selection, ensure_ascii=False)
                     return None
                 if reason_code == "retrieval_incomplete":
+                    final_reason = knowledge_state.limit_reason or "retrieval_incomplete"
+                    if options is not None and getattr(options, "best_effort", False):
+                        final_status = "incomplete"
+                        trace_observe(self, "outcome", status="incomplete")
+                        return json.dumps({
+                            "found_content": False,
+                            "reason_code": "retrieval_incomplete",
+                            "selected_okf_tokens": [],
+                            "warnings": ["Knowledge retrieval was incomplete; no verified relevant material was selected."],
+                        }, ensure_ascii=False)
                     raise RuntimeError(
                         "The OKF Knowledge run could "
                         "not reliably complete repository research."
@@ -722,9 +792,22 @@ class ConversationMixin:
                 knowledge_state.concepts,
             )
             trace_observe(self, "selection", backend="okf", payload=payload)
+            selected_count = len(payload["content"])
+            if knowledge_state.retrieval_limited or selection.get("agent_fallback"):
+                final_status = "incomplete"
+                final_reason = knowledge_state.limit_reason or "selection_fallback"
+                trace_observe(self, "outcome", status="incomplete")
+                payload["retrieval_incomplete"] = True
+                warning = "Knowledge selection or retrieval required recovery; coverage may be incomplete."
+                if warning not in payload["warnings"]:
+                    payload["warnings"].append(warning)
+            else:
+                final_status, final_reason = "selected", "completed"
             self._dump_value("knowledge_result.json", payload)
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
+            final_status = "failed"
+            error_type = type(exc).__name__
             trace_observe(self, "outcome", status="error")
             self._dump_value(
                 "knowledge_result.json",
@@ -743,6 +826,23 @@ class ConversationMixin:
                 type(exc).__name__,
             )
             return None
+        finally:
+            # Always make unsuccessful OKF retrieval visible, even when
+            # required=True propagates the exception to an SDK caller.
+            log = logger.info if final_status in {"selected", "not_applicable"} else (
+                logger.error if final_status == "failed" else logger.warning
+            )
+            log(
+                "knowledge_run_finished backend=okf status=%s reason=%s concepts_read=%d "
+                "concepts_selected=%d successful_calls=%d rejected_rounds=%d "
+                "duration_ms=%d error_type=%s required=%s",
+                final_status, final_reason,
+                len(knowledge_state.concepts) if knowledge_state is not None else 0,
+                selected_count,
+                knowledge_state.successful_followup_calls if knowledge_state is not None else 0,
+                knowledge_state.rejected_rounds if knowledge_state is not None else 0,
+                int((monotonic() - started) * 1000), error_type, required,
+            )
 
     async def _collect_chroma_knowledge(self, prompt: str, *, required: bool) -> str | None:
         """Run the existing gated selection loop over real Chroma chunk texts.

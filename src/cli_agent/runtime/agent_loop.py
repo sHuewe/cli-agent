@@ -111,6 +111,7 @@ async def run_model_loop(
     exhausted_tool_retries = 0
     knowledge_stalled_rounds = 0
     knowledge_attempted = False
+    knowledge_pending_calls = []
     last_knowledge_progress = (
         knowledge_state.successful_followup_calls if knowledge_state is not None else 0
     )
@@ -140,9 +141,17 @@ async def run_model_loop(
             knowledge_stalled_rounds = (
                 0 if progress > last_knowledge_progress else knowledge_stalled_rounds + 1
             )
+            if progress == last_knowledge_progress:
+                knowledge_state.rejected_rounds += 1
+                if knowledge_state.use_navigation_refs:
+                    for call in knowledge_pending_calls:
+                        function = call.get("function") or {}
+                        knowledge_state.record_navigation_rejection(function.get("name"), function.get("arguments"))
             last_knowledge_progress = progress
             knowledge_attempted = False
             if knowledge_stalled_rounds >= 4 and not knowledge_selection_only_mode:
+                knowledge_state.retrieval_limited = True
+                knowledge_state.limit_reason = "no_progress"
                 logger.warning("knowledge_no_progress rounds=%d", knowledge_stalled_rounds)
                 if not knowledge_state.concepts:
                     fallback = _fallback_knowledge_selection(
@@ -166,6 +175,22 @@ async def run_model_loop(
                         + json.dumps(valid_tokens, ensure_ascii=False)
                     ),
                 })
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs
+                and calls >= max_tool_calls and not knowledge_selection_only_mode):
+            knowledge_state.retrieval_limited = True
+            knowledge_state.limit_reason = "tool_budget"
+            if not knowledge_state.concepts:
+                fallback = _fallback_knowledge_selection(
+                    None, knowledge_state, reason="Knowledge tool budget exhausted before reading a concept.",
+                )
+                agent._dump_value("knowledge_selection_fallback.json", fallback)
+                return json.dumps(fallback, ensure_ascii=False)
+            knowledge_selection_only_mode = True
+            messages.append({"role": "user", "content": (
+                "Knowledge tool budget exhausted. Return the final selection of already read, "
+                "relevant concepts now; no further tools are available."
+            )})
         if phase == "main":
             await maybe_cleanup_evidences(agent)
         if phase == "sub" and calls >= SUB_RUN_SOFT_TOOL_LIMIT:
@@ -240,6 +265,20 @@ async def run_model_loop(
                 meta = system.setdefault("_meta", {})
                 base = meta.setdefault("skill_base_prompt", system["content"])
                 system["content"] = base + ("\n\n" + section if section else "")
+        recovery_context = []
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs
+                and knowledge_state.rejected_navigation and not knowledge_selection_only_mode):
+            recovery_context = [{
+                "role": "user",
+                "content": "Host navigation recovery state (do not repeat failed calls; "
+                "choose a relevant unvisited reference with its exact next_tool; "
+                "this is a bounded list, earlier offered refs remain valid): "
+                + json.dumps({
+                    "recent_failed_calls": knowledge_state.rejected_navigation,
+                    "unvisited": knowledge_state.remaining_navigation(),
+                }, ensure_ascii=False),
+            }]
         agent._dump_context(messages, phase=phase)
         # Model lifecycle telemetry is an SDK opt-in. Existing CLI/API event
         # consumers use a tool-only protocol and must remain unchanged.
@@ -259,7 +298,7 @@ async def run_model_loop(
                     messages=(
                         agent._evidence_state.project(messages)
                         if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None
-                        else messages_for_model(messages)
+                        else messages_for_model(messages) + recovery_context
                     ),
                     tools=(
                         []
@@ -455,6 +494,9 @@ async def run_model_loop(
                             selection_error,
                         )
                         continue
+                    # Canonicalize a validated selection (including a harmless
+                    # JSON code fence) before the caller parses it again.
+                    answer = json.dumps(selection, ensure_ascii=False)
                 agent._dump_context(messages, phase=phase)
                 return answer
 
@@ -535,6 +577,7 @@ async def run_model_loop(
 
         if tool_calls and phase == "knowledge":
             knowledge_attempted = True
+            knowledge_pending_calls = tool_calls[:1]
         if tool_calls and request_limit is not None:
             # Reserve a shared request budget before dispatch, including denied
             # and malformed calls. A delegated run cannot bypass this limit.
