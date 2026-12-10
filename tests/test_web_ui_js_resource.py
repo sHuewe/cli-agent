@@ -417,3 +417,20 @@ def test_knowledge_context_is_selectable_in_working_context_view():
         assert "context.knowledgeInitial" in catalog
         assert "context.knowledgeReentry" in catalog
         assert "context.knowledgeDetails" in catalog
+
+
+def test_planning_context_is_selectable_in_working_context_view():
+    from importlib.resources import files
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
+    import json
+
+    assert "payload.planning_run" in API_APP_JS
+    assert "planningRun.messages" in API_APP_JS
+    assert "planningRun.tools" in API_APP_JS
+    assert "planningRun.last_response" in API_APP_JS
+    catalog_dir = files("cli_agent.interfaces").joinpath("static", "i18n")
+    for language in ("en", "de"):
+        catalog = json.loads(catalog_dir.joinpath(language + ".json").read_text(encoding="utf-8"))
+        assert "context.planningRun" in catalog
+        assert "context.knowledgePlanning" in catalog
+        assert "context.planningDetails" in catalog

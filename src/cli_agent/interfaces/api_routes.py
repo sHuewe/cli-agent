@@ -486,6 +486,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             "restored_preview": restored_preview,
             **skill_status_snapshot(agent),
             "sub_runs": agent.sub_run_snapshots() if callable(getattr(agent, "sub_run_snapshots", None)) else [],
+            "planning_run": agent.planning_run_snapshot() if callable(
+                getattr(agent, "planning_run_snapshot", None)) else None,
             "knowledge_runs": agent.knowledge_run_snapshots() if callable(
                 getattr(agent, "knowledge_run_snapshots", None)) else [],
             "cleanup_runs": agent.cleanup_run_snapshots() if callable(getattr(agent, "cleanup_run_snapshots", None)) else [],

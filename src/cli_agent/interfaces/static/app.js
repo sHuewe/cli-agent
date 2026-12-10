@@ -75,17 +75,32 @@
     const cleanupRun = (currentContextPayload.cleanup_runs || []).find(item => item.id === selected);
     const validationRun = (currentContextPayload.evidence_validation_runs || []).find(item => item.id === selected);
     const knowledgeRun = (currentContextPayload.knowledge_runs || []).find(item => item.id === selected);
-    const run = knowledgeRun || validationRun || cleanupRun || subRun;
+    const planningRun = selected === "planning" ? currentContextPayload.planning_run : null;
+    const run = planningRun || knowledgeRun || validationRun || cleanupRun || subRun;
     workingMessagesJson.textContent = JSON.stringify(knowledgeRun ? {
       messages: knowledgeRun.messages,
       tools: knowledgeRun.tools,
       response_schema: knowledgeRun.response_schema,
       last_response: knowledgeRun.last_response
+    } : planningRun ? {
+      messages: planningRun.messages,
+      tools: planningRun.tools,
+      last_response: planningRun.last_response,
+      plan: planningRun.plan
     } : (run ? run.messages : currentContextPayload.messages), null, 2);
     contextRestoredNote.hidden = !(selected === "main" && currentContextPayload.restored_preview === true);
-    cleanupProcessingResult.classList.toggle("hidden", !cleanupRun && !validationRun && !knowledgeRun);
+    cleanupProcessingResult.classList.toggle("hidden", !cleanupRun && !validationRun && !knowledgeRun && !planningRun);
     cleanupProcessingResult.classList.toggle("error", Boolean(cleanupRun &&
       ["invalid", "failed"].includes(cleanupRun.processing_result?.status)));
+    if (planningRun) {
+      cleanupProcessingResult.classList.toggle("error", ["failed", "interrupted"].includes(planningRun.status));
+      cleanupProcessingResult.textContent = t("context.planningDetails", {
+        status: planningRun.status, duration: planningRun.duration_ms ?? "–",
+        count: planningRun.model_call_count, tools: planningRun.tool_calls,
+        knowledge: planningRun.knowledge_calls ?? "–", error: planningRun.error_type || "–"
+      }) + "\n" + t("context.knowledgeSnapshotNote");
+      return;
+    }
     if (knowledgeRun) {
       cleanupProcessingResult.classList.toggle("error", ["failed", "incomplete"].includes(knowledgeRun.status));
       cleanupProcessingResult.textContent = t("context.knowledgeDetails", {
@@ -991,8 +1006,13 @@
       const previous = contextRunSelect.value;
       contextRunSelect.replaceChildren();
       contextRunSelect.add(new Option(t("context.mainRun"), "main"));
+      if (payload.planning_run) {
+        contextRunSelect.add(new Option(t("context.planningRun", {status: payload.planning_run.status}), "planning"));
+      }
       for (const run of (Array.isArray(payload.knowledge_runs) ? payload.knowledge_runs : [])) {
-        const label = run.origin === "reentry"
+        const label = run.origin === "planning"
+          ? t("context.knowledgePlanning", {backend: run.backend, number: run.reentry_number, status: run.status})
+          : run.origin === "reentry"
           ? t("context.knowledgeReentry", {backend: run.backend, number: run.reentry_number, status: run.status})
           : t("context.knowledgeInitial", {backend: run.backend, status: run.status});
         contextRunSelect.add(new Option(label, run.id));
@@ -1011,8 +1031,9 @@
       const latestKnowledge = knowledgeRuns[knowledgeRuns.length - 1];
       // If the initial retrieval failed before a main loop was reached, open
       // the relevant diagnostic instead of showing an empty main context.
-      const preferred = previous === "main" && !messages.length && latestKnowledge
-        ? latestKnowledge.id : previous;
+      const latestPreparation = latestKnowledge || payload.planning_run;
+      const preferred = previous === "main" && !messages.length && latestPreparation
+        ? latestPreparation.id : previous;
       contextRunSelect.value = [...contextRunSelect.options].some(o => o.value === preferred) ? preferred : "main";
       renderSelectedWorkingMessages();
       renderTools(tools);

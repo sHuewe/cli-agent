@@ -264,6 +264,8 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             logging_config=config.logging,
             agent_timezone=config.agent.timezone,
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
+            planning_enabled=config.agent.planning_enabled,
+            max_planning_tool_calls=config.agent.max_planning_tool_calls,
             system_prompt=project_system_prompt,
             evidence_enabled=config.agent.evidence_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,

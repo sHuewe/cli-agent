@@ -883,3 +883,30 @@ def test_root_index_failure_has_no_fabricated_model_context() -> None:
     assert run["stage"] == "root_index"
     assert run["model_call_count"] == 0
     assert run["messages"] == []
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_optional_planning_replaces_only_the_initial_knowledge_call(enabled, monkeypatch):
+    from unittest.mock import AsyncMock
+    from cli_agent.runtime.planning import PlanningResult
+
+    agent = ConversationHarness()
+    agent.planning_enabled = enabled
+    agent._collect_knowledge = AsyncMock(return_value=None)
+    plan = {"goal": "Task", "steps": [{"id": "p1", "description": "Work", "status": "pending"}]}
+    prepare = AsyncMock(return_value=PlanningResult(plan=plan))
+    monkeypatch.setattr(agent_conversation_module, "run_planning", prepare)
+    assert asyncio.run(agent.ask("Complex task")) == "answer"
+    if enabled:
+        prepare.assert_awaited_once_with(agent, "Complex task")
+        agent._collect_knowledge.assert_not_awaited()
+        messages = agent.loop_calls[0]["messages"]
+        assert '"initial_plan"' in messages[-2]["content"]
+        assert messages[-1] == {"role": "user", "content": "Complex task"}
+    else:
+        prepare.assert_not_awaited()
+        agent._collect_knowledge.assert_awaited_once_with("Complex task")
+    assert agent.history == [
+        {"role": "user", "content": "Complex task"},
+        {"role": "assistant", "content": "answer"},
+    ]

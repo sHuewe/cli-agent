@@ -778,6 +778,9 @@ class AgentApiService:
                 agent._last_working_messages = []
             if hasattr(agent, "_last_working_tools"):
                 agent._last_working_tools = []
+            if hasattr(agent, "_planning_context_run"):
+                from cli_agent.runtime.planning import clear_planning_context
+                clear_planning_context(agent)
             if hasattr(agent, "_knowledge_context_runs"):
                 from cli_agent.runtime.knowledge_diagnostics import clear_knowledge_contexts
                 clear_knowledge_contexts(agent)

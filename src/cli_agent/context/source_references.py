@@ -10,6 +10,7 @@ def reference_context_catalog(state: Any, payload: dict) -> list[dict]:
         "mcp_server_instructions": "mcp_instructions",
         "retrieved_okf_knowledge": "okf_knowledge",
         "retrieved_chroma_knowledge": "chroma_knowledge",
+        "planning_skill_resources": "skill_resource",
         "local_reference_file": "file",
         "local_reference_files": "file",
         "web_contexts": "web",
@@ -32,7 +33,7 @@ def reference_context_catalog(state: Any, payload: dict) -> list[dict]:
                 label = str(index)
                 if isinstance(entry, dict):
                     label = str(next((entry[field] for field in
-                                      ("workspace_path", "requested_url", "url", "name", "description")
+                                      ("workspace_path", "requested_url", "url", "name", "description", "concept", "id", "tool")
                                       if entry.get(field)), index))
                 add(kind, [key, index], entry, label)
         else:

@@ -1296,3 +1296,33 @@ def test_sdk_mcp_tool_timeout_project_option_reaches_runtime(tmp_path):
     for value in (0, -1, True, float("inf"), float("nan"), "900"):
         with pytest.raises(ValueError, match="agent.mcp_tool_timeout"):
             AgentBuilder().with_project_config(mcp_tool_timeout=value)
+
+
+def test_sdk_planning_project_options_reach_runtime(tmp_path):
+    from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, prepare_agent
+    from cli_agent.settings.admin_config import AdminConfig
+
+    built = AgentBuilder().with_project_config(
+        workspace=tmp_path, planning_enabled=True, max_planning_tool_calls=3,
+    ).build()
+    assert built._config.agent.planning_enabled is True
+    assert built._config.agent.max_planning_tool_calls == 3
+    captured = {}
+
+    class FakeAgent:
+        def __init__(self, _workspace, _client, _servers, **kwargs):
+            captured.update(kwargs)
+
+    deps = ExecutionDependencies(
+        configure_logging=lambda *_: None,
+        create_model_client=lambda *_a, **_k: object(),
+        agent_type=FakeAgent,
+    )
+    prepare_agent(
+        OneShotRunOptions(workspace=tmp_path, prompt="test"),
+        dependencies=deps, project_config=built._config, admin_config=AdminConfig(),
+    )
+    assert captured["planning_enabled"] is True
+    assert captured["max_planning_tool_calls"] == 3
+    with pytest.raises(ValueError, match="agent.planning_enabled"):
+        AgentBuilder().with_project_config(planning_enabled="true")

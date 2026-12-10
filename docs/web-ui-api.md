@@ -130,3 +130,11 @@ cleared at the next regular question, history reset or session restoration.
 They are not persisted to saved sessions or context dump files. The existing
 authenticated working-context endpoint controls access; no new endpoint or
 configuration option is required.
+
+
+The authenticated working-context response also includes optional `planning_run`
+when adaptive preparation is enabled. It is a session-local snapshot with
+the latest actual planning model messages/tools, last response, plan, counts,
+duration and status; it is not persisted as dialogue. Knowledge runs triggered
+during preparation carry `origin: "planning"`. Both can be selected in the
+LLM context viewer. Existing initial and Main reentry diagnostics are unchanged.
