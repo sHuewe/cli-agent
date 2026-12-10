@@ -815,3 +815,52 @@ def test_incomplete_okf_logs_failed_and_best_effort_is_explicit(caplog) -> None:
             assert "status=failed" in caplog.text
         assert "knowledge_run_finished backend=okf" in caplog.text
         assert "concepts_read=0 concepts_selected=0" in caplog.text
+
+
+def test_knowledge_contexts_are_separate_and_retained_after_failure() -> None:
+    from cli_agent.runtime.knowledge_diagnostics import start_knowledge_model_request
+
+    agent = ConversationHarness()
+    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
+    async def timeout_loop(**kwargs):
+        start_knowledge_model_request(agent, kwargs["messages"], kwargs["tools"])
+        from cli_agent.runtime.knowledge_diagnostics import finish_knowledge_model_request
+        error = TimeoutError("private detail")
+        finish_knowledge_model_request(agent, error=error)
+        raise error
+    agent._run_model_loop = timeout_loop
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(agent._collect_knowledge("test question"))
+    first = agent.knowledge_run_snapshots()[0]
+    assert first["status"] == "failed"
+    assert first["model_request_status"] == "failed"
+    assert first["model_error_types"] == ["TimeoutError"]
+    assert first["messages"][-1]["role"] == "user"
+    assert "test question" in first["messages"][-1]["content"]
+    assert "private detail" not in json.dumps(first)
+    assert first["origin"] == "initial"
+    agent._knowledge_reentry_calls = 1
+    with pytest.raises(RuntimeError):
+        asyncio.run(agent._collect_knowledge("follow-up"))
+    runs = agent.knowledge_run_snapshots()
+    assert [run["id"] for run in runs] == ["knowledge-1", "knowledge-2"]
+    assert runs[1]["origin"] == "reentry"
+    assert runs[0] == first
+    runs[0]["messages"].clear()
+    assert agent.knowledge_run_snapshots()[0]["messages"]
+    from cli_agent.runtime.knowledge_diagnostics import clear_knowledge_contexts
+    clear_knowledge_contexts(agent)
+    assert agent.knowledge_run_snapshots() == []
+
+
+def test_root_index_failure_has_no_fabricated_model_context() -> None:
+    agent = ConversationHarness()
+    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result(is_error=True)))
+    with pytest.raises(RuntimeError):
+        asyncio.run(agent._collect_knowledge("question"))
+    run = agent.knowledge_run_snapshots()[0]
+    assert run["status"] == "failed"
+    assert run["stage"] == "root_index"
+    assert run["model_call_count"] == 0
+    assert run["messages"] == []

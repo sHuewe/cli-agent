@@ -109,3 +109,24 @@ lifecycle. The API launcher is covered by isolated startup/cleanup tests, and th
 JavaScript is checked with Node.js (including cancellation of session deletion).
 A manual browser smoke test (especially tool approval, page reload, and Ctrl+C
 in the terminal) is still recommended in addition to CI.
+
+
+### Knowledge diagnostics in LLM Context
+
+The working-context response includes `knowledge_runs` for the latest regular
+question, with a separate entry for the initial OKF/Chroma invocation and
+each additional retrieval. The Messages view displays the exact latest
+model-facing messages, tool definitions and optional response schema, plus
+the last model response if available. The snapshot is captured before
+awaiting the model, so it remains inspectable on timeout or cancellation.
+The status, stage, elapsed duration, model-call count, latest model-request
+status and exception class names distinguish failed retrieval from a
+successful empty selection. A root-index/initial-search failure before the
+first model request has no model messages. Only the latest request per
+Knowledge invocation is retained, not a full sequence of request snapshots.
+
+Refresh the dialog during or after a run. Diagnostics are session-local and
+cleared at the next regular question, history reset or session restoration.
+They are not persisted to saved sessions or context dump files. The existing
+authenticated working-context endpoint controls access; no new endpoint or
+configuration option is required.

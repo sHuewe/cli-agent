@@ -778,6 +778,9 @@ class AgentApiService:
                 agent._last_working_messages = []
             if hasattr(agent, "_last_working_tools"):
                 agent._last_working_tools = []
+            if hasattr(agent, "_knowledge_context_runs"):
+                from cli_agent.runtime.knowledge_diagnostics import clear_knowledge_contexts
+                clear_knowledge_contexts(agent)
             session.ui_messages[:] = restored["ui_messages"]
             session.agui_messages[:] = restored["agui_messages"]
             session.saved_snapshot_id = snapshot_id

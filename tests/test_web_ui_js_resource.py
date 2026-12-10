@@ -400,3 +400,20 @@ def test_restored_context_has_explicit_preview_indicator_in_ui():
     assert 'data-i18n="context.restoredPreview"' in page
     assert 'currentContextPayload.restored_preview === true' in API_APP_JS
     assert 'contextRestoredNote.hidden =' in API_APP_JS
+
+
+def test_knowledge_context_is_selectable_in_working_context_view():
+    from importlib.resources import files
+    from cli_agent.interfaces.web_ui import API_APP_JS
+
+    assert "payload.knowledge_runs" in API_APP_JS
+    assert "knowledgeRun.messages" in API_APP_JS
+    assert "knowledgeRun.tools" in API_APP_JS
+    assert "knowledgeRun.last_response" in API_APP_JS
+    catalog_dir = files("cli_agent.interfaces").joinpath("static", "i18n")
+    import json
+    for language in ("en", "de"):
+        catalog = json.loads(catalog_dir.joinpath(language + ".json").read_text(encoding="utf-8"))
+        assert "context.knowledgeInitial" in catalog
+        assert "context.knowledgeReentry" in catalog
+        assert "context.knowledgeDetails" in catalog

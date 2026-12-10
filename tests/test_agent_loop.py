@@ -526,3 +526,33 @@ def test_native_selection_opt_in_is_used_only_for_final_repair() -> None:
     assert json.loads(_run(agent, phase="knowledge", state=state)) == selection
     assert calls[0][1] is None
     assert calls[1][0] == [] and calls[1][1]["type"] == "object"
+
+
+def test_knowledge_snapshot_captures_exact_pending_model_request_with_recovery() -> None:
+    from cli_agent.runtime.knowledge_diagnostics import (
+        knowledge_context_snapshots, start_knowledge_context,
+    )
+
+    agent = LoopAgent([])
+    state = _KnowledgeRunState(use_navigation_refs=True)
+    state.record_navigation_rejection("okf__knowledge_read", {"ref": "N99"})
+    start_knowledge_context(agent, backend="okf")
+
+    class TimingOutModel:
+        async def chat(self, *, messages, tools):
+            run = knowledge_context_snapshots(agent)[0]
+            assert run["model_request_status"] == "running"
+            assert run["messages"] == messages
+            assert run["tools"] == tools
+            assert "Host navigation recovery state" in messages[-1]["content"]
+            raise TimeoutError("test")
+
+    agent.model_client = TimingOutModel()
+    import pytest
+    with pytest.raises(TimeoutError):
+        _run(agent, phase="knowledge", state=state)
+    run = knowledge_context_snapshots(agent)[0]
+    assert run["model_request_status"] == "failed"
+    assert run["model_error_types"] == ["TimeoutError"]
+    assert run["model_call_count"] == 1
+    assert "Host navigation recovery state" in run["messages"][-1]["content"]
