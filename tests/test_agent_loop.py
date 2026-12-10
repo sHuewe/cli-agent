@@ -503,3 +503,26 @@ def test_knowledge_loop_canonicalizes_valid_fenced_selection() -> None:
     selection = {"found_content": True, "selected_okf_tokens": [token], "warnings": []}
     agent = LoopAgent([{"role": "assistant", "content": "```json\n" + json.dumps(selection) + "\n```"}])
     assert json.loads(_run(agent, phase="knowledge", state=state)) == selection
+
+
+def test_native_selection_opt_in_is_used_only_for_final_repair() -> None:
+    state = _KnowledgeRunState(use_navigation_refs=True)
+    token = state.register_concept({"kind": "concept", "path": "a.md", "content": "A"})
+    selection = {"found_content": True, "selected_okf_tokens": [token], "warnings": [], "reason_code": "selected"}
+    agent = LoopAgent([])
+    calls = []
+
+    class StructuredModel:
+        supports_structured_output = True
+
+        async def chat(self, *, messages, tools, response_schema=None):
+            calls.append((list(tools), response_schema))
+            if len(calls) == 1:
+                return {"role": "assistant", "content": "invalid JSON"}
+            return {"role": "assistant", "content": json.dumps(selection)}
+
+    agent.model_client = StructuredModel()
+    agent._okf_options = SimpleNamespace(structured_selection=True)
+    assert json.loads(_run(agent, phase="knowledge", state=state)) == selection
+    assert calls[0][1] is None
+    assert calls[1][0] == [] and calls[1][1]["type"] == "object"

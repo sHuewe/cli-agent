@@ -25,6 +25,20 @@ DEFAULT_OKF_MAX_CONCEPT_READS = 180
 MAX_PREMATURE_KNOWLEDGE_RETRIES = 2
 MAX_KNOWLEDGE_SELECTION_RETRIES = 2
 
+# Provider-native JSON schema is optional. Runtime token validation remains
+# authoritative even if the provider silently ignores its response format.
+KNOWLEDGE_SELECTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "found_content": {"type": "boolean"},
+        "selected_okf_tokens": {"type": "array", "items": {"type": "string"}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "reason_code": {"type": "string", "enum": ["selected", "not_found", "not_applicable"]},
+    },
+    "required": ["found_content", "selected_okf_tokens", "warnings", "reason_code"],
+    "additionalProperties": False,
+}
+
 
 class OkfConfigLike(Protocol):
     """Structural type expected for the optional ``config.okf`` value."""
@@ -37,6 +51,7 @@ class OkfConfigLike(Protocol):
     compress_min_chars: int
     required: bool
     best_effort: bool
+    structured_selection: bool
 
 
 @dataclass(frozen=True)
@@ -49,6 +64,7 @@ class _OkfOptions:
     compress_min_chars: int = 12_000
     required: bool = True
     best_effort: bool = False
+    structured_selection: bool = False
 
 
 @dataclass

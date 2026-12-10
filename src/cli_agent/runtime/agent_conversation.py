@@ -529,6 +529,8 @@ class ConversationMixin:
     async def _collect_knowledge(self, prompt: str) -> str | None:
         options = self._okf_options
         vector_config = getattr(self, "_vector_config", None)
+        reentry_number = getattr(self, "_knowledge_reentry_calls", 0)
+        origin = "reentry" if reentry_number else "initial"
         # Flow tool policies also cover the implicit knowledge preflight.
         # An unlisted root index or vector search must never be called
         # automatically before the model's allowed tools are considered.
@@ -577,13 +579,13 @@ class ConversationMixin:
         )
         required = okf_required or (vector_required and active_vector)
         if active_okf and self._knowledge_session is None:
-            logger.error("knowledge_run_finished backend=okf status=failed reason=server_unavailable concepts_read=0 concepts_selected=0")
+            logger.error("knowledge_run_finished backend=okf status=failed reason=server_unavailable concepts_read=0 concepts_selected=0 origin=%s reentry_number=%d", origin, reentry_number)
             if okf_required:
                 raise RuntimeError("The configured OKF Knowledge server is unavailable.")
             trace_observe(self, "outcome", status="error")
             return None
         if vector_config is not None and not active_vector and vector_required:
-            logger.error("knowledge_run_finished backend=okf status=failed reason=vector_unavailable concepts_read=0 concepts_selected=0")
+            logger.error("knowledge_run_finished backend=okf status=failed reason=vector_unavailable concepts_read=0 concepts_selected=0 origin=%s reentry_number=%d", origin, reentry_number)
             raise RuntimeError("The configured vector index is unavailable.")
 
         started = monotonic()
@@ -826,6 +828,11 @@ class ConversationMixin:
                 type(exc).__name__,
             )
             return None
+        except BaseException as exc:
+            final_status = "failed"
+            final_reason = "interrupted"
+            error_type = type(exc).__name__
+            raise
         finally:
             # Always make unsuccessful OKF retrieval visible, even when
             # required=True propagates the exception to an SDK caller.
@@ -835,13 +842,14 @@ class ConversationMixin:
             log(
                 "knowledge_run_finished backend=okf status=%s reason=%s concepts_read=%d "
                 "concepts_selected=%d successful_calls=%d rejected_rounds=%d "
-                "duration_ms=%d error_type=%s required=%s",
+                "duration_ms=%d error_type=%s required=%s origin=%s reentry_number=%d",
                 final_status, final_reason,
                 len(knowledge_state.concepts) if knowledge_state is not None else 0,
                 selected_count,
                 knowledge_state.successful_followup_calls if knowledge_state is not None else 0,
                 knowledge_state.rejected_rounds if knowledge_state is not None else 0,
                 int((monotonic() - started) * 1000), error_type, required,
+                origin, reentry_number,
             )
 
     async def _collect_chroma_knowledge(self, prompt: str, *, required: bool) -> str | None:

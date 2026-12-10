@@ -167,6 +167,7 @@ class OkfConfig:
     compress_min_chars: int = 20_000
     required: bool = True
     best_effort: bool = False
+    structured_selection: bool = False
 
 
 @dataclass(frozen=True)
@@ -529,6 +530,7 @@ def _okf_config(values: dict[str, Any]) -> OkfConfig:
         compress_min_chars=int(values.get("compress_min_chars", 20_000)),
         required=_bool_value(values, "required", True, section="[okf]"),
         best_effort=_bool_value(values, "best_effort", False, section="[okf]"),
+        structured_selection=_bool_value(values, "structured_selection", False, section="[okf]"),
     )
 
 

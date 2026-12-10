@@ -27,6 +27,8 @@ class OllamaError(ModelRequestError):
 
 
 class OllamaClient:
+    supports_structured_output = True
+
     @staticmethod
     def _convert_messages(
         messages: list[dict[str, Any]],
@@ -107,6 +109,8 @@ class OllamaClient:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        *,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._check_context_limit()
 
@@ -117,6 +121,8 @@ class OllamaClient:
             "stream": False,
             "options": {"num_ctx": ctx_large},
         }
+        if response_schema is not None:
+            payload["format"] = response_schema
         self.last_usage = None
         self.last_finish_reason = None
         try:

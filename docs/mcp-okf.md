@@ -141,3 +141,11 @@ to return an explicit incomplete-retrieval result to the Main Agent instead of
 raising when no supporting selection was obtained. Default is false; server
 startup, transport and other execution failures are not suppressed by this
 option. Partial results from recovered selections are marked incomplete.
+
+For providers that support native JSON schema output, opt in with
+`structured_selection = true` in `[okf]`. Only tool-free selection and
+selection-repair calls request native JSON. OpenAI-compatible endpoints and
+Ollama use their respective schema formats; an HTTP 400 or 422 rejection
+disables this optional format for the current Knowledge run and falls back
+to validated text selection. No other transport error is suppressed.
+The completion log also identifies the initial or reentry phase.

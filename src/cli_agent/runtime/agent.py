@@ -285,6 +285,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 "compress_min_chars": getattr(config, "compress_min_chars", 12_000),
                 "required": getattr(config, "required", True),
                 "best_effort": getattr(config, "best_effort", False),
+                "structured_selection": getattr(config, "structured_selection", False),
             }
         repository = Path(repository_value).expanduser()
         if not repository.is_absolute():
@@ -300,9 +301,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             compress_min_chars=int(values.get("compress_min_chars", 20_000)),
             required=bool(values.get("required", True)),
             best_effort=values.get("best_effort", False),
+            structured_selection=values.get("structured_selection", False),
         )
-        if type(options.best_effort) is not bool:
-            raise ValueError("OKF best_effort must be a boolean.")
+        for name in ("best_effort", "structured_selection"):
+            if type(getattr(options, name)) is not bool:
+                raise ValueError(f"OKF {name} must be a boolean.")
         for name in ("max_tool_calls", "max_concept_reads", "max_read_bytes", "max_index_entries", "compress_min_chars"):
             if getattr(options, name) <= 0:
                 raise ValueError(f"OKF-Konfigurationswert {name!r} muss positiv sein.")

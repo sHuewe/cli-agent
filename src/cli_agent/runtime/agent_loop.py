@@ -13,6 +13,7 @@ from cli_agent.context.agent_knowledge import (
     _KnowledgeRunState,
     _fallback_knowledge_selection,
     _validate_knowledge_selection,
+    KNOWLEDGE_SELECTION_SCHEMA,
 )
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
@@ -24,7 +25,7 @@ from cli_agent.state.evidence_state import EvidenceError
 from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError
 from cli_agent.state.evidence_cleanup import maybe_cleanup_evidences, note_plan_update, note_tool_calls
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
-from cli_agent.models.model import log_model_call_diagnostics
+from cli_agent.models.model import ModelRequestError, log_model_call_diagnostics
 from cli_agent.platform.telemetry import span, set_attribute, traced_model_loop
 
 logger = logging.getLogger("cli_agent.runtime.agent_loop")
@@ -102,6 +103,7 @@ async def run_model_loop(
     invalid_knowledge_responses = 0
     require_found_content_after_correction = False
     knowledge_selection_only_mode = False
+    structured_selection_rejected = False
     selection_only_tool_rejections = 0
     sub_finalization_rounds = 0
     request_limit = getattr(agent, "_request_tool_limit", None) if phase in {"main", "sub"} else None
@@ -294,23 +296,45 @@ async def run_model_loop(
         try:
             with span("llm.request", phase=phase,
                       model=getattr(agent.model_client, "model", "unknown")) as llm_span:
-                message = await agent.model_client.chat(
-                    messages=(
-                        agent._evidence_state.project(messages)
-                        if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None
-                        else messages_for_model(messages) + recovery_context
-                    ),
-                    tools=(
-                        []
-                        if phase == "knowledge" and knowledge_selection_only_mode
-                        else (
-                            [tool for tool in offered_tools
-                             if tool["function"]["name"] == ADD_EVIDENCE_TOOL_NAME]
-                            if phase == "sub" and calls >= SUB_RUN_SOFT_TOOL_LIMIT
-                            else offered_tools
-                        )
-                    ),
+                chat_messages = (
+                    agent._evidence_state.project(messages)
+                    if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None
+                    else messages_for_model(messages) + recovery_context
                 )
+                chat_tools = (
+                    []
+                    if phase == "knowledge" and knowledge_selection_only_mode
+                    else (
+                        [tool for tool in offered_tools
+                         if tool["function"]["name"] == ADD_EVIDENCE_TOOL_NAME]
+                        if phase == "sub" and calls >= SUB_RUN_SOFT_TOOL_LIMIT
+                        else offered_tools
+                    )
+                )
+                native_selection = (
+                    phase == "knowledge" and knowledge_selection_only_mode
+                    and knowledge_state is not None and knowledge_state.use_navigation_refs
+                    and getattr(getattr(agent, "_okf_options", None), "structured_selection", False)
+                    and getattr(agent.model_client, "supports_structured_output", False)
+                    and not structured_selection_rejected
+                )
+                if native_selection:
+                    # Only use a response schema when no research tools are offered.
+                    # Incompatible model endpoints can reject this optional feature.
+                    try:
+                        message = await agent.model_client.chat(
+                            messages=chat_messages, tools=chat_tools,
+                            response_schema=KNOWLEDGE_SELECTION_SCHEMA,
+                        )
+                    except ModelRequestError as exc:
+                        status = getattr(getattr(exc.__cause__, "response", None), "status_code", None)
+                        if status not in {400, 422}:
+                            raise
+                        structured_selection_rejected = True
+                        logger.warning("knowledge_structured_selection_unavailable http_status=%s", status)
+                        message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
+                else:
+                    message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
                 usage = getattr(agent.model_client, "last_usage", None)
                 for field in ("input_tokens", "output_tokens", "total_tokens"):
                     set_attribute(llm_span, "llm." + field,
