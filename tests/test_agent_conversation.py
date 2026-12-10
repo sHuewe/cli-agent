@@ -815,3 +815,28 @@ def test_incomplete_okf_logs_failed_and_best_effort_is_explicit(caplog) -> None:
             assert "status=failed" in caplog.text
         assert "knowledge_run_finished backend=okf" in caplog.text
         assert "concepts_read=0 concepts_selected=0" in caplog.text
+
+
+def test_okf_budget_handoff_preserves_model_assessment_and_host_reason() -> None:
+    agent = ConversationHarness()
+    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
+    question = {"question": "Which prerequisites apply?", "reason": "Not yet investigated.", "priority": "high"}
+
+    async def fake_loop(**kwargs):
+        state = kwargs["knowledge_state"]
+        token = state.register_concept({"kind": "concept", "path": "concepts/a.md", "content": "Relevant knowledge"})
+        state.retrieval_limited = True
+        state.limit_reason = "tool_budget"
+        return json.dumps({"found_content": True, "selected_okf_tokens": [token], "warnings": [],
+                           "coverage": "partial", "covered_aspects": ["Activities"],
+                           "open_questions": [question]})
+
+    agent._run_model_loop = fake_loop
+    payload = json.loads(asyncio.run(agent._collect_knowledge("question")))
+    assert payload["coverage"] == "partial"
+    assert payload["open_questions"] == [question]
+    assert payload["termination_reason"] == "tool_budget"
+    assert payload["retrieval_incomplete"] is True
+    message = agent._build_reference_context_message(knowledge=json.dumps(payload))
+    assert "advisory retrieval assessments" in message
+    assert "focused follow-up question" in message

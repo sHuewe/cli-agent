@@ -199,6 +199,8 @@ def test_assemble_payload_deduplicates_tokens_and_warnings() -> None:
             }
         ],
         "warnings": ["global", "domain/concept.md: stale"],
+        "coverage": "unknown", "covered_aspects": [], "open_questions": [],
+        "termination_reason": "completed", "retrieval_incomplete": False,
     }
 
 
@@ -256,3 +258,36 @@ def test_single_json_code_fence_is_accepted_but_not_surrounding_prose() -> None:
     selection, error = _validate_knowledge_selection("```json\n" + answer + "\n```", state)
     assert error is None and selection["selected_okf_tokens"] == [token]
     assert _validate_knowledge_selection("Here is JSON: " + answer, state)[1] is not None
+
+
+def test_coverage_contract_validates_and_preserves_targeted_gaps() -> None:
+    from cli_agent.context.agent_knowledge import knowledge_coverage_metadata
+
+    state, token = _state_with_concept()
+    selection = {
+        "found_content": True, "selected_okf_tokens": [token], "warnings": [],
+        "coverage": "partial", "covered_aspects": ["Supported topic"],
+        "open_questions": [{"question": "Which prerequisites apply?", "reason": "Sources omit prerequisites.", "priority": "high"}],
+        "termination_reason": "invented",
+    }
+    validated, error = _validate_knowledge_selection(json.dumps(selection), state)
+    assert error is None
+    assert "termination_reason" not in validated
+    payload = _assemble_knowledge_payload(validated, state.concepts)
+    assert payload["coverage"] == "partial"
+    assert payload["open_questions"] == selection["open_questions"]
+    assert payload["termination_reason"] == "completed"
+    metadata = knowledge_coverage_metadata(validated, termination_reason="tool_budget", retrieval_incomplete=True)
+    assert metadata["termination_reason"] == "tool_budget"
+    assert metadata["retrieval_incomplete"] is True
+    assert metadata["coverage"] == "partial"
+    for invalid in (
+        {**selection, "coverage": "complete"},
+        {**selection, "open_questions": [{"question": "gap", "reason": "missing", "priority": "urgent"}]},
+        {**selection, "covered_aspects": ["x" * 241]},
+    ):
+        assert _validate_knowledge_selection(json.dumps(invalid), state)[1] is not None
+    fallback = _fallback_knowledge_selection(validated, state, reason="invalid selection")
+    assert fallback["coverage"] == "unknown"
+    assert fallback["open_questions"] == []
+    assert fallback["covered_aspects"] == []

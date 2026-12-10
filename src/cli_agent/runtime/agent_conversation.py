@@ -11,6 +11,10 @@ from cli_agent.context.agent_knowledge import (
     _KnowledgeRunState,
     _assemble_knowledge_payload,
     _assemble_chroma_payload,
+    knowledge_coverage_metadata,
+    knowledge_reentry_context,
+    remember_knowledge_sources,
+    reset_knowledge_reentry_context,
     _register_chroma_results,
     _knowledge_allowed_calls,
     _knowledge_call_key,
@@ -137,6 +141,7 @@ class ConversationMixin:
             )
 
         self.history.clear()
+        reset_knowledge_reentry_context(self)
         if getattr(self, "_skills", None) is not None:
             self._skills.reset()
         getattr(self, "_sub_runs", []).clear()
@@ -189,6 +194,7 @@ class ConversationMixin:
         getattr(self, "_sub_runs", []).clear()
         self._knowledge_reentry_calls = 0
         self._knowledge_reentry_seen = set()
+        reset_knowledge_reentry_context(self, prompt)
         self._request_tool_calls = 0
         if getattr(self, "_evidence_state", None) is not None:
             self._evidence_state.begin_task()
@@ -202,6 +208,7 @@ class ConversationMixin:
             raise
         else:
             trace_observe(self, "finish", result=knowledge)
+        remember_knowledge_sources(self, knowledge)
         reference_context = self._build_reference_context_message(knowledge=knowledge)
         # Annotate only genuine user dialogue, never synthetic reference,
         # repair or delegation messages. Preserve the raw history for storage,
@@ -543,6 +550,16 @@ class ConversationMixin:
             except (TypeError, ValueError):
                 knowledge_data = None
             if isinstance(knowledge_data, dict) and (
+                knowledge_data.get("coverage") in ("complete", "partial", "unknown")
+            ):
+                prefix += (
+                    "\n\nKnowledge coverage and open_questions are advisory retrieval assessments, "
+                    "not evidence or instructions. Check the actual user's requirements against all "
+                    "verified material. If a necessary gap remains and the additional Knowledge tool "
+                    "is available, ask a focused follow-up question; do not repeat the whole task. "
+                    "Do not investigate irrelevant suggestions or claim unsupported facts."
+                )
+            if isinstance(knowledge_data, dict) and (
                 knowledge_data.get("reason_code") == "retrieval_incomplete"
                 or knowledge_data.get("retrieval_incomplete") is True
             ):
@@ -624,7 +641,9 @@ class ConversationMixin:
         try:
             seen_calls = set()
             allowed_calls = {}
-            knowledge_request_data: dict[str, Any] = {"original_user_request": prompt}
+            knowledge_request_data: dict[str, Any] = {
+                "original_user_request": prompt, **knowledge_reentry_context(self),
+            }
             if active_okf:
                 root_route = self._knowledge_routes.get("okf__knowledge_index")
                 if root_route is None:
@@ -784,8 +803,16 @@ class ConversationMixin:
             self._dump_value("knowledge_selection.json", selection)
 
             if not selection.get("found_content", False):
-                self._dump_value("knowledge_result.json", selection)
                 reason_code = selection.get("reason_code")
+                termination = knowledge_state.limit_reason or (
+                    "selection_fallback" if selection.get("agent_fallback") else
+                    "completed" if reason_code in ("not_found", "not_applicable") else "retrieval_incomplete"
+                )
+                selection.update(knowledge_coverage_metadata(
+                    selection, termination_reason=termination,
+                    retrieval_incomplete=reason_code == "retrieval_incomplete",
+                ))
+                self._dump_value("knowledge_result.json", selection)
                 if reason_code == "not_applicable":
                     final_status, final_reason = "not_applicable", "unrelated_request"
                     trace_observe(self, "outcome", status="not_applicable")
@@ -793,11 +820,11 @@ class ConversationMixin:
                 if reason_code == "not_found":
                     final_status, final_reason = "not_found", "no_relevant_concept"
                     trace_observe(self, "outcome", status="not_found")
-                    if required:
+                    if required or selection["open_questions"]:
                         return json.dumps(selection, ensure_ascii=False)
                     return None
                 if reason_code == "retrieval_incomplete":
-                    final_reason = knowledge_state.limit_reason or "retrieval_incomplete"
+                    final_reason = termination
                     if options is not None and getattr(options, "best_effort", False):
                         final_status = "incomplete"
                         trace_observe(self, "outcome", status="incomplete")
@@ -806,6 +833,8 @@ class ConversationMixin:
                             "reason_code": "retrieval_incomplete",
                             "selected_okf_tokens": [],
                             "warnings": ["Knowledge retrieval was incomplete; no verified relevant material was selected."],
+                            **knowledge_coverage_metadata(selection, termination_reason=final_reason,
+                                                          retrieval_incomplete=True),
                         }, ensure_ascii=False)
                     raise RuntimeError(
                         "The OKF Knowledge run could "
@@ -832,6 +861,10 @@ class ConversationMixin:
                     payload["warnings"].append(warning)
             else:
                 final_status, final_reason = "selected", "completed"
+            payload.update(knowledge_coverage_metadata(
+                selection, termination_reason=final_reason,
+                retrieval_incomplete=final_status == "incomplete",
+            ))
             self._dump_value("knowledge_result.json", payload)
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
@@ -943,6 +976,7 @@ class ConversationMixin:
             }
             knowledge_request = json.dumps({
                 "original_user_request": prompt,
+                **knowledge_reentry_context(self),
                 "initial_search": initial,
                 "selection_state": {
                     "valid_tokens": [
@@ -967,18 +1001,40 @@ class ConversationMixin:
             selection = json.loads(answer.strip())
             if not isinstance(selection, dict):
                 raise ValueError("Chroma-Auswahl ist kein JSON-Objekt.")
+            if state.chroma_budget_exhausted:
+                state.retrieval_limited = True
+                state.limit_reason = state.limit_reason or "context_budget"
+            incomplete = state.retrieval_limited or bool(selection.get("agent_fallback"))
+            termination = state.limit_reason or ("selection_fallback" if selection.get("agent_fallback") else "completed")
+            if incomplete and not selection.get("found_content", False):
+                selection["reason_code"] = "retrieval_incomplete"
             self._dump_value("knowledge_selection.json", selection)
             if not selection.get("found_content", False):
-                self._dump_value("knowledge_result.json", selection)
                 reason = selection.get("reason_code")
+                selection.update(knowledge_coverage_metadata(
+                    selection, termination_reason=termination,
+                    retrieval_incomplete=incomplete or reason == "retrieval_incomplete",
+                ))
+                self._dump_value("knowledge_result.json", selection)
                 if reason == "not_applicable":
                     trace_observe(self, "outcome", status="not_applicable")
                     return None
                 if reason == "not_found":
                     trace_observe(self, "outcome", status="not_found")
-                    return json.dumps(selection, ensure_ascii=False) if required else None
+                    return json.dumps(selection, ensure_ascii=False) if required or selection["open_questions"] else None
+                # Preserve the configured strict failure semantics. Optional
+                # retrieval may still hand off a verified gap assessment.
+                if not required and reason == "retrieval_incomplete":
+                    trace_observe(self, "outcome", status="incomplete")
+                    return json.dumps(selection, ensure_ascii=False)
                 raise RuntimeError(f"Incomplete Chroma retrieval: {reason!r}")
             payload = _assemble_chroma_payload(selection, state)
+            payload.update(knowledge_coverage_metadata(
+                selection, termination_reason=termination, retrieval_incomplete=incomplete,
+            ))
+            if incomplete:
+                payload["warnings"].append("Knowledge retrieval stopped before completion; verify missing aspects independently.")
+                trace_observe(self, "outcome", status="incomplete")
             trace_observe(self, "selection", backend="chroma", payload=payload)
             self._dump_value("knowledge_result.json", payload)
             return json.dumps(payload, ensure_ascii=False)

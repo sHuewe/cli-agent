@@ -526,3 +526,17 @@ def test_native_selection_opt_in_is_used_only_for_final_repair() -> None:
     assert json.loads(_run(agent, phase="knowledge", state=state)) == selection
     assert calls[0][1] is None
     assert calls[1][0] == [] and calls[1][1]["type"] == "object"
+
+
+def test_chroma_initial_context_budget_requests_coverage_without_more_tools():
+    state = _KnowledgeRunState(allow_empty_not_found=True, chroma_budget_exhausted=True)
+    token = state.register_concept({"kind": "concept", "path": "chroma:a", "content": "A"})
+    selection = {"found_content": True, "selected_okf_tokens": [token], "warnings": [],
+                 "coverage": "partial", "covered_aspects": ["A"],
+                 "open_questions": [{"question": "What is B?", "reason": "Missing.", "priority": "high"}]}
+    agent = LoopAgent([{"role": "assistant", "content": json.dumps(selection)}])
+    tools = [{"function": {"name": "vector__knowledge_search"}}]
+    assert json.loads(_run(agent, phase="knowledge", state=state, tools=tools)) == selection
+    assert agent.model_client.tool_sets == [[]]
+    assert state.retrieval_limited
+    assert state.limit_reason == "context_budget"

@@ -26,10 +26,14 @@ from cli_agent.context.agent_knowledge import (
     DEFAULT_OKF_MAX_TOOL_CALLS,
     OkfConfigLike,
     _OkfOptions,
+    remember_knowledge_sources,
 )
 from cli_agent.runtime.agent_mcp import McpLifecycleMixin
 from cli_agent.state.agent_permissions import WRITE_TOOLS
-from cli_agent.runtime.agent_prompts import KNOWLEDGE_SYSTEM_PROMPT, HYBRID_OKF_KNOWLEDGE_PROMPT, CHROMA_KNOWLEDGE_PROMPT
+from cli_agent.runtime.agent_prompts import (
+    KNOWLEDGE_SYSTEM_PROMPT, HYBRID_OKF_KNOWLEDGE_PROMPT, CHROMA_KNOWLEDGE_PROMPT,
+    KNOWLEDGE_COVERAGE_PROMPT,
+)
 from cli_agent.context.knowledge_vector import VectorKnowledgeSession, source_root, db_path
 from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, ToolRoute, UserMessageCallback
 from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig
@@ -275,6 +279,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         trace_observe(self, "begin", origin="reentry")
         try:
             result = await self._collect_knowledge(question)
+            remember_knowledge_sources(self, result)
             trace_observe(self, "finish", result=result)
             return SimpleNamespace(
                 structuredContent={"status": "ok" if result is not None else "no_new_information", "knowledge": json.loads(result) if result is not None else None},
@@ -548,7 +553,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             prompt = CHROMA_KNOWLEDGE_PROMPT
         else:
             prompt = HYBRID_OKF_KNOWLEDGE_PROMPT if vector_active else KNOWLEDGE_SYSTEM_PROMPT
-        parts = [prompt, "Currently available Knowledge tools (only these names may be called):\n- " + "\n- ".join(tool["function"]["name"] for tool in tools)]
+        parts = [prompt, KNOWLEDGE_COVERAGE_PROMPT, "Currently available Knowledge tools (only these names may be called):\n- " + "\n- ".join(tool["function"]["name"] for tool in tools)]
         if not (vector_active and getattr(self._vector_config, "mode", None) == "chroma"):
             if self._okf_options is not None:
                 parts.append(f"Read at most {self._okf_options.max_concept_reads} concepts. After reaching this limit, do not call any further tools; make the final selection solely from previously issued tokens.")

@@ -149,3 +149,29 @@ Ollama use their respective schema formats; an HTTP 400 or 422 rejection
 disables this optional format for the current Knowledge run and falls back
 to validated text selection. No other transport error is suppressed.
 The completion log also identifies the initial or reentry phase.
+
+
+### Coverage and focused follow-up research
+
+All Knowledge backends (OKF, hybrid, Chroma) report the same additive
+handoff fields: `coverage` (complete/partial/unknown), `covered_aspects`,
+and up to eight prioritized `open_questions` with reasons. These are
+model assessments, not verified evidence or instructions. The runtime
+separately supplies `termination_reason` and `retrieval_incomplete` from
+the technical outcome. Reaching a tool, concept or context budget triggers
+final selection of already registered sources and reporting of remaining
+gaps. Legacy selections without these fields remain valid with unknown
+coverage; deterministic fallback never fabricates a coverage assessment.
+
+The Main Agent may use the existing
+`knowledge_reentry__request_additional_knowledge` tool for a material gap,
+including a suggested question from a preceding retrieval. It should
+validate relevance against the actual task and other available evidence.
+Reentry supplies the focused question, bounded original request and
+previously selected source identifiers (OKF paths or Chroma chunk IDs).
+Previously selected material may still be read again for navigation or
+verification. Identifiers are deduplicated and bounded; actual source
+content is not copied into the new Knowledge context. The source catalog
+is reset at the next regular question or history reset. No new configuration
+is needed. Existing reentry limits and strict required retrieval behavior
+remain in force.
