@@ -346,3 +346,25 @@ def test_chroma_summary_never_includes_raw_result_data():
     assert chroma_search_event_summary(result, collection="knowledge", initial=False) == {
         "matches": 1, "collection": "knowledge", "initial": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_chroma_returns_same_coverage_contract_as_okf():
+    session = ChromaKnowledgeSession(config=_config(), rag=StubReader([_hit()]))
+    agent = _agent_with_chroma(session)
+    gap = {"question": "How are refresh tokens handled?", "reason": "The selected chunk omits refresh.", "priority": "high"}
+
+    async def model_select(**kwargs):
+        request = json.loads(kwargs["messages"][-1]["content"])
+        token = request["initial_search"]["entries"][0]["selection_token"]
+        return json.dumps({"found_content": True, "selected_okf_tokens": [token],
+                           "warnings": [], "coverage": "partial",
+                           "covered_aspects": ["Authentication"], "open_questions": [gap]})
+
+    agent._run_model_loop = AsyncMock(side_effect=model_select)
+    payload = json.loads(await agent._collect_knowledge("Explain OAuth2 and token refresh"))
+    assert payload["backend"] == "chroma"
+    assert payload["coverage"] == "partial"
+    assert payload["open_questions"] == [gap]
+    assert payload["termination_reason"] == "completed"
+    assert payload["retrieval_incomplete"] is False

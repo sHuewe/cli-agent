@@ -19,6 +19,8 @@ from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.knowledge_diagnostics import (
     finish_knowledge_model_request, knowledge_stage, start_knowledge_model_request,
 )
+from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
+from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run, sub_run_tool
@@ -178,10 +180,11 @@ async def run_model_loop(
                         "already read concepts, report remaining uncertainty in warnings, "
                         "and return the required final JSON. Valid tokens: "
                         + json.dumps(valid_tokens, ensure_ascii=False)
+                        + ". " + KNOWLEDGE_FINALIZATION_GUIDANCE
                     ),
                 })
         if (phase == "knowledge" and knowledge_state is not None
-                and knowledge_state.use_navigation_refs
+                and (knowledge_state.use_navigation_refs or knowledge_state.allow_empty_not_found)
                 and calls >= max_tool_calls and not knowledge_selection_only_mode):
             knowledge_state.retrieval_limited = True
             knowledge_state.limit_reason = "tool_budget"
@@ -194,7 +197,23 @@ async def run_model_loop(
             knowledge_selection_only_mode = True
             messages.append({"role": "user", "content": (
                 "Knowledge tool budget exhausted. Return the final selection of already read, "
-                "relevant concepts now; no further tools are available."
+                "relevant sources now; no further tools are available. "
+                + KNOWLEDGE_FINALIZATION_GUIDANCE
+            )})
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.chroma_budget_exhausted and not knowledge_selection_only_mode):
+            knowledge_state.retrieval_limited = True
+            knowledge_state.limit_reason = "context_budget"
+            if not knowledge_state.concepts:
+                fallback = _fallback_knowledge_selection(
+                    None, knowledge_state, reason="Chroma context budget exhausted before any chunk could be registered.",
+                )
+                agent._dump_value("knowledge_selection_fallback.json", fallback)
+                return json.dumps(fallback, ensure_ascii=False)
+            knowledge_selection_only_mode = True
+            messages.append({"role": "user", "content": (
+                "The cumulative Chroma context budget has been reached. "
+                + KNOWLEDGE_FINALIZATION_GUIDANCE
             )})
         if phase == "main":
             await maybe_cleanup_evidences(agent)
@@ -238,7 +257,7 @@ async def run_model_loop(
             offered_tools = [sub_run_tool(agent) if t["function"]["name"] == START_SUB_RUN else t
                              for t in offered_tools]
         if phase in {"main", "sub"}:
-            knowledge_limit = getattr(agent, "max_additional_knowledge_calls", 2)
+            knowledge_limit = getattr(agent, "max_additional_knowledge_calls", DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS)
             knowledge_exhausted = getattr(agent, "_knowledge_reentry_calls", 0) >= knowledge_limit
             reentry_available = (
                 any(t["function"]["name"] == reentry_name for t in tools)
@@ -526,6 +545,8 @@ async def run_model_loop(
                                     + ". "
                                     + correction_action
                                     + " Return only the required final JSON object."
+                                    + (" " + KNOWLEDGE_FINALIZATION_GUIDANCE if valid_tokens else
+                                       " Include the coverage assessment when finalizing.")
                                 ),
                             }
                         )
@@ -935,6 +956,9 @@ async def run_model_loop(
 
         if knowledge_concept_limit_notice_pending and knowledge_state is not None:
             knowledge_selection_only_mode = True
+            knowledge_state.retrieval_limited = True
+            knowledge_state.limit_reason = ("context_budget" if knowledge_state.chroma_budget_exhausted
+                                            else "concept_budget")
             valid_tokens = {
                 token: document["path"]
                 for token, document in knowledge_state.concepts.items()
@@ -958,7 +982,8 @@ async def run_model_loop(
                     "content": (
                         notice
                         + json.dumps(valid_tokens, ensure_ascii=False)
-                        + ". Return only the required final JSON object."
+                        + ". Return only the required final JSON object. "
+                        + KNOWLEDGE_FINALIZATION_GUIDANCE
                     ),
                 }
             )

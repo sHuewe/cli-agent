@@ -112,7 +112,7 @@ timeout = 120
 # the configured root. No recursive OKF discovery is performed below that root.
 # [okf]
 # repository = "C:/dev/knowledge/okf/bundle"
-# max_tool_calls = 200
+# max_tool_calls = 25
 # max_read_bytes = 2560000
 # compress_min_chars = 20000
 # required = true

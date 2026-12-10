@@ -19,6 +19,7 @@ from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.runtime.skills import SkillManager, ACTIVATE_SKILL, SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SandboxTools, SANDBOX_TOOL_NAMES, EXECUTE_SKILL_SCRIPT, EXECUTE_CODE
 from cli_agent.settings.sandbox_config import SandboxConfig
+from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.knowledge_trace import trace_observe
 from cli_agent.runtime.context_dumps import ContextDumpMixin, MAX_DUMP_FILENAME_BYTES, MAX_LEGACY_WINDOWS_DUMP_PATH_CHARS, DUMP_PREFIX_HASH_HEX_CHARS
 from cli_agent.context.agent_knowledge import (
@@ -26,10 +27,14 @@ from cli_agent.context.agent_knowledge import (
     DEFAULT_OKF_MAX_TOOL_CALLS,
     OkfConfigLike,
     _OkfOptions,
+    remember_knowledge_sources,
 )
 from cli_agent.runtime.agent_mcp import McpLifecycleMixin
 from cli_agent.state.agent_permissions import WRITE_TOOLS
-from cli_agent.runtime.agent_prompts import KNOWLEDGE_SYSTEM_PROMPT, HYBRID_OKF_KNOWLEDGE_PROMPT, CHROMA_KNOWLEDGE_PROMPT
+from cli_agent.runtime.agent_prompts import (
+    KNOWLEDGE_SYSTEM_PROMPT, HYBRID_OKF_KNOWLEDGE_PROMPT, CHROMA_KNOWLEDGE_PROMPT,
+    KNOWLEDGE_COVERAGE_PROMPT,
+)
 from cli_agent.context.knowledge_vector import VectorKnowledgeSession, source_root, db_path
 from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, ToolRoute, UserMessageCallback
 from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig
@@ -148,7 +153,7 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = 2, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None) -> None:
         self.workspace_directory = workspace_directory.resolve()
         self._skills = SkillManager(
             skills.paths if skills and skills.enabled else (), self.workspace_directory,
@@ -264,7 +269,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 structuredContent={"status": "no_new_information", "reason": "Diese Knowledge-Frage wurde bereits gestellt."},
                 content=[], isError=False,
             )
-        limit = getattr(self, "max_additional_knowledge_calls", 2)
+        limit = getattr(self, "max_additional_knowledge_calls", DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS)
         if self._knowledge_reentry_calls >= limit:
             return SimpleNamespace(
                 structuredContent={"status": "limit_reached", "reason": f"Additional Knowledge limit ({limit}) reached. Answer using existing context."},
@@ -275,6 +280,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         trace_observe(self, "begin", origin="reentry")
         try:
             result = await self._collect_knowledge(question)
+            remember_knowledge_sources(self, result)
             trace_observe(self, "finish", result=result)
             return SimpleNamespace(
                 structuredContent={"status": "ok" if result is not None else "no_new_information", "knowledge": json.loads(result) if result is not None else None},
@@ -548,7 +554,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             prompt = CHROMA_KNOWLEDGE_PROMPT
         else:
             prompt = HYBRID_OKF_KNOWLEDGE_PROMPT if vector_active else KNOWLEDGE_SYSTEM_PROMPT
-        parts = [prompt, "Currently available Knowledge tools (only these names may be called):\n- " + "\n- ".join(tool["function"]["name"] for tool in tools)]
+        parts = [prompt, KNOWLEDGE_COVERAGE_PROMPT, "Currently available Knowledge tools (only these names may be called):\n- " + "\n- ".join(tool["function"]["name"] for tool in tools)]
         if not (vector_active and getattr(self._vector_config, "mode", None) == "chroma"):
             if self._okf_options is not None:
                 parts.append(f"Read at most {self._okf_options.max_concept_reads} concepts. After reaching this limit, do not call any further tools; make the final selection solely from previously issued tokens.")
@@ -566,7 +572,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             and not (
                 exposed_name == "knowledge_reentry__request_additional_knowledge"
                 and getattr(self, "_knowledge_reentry_calls", 0)
-                >= getattr(self, "max_additional_knowledge_calls", 2)
+                >= getattr(self, "max_additional_knowledge_calls", DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS)
             )
         )
 

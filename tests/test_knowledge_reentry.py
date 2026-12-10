@@ -26,9 +26,12 @@ async def test_reentry_limits_duplicates_and_preserves_structured_payload():
     assert agent._collect_knowledge.await_count == 1
     second = await agent._request_additional_knowledge("Deployment requirements?")
     assert second.structuredContent["status"] == "ok"
-    third = await agent._request_additional_knowledge("Third unrelated question?")
-    assert third.structuredContent["status"] == "limit_reached"
-    assert agent._collect_knowledge.await_count == 2
+    for question in ("Third detail?", "Fourth detail?", "Fifth detail?"):
+        result = await agent._request_additional_knowledge(question)
+        assert result.structuredContent["status"] == "ok"
+    sixth = await agent._request_additional_knowledge("Sixth detail?")
+    assert sixth.structuredContent["status"] == "limit_reached"
+    assert agent._collect_knowledge.await_count == 5
 
 
 @pytest.mark.asyncio
@@ -109,3 +112,52 @@ async def test_optional_hybrid_vector_start_failure_uses_okf_only():
     kwargs = agent._run_model_loop.await_args.kwargs
     assert kwargs["messages"][0]["content"] == "okf-only"
     assert [tool["function"]["name"] for tool in kwargs["tools"]] == ["okf__knowledge_read"]
+
+
+@pytest.mark.asyncio
+async def test_reentry_context_remembers_verified_source_ids_not_contents():
+    from cli_agent.context.agent_knowledge import (
+        knowledge_reentry_context, remember_knowledge_sources, reset_knowledge_reentry_context,
+    )
+
+    agent = object.__new__(CliAgent)
+    agent._knowledge_reentry_calls = 0
+    agent._knowledge_reentry_seen = set()
+    reset_knowledge_reentry_context(agent, "Original multi-part question")
+    remember_knowledge_sources(agent, json.dumps({
+        "found_content": True, "content": [{"concept": "a.md", "content": "Private source text"}],
+    }))
+    assert knowledge_reentry_context(agent) == {}
+
+    async def collect(question):
+        assert question == "Missing detail?"
+        context = knowledge_reentry_context(agent)["reentry_context"]
+        assert context["original_user_request"] == "Original multi-part question"
+        assert context["previously_selected_sources"] == [{"backend": "okf", "concept": "a.md"}]
+        assert "Private source text" not in json.dumps(context)
+        return json.dumps({"found_content": True, "backend": "chroma",
+                           "content": [{"id": "chunk-1", "content": "Another source"}]})
+
+    agent._collect_knowledge = AsyncMock(side_effect=collect)
+    result = await agent._request_additional_knowledge("Missing detail?")
+    assert not result.isError
+    context = knowledge_reentry_context(agent)["reentry_context"]
+    assert context["previously_selected_sources"] == [
+        {"backend": "okf", "concept": "a.md"}, {"backend": "chroma", "id": "chunk-1"},
+    ]
+    reset_knowledge_reentry_context(agent, "New task")
+    assert knowledge_reentry_context(agent)["reentry_context"]["previously_selected_sources"] == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_reentry_limit_overrides_default():
+    agent = object.__new__(CliAgent)
+    agent._knowledge_reentry_calls = 0
+    agent._knowledge_reentry_seen = set()
+    agent.max_additional_knowledge_calls = 2
+    agent._collect_knowledge = AsyncMock(return_value=None)
+    await agent._request_additional_knowledge("First detail?")
+    await agent._request_additional_knowledge("Second detail?")
+    result = await agent._request_additional_knowledge("Third detail?")
+    assert result.structuredContent["status"] == "limit_reached"
+    assert agent._collect_knowledge.await_count == 2

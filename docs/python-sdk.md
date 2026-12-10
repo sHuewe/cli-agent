@@ -174,7 +174,7 @@ These additional keys are accepted by `with_project_config`, but are
 | `with_mcp` | `tuple[str, ...]` | Named MCP servers to enable from admin configuration |
 | `tool_allowlist` | `list[str] \| tuple[str, ...] \| None` | Exact exposed tool names; default `None` (no additional restriction) |
 | `max_tool_calls` | `int \| None` | Shared main/sub-run tool-call budget per request; default `None` (legacy limit behavior) |
-| `max_additional_knowledge_calls` | `int \| None` | Maximum additional Knowledge retrievals per request; default `None` (two) |
+| `max_additional_knowledge_calls` | `int \| None` | Maximum additional Knowledge retrievals per request; default `None` (five) |
 | `response_format` | `str` | `"text"` (default) or `"json"` |
 | `context_files` | `tuple[Path, ...]` | Explicit local file contexts |
 | `excluded_paths` | `tuple[Path, ...]` | Paths excluded from tool access |
@@ -271,7 +271,7 @@ async with agent:
   `None` preserves the legacy main-loop hard limit of 200 calls and the
   existing sub-run limits; it does not mean unlimited.
 - `max_additional_knowledge_calls` accepts a nonnegative integer or
-  `None`. Omitted or `None` uses the existing default of two additional
+  `None`. Omitted or `None` uses the default of five additional
   retrievals. Zero disables additional retrievals without disabling the
   initial Knowledge phase. Duplicate or invalid questions do not start a
   new retrieval. After exhaustion, the reentry tool is removed and the

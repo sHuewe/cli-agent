@@ -157,3 +157,41 @@ For an unsuccessful search:
 {"found_content":false,"selected_okf_tokens":[],"warnings":[],"reason_code":"not_found"}
 No Markdown code fences and no facts drawn from model knowledge.
 """
+
+
+# Shared handoff contract: applies to every Knowledge backend and to both
+# normal completion and forced finalization.
+KNOWLEDGE_COVERAGE_PROMPT = """\
+In every final JSON selection include:
+- coverage: "complete", "partial", or "unknown". This is your assessment of
+  support for the current research question, not proof of repository completeness.
+- covered_aspects: up to 12 short strings (max 240 characters each), describing
+  only aspects supported by the selected material; empty when no content is found.
+- open_questions: up to 8 objects, each with "question" (max 1000 characters),
+  "reason" (max 400 characters), and "priority" ("high", "medium", or "low").
+  Each question should be a concrete, standalone, targeted retrieval question
+  that could resolve a material remaining gap. Explain why the retrieved material
+  is insufficient, not what the missing answer is. Do not invent repository facts,
+  unverified paths, or claims that material does not exist. Avoid redundant questions.
+  Prioritize gaps that affect the user's requested outcome.
+Complete coverage has no open questions. For an unrelated request use unknown,
+empty aspects and empty questions. If coverage cannot be assessed, use unknown
+rather than inventing gaps. A negative not_found selection may still identify
+useful follow-up questions. Include reason_code "selected" for positive selections.
+The host supplies the technical termination reason separately; do not generate it.
+
+If reentry_context is present, the top-level original_user_request is the focused
+research question for this run. The nested original_user_request is background.
+Previously selected sources are identifiers of material already handed to the
+Main Agent, not evidence available in this run. Prefer complementary sources;
+re-read a known source when needed for navigation or verification. Do not select
+previous sources again merely to repeat known information. Do not assume that
+their identifiers alone establish facts. Assess coverage for the focused question.
+"""
+
+KNOWLEDGE_FINALIZATION_GUIDANCE = (
+    "Assess the coverage of the current research question and report covered_aspects "
+    "and concrete, prioritized open_questions for remaining material gaps. "
+    "Use unknown if coverage cannot be assessed. Do not invent facts or gaps. "
+    "Do not call further tools; return the final JSON selection."
+)
