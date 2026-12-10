@@ -263,9 +263,7 @@ def test_discard_one_rejected_call_keeps_other_assistant_calls() -> None:
     assert assistant["tool_calls"] == [remaining]
 
 
-def test_optional_knowledge_bootstrap_timeout_returns_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_optional_knowledge_bootstrap_timeout_returns_none() -> None:
     class SlowSession:
         async def call_tool(self, name, arguments):
             del name, arguments
@@ -286,11 +284,7 @@ def test_optional_knowledge_bootstrap_timeout_returns_none(
             SimpleNamespace(name="okf"),
         )
     }
-    monkeypatch.setattr(
-        agent_conversation_module,
-        "MCP_TOOL_CALL_TIMEOUT_SECONDS",
-        0.01,
-    )
+    agent.mcp_tool_timeout = 0.01
 
     result = asyncio.run(agent._collect_knowledge("question"))
 

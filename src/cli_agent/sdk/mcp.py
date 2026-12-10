@@ -93,7 +93,7 @@ async def execute_direct_tool(runtime: Any, name: str, supplied: Any) -> DirectM
             raise PermissionError(f"Tool invocation denied: {name}")
     result = await await_mcp_operation(
         session.call_tool(native_name, args),
-        timeout_seconds=MCP_TOOL_CALL_TIMEOUT_SECONDS,
+        timeout_seconds=getattr(runtime, "mcp_tool_timeout", MCP_TOOL_CALL_TIMEOUT_SECONDS),
         operation=f"MCP-Tool {name!r}",
     )
     text = enforce_mcp_tool_result_limit(_result_text(result))

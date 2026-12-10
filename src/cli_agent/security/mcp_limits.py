@@ -19,6 +19,8 @@ from jsonschema import (
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
+from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
+
 # These limits are intentionally generous. They are last-resort safety bounds
 # against broken or compromised MCP servers, not normal application quotas.
 MAX_MCP_TOOLS_PER_SERVER = 1_024
@@ -33,7 +35,7 @@ MAX_MCP_TOOL_RESULT_CHARS = 10_000_000
 # normal tool calls get a deliberately much larger execution window.
 MCP_INITIALIZE_TIMEOUT_SECONDS = 120.0
 MCP_LIST_TOOLS_TIMEOUT_SECONDS = 120.0
-MCP_TOOL_CALL_TIMEOUT_SECONDS = 600.0
+MCP_TOOL_CALL_TIMEOUT_SECONDS = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
 
 _T = TypeVar("_T")
 

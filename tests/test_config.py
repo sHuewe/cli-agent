@@ -367,3 +367,19 @@ def test_evidence_state_does_not_require_a_config_option(tmp_path: Path) -> None
     path.write_text("[agent]\nevidence_state = true\n", encoding="utf-8")
     with pytest.raises(ValueError, match="\\[agent\\] contains unknown options\\."):
         load_config(path)
+
+
+def test_mcp_tool_timeout_default_and_configured(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("", encoding="utf-8")
+    assert load_config(path).agent.mcp_tool_timeout == 600.0
+    path.write_text("[agent]\nmcp_tool_timeout = 900.5\n", encoding="utf-8")
+    assert load_config(path).agent.mcp_tool_timeout == 900.5
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "-inf", "true", '"600"'])
+def test_invalid_mcp_tool_timeout(tmp_path, value):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[agent]\nmcp_tool_timeout = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="agent.mcp_tool_timeout"):
+        load_config(path)

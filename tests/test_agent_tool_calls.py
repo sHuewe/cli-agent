@@ -421,3 +421,21 @@ def test_reference_call_dispatches_real_path_and_rejects_wrong_tool() -> None:
                           tool_calls=[_tool_call("okf__knowledge_read", {"ref": "N1"})])
     assert session.calls == [("knowledge_read", {"path": "area/a.md"})]
     assert json.loads(messages[-1]["content"])["agent_selection"]["path"] == "area/a.md"
+
+
+@pytest.mark.parametrize("name,native,server_name", [
+    ("server__read", "read", "server"),
+    ("knowledge_reentry__request_additional_knowledge", "request_additional_knowledge", "knowledge_reentry"),
+])
+def test_configured_mcp_tool_timeout_includes_reentry(name, native, server_name):
+    class SlowSession:
+        async def call_tool(self, name, arguments):
+            await asyncio.sleep(1)
+            return SimpleNamespace(content=[], isError=False)
+
+    agent = ToolAgent()
+    agent.mcp_tool_timeout = 0.01
+    config = McpServerConfig(name=server_name, command="unused", built_in=True)
+    routes = {name: (SlowSession(), native, config)}
+    with pytest.raises(RuntimeError, match="exceeded the timeout of 0\\.01 seconds"):
+        _run(agent=agent, tool_calls=[_tool_call(name, {})], routes=routes)
