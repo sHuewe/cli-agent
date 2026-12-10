@@ -691,7 +691,7 @@ class ConversationMixin:
                 try:
                     root_result = await await_mcp_operation(
                         root_session.call_tool(root_tool_name, root_arguments),
-                        timeout_seconds=MCP_TOOL_CALL_TIMEOUT_SECONDS,
+                        timeout_seconds=getattr(self, "mcp_tool_timeout", MCP_TOOL_CALL_TIMEOUT_SECONDS),
                         operation="MCP-Tool 'okf__knowledge_index'",
                     )
                     if bool(getattr(root_result, "isError", False)):

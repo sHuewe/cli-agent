@@ -434,7 +434,7 @@ async def process_tool_calls(
                       tool=str(exposed_name)) as mcp_span:
                 result = await await_mcp_operation(
                     session.call_tool(original_name, arguments),
-                    timeout_seconds=MCP_TOOL_CALL_TIMEOUT_SECONDS,
+                    timeout_seconds=getattr(agent, "mcp_tool_timeout", MCP_TOOL_CALL_TIMEOUT_SECONDS),
                     operation=f"MCP-Tool {exposed_name!r}",
                 )
                 if getattr(result, "isError", False):

@@ -88,6 +88,7 @@ async def run_web_ui_via_api(
             workspace, client, config.mcp_servers,
             logging_config=config.logging,
             agent_timezone=config.agent.timezone,
+            mcp_tool_timeout=config.agent.mcp_tool_timeout,
             system_prompt=system_prompt,
             evidence_enabled=config.agent.evidence_enabled,
             evidence_validation_enabled=config.agent.evidence_validation_enabled,

@@ -156,3 +156,17 @@ def test_direct_mcp_checks_structured_payload_size_independently(monkeypatch):
         with pytest.raises(RuntimeError, match="safety limit"):
             await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
     asyncio.run(scenario())
+
+
+def test_direct_sdk_mcp_respects_configured_timeout():
+    async def scenario():
+        runtime = Runtime()
+        runtime.mcp_tool_timeout = 0.01
+
+        async def slow_call(name, args):
+            await asyncio.sleep(1)
+
+        runtime.session.call_tool = slow_call
+        with pytest.raises(RuntimeError, match="exceeded the timeout of 0\\.01 seconds"):
+            await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
+    asyncio.run(scenario())

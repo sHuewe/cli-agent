@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cli_agent.settings.knowledge_defaults import DEFAULT_OKF_MAX_TOOL_CALLS
+from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, validate_mcp_tool_timeout
 
 
 _FORBIDDEN_ROUTING_HEADERS = frozenset(
@@ -104,6 +105,7 @@ class AgentConfig:
     evidence_enabled: bool = True
     sub_runs_enabled: bool = True
     evidence_validation_enabled: bool = False
+    mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
 
 
 
@@ -384,7 +386,7 @@ def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str
 def _agent_config(values: Any) -> AgentConfig:
     if not isinstance(values, dict):
         raise ValueError("[agent] must be a table.")
-    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled"}:
+    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout"}:
         raise ValueError("[agent] contains unknown options.")
     timezone = values.get("timezone")
     if timezone is not None:
@@ -403,7 +405,13 @@ def _agent_config(values: Any) -> AgentConfig:
         if type(value) is not bool:
             raise ValueError(f"agent.{key} must be a boolean.")
         flags[key] = value
-    return AgentConfig(timezone=timezone, system_prompt=system_prompt, **flags)
+    return AgentConfig(
+        timezone=timezone, system_prompt=system_prompt,
+        mcp_tool_timeout=validate_mcp_tool_timeout(
+            values.get("mcp_tool_timeout", DEFAULT_MCP_TOOL_TIMEOUT_SECONDS),
+        ),
+        **flags,
+    )
 
 
 def _logging_file(values: dict[str, Any], defaults: LoggingConfig) -> Path:

@@ -118,3 +118,20 @@ The same workspace lookup is used by CLI interactive and one-shot sessions,
 the project file applies to the selected workspace; any step-specific
 configuration is the base before the project override. CLI arguments continue
 to win over both files.
+
+
+### MCP tool timeout
+
+```toml
+[agent]
+mcp_tool_timeout = 900
+```
+
+The default is 600 seconds. The value must be finite and strictly positive
+(integer or float seconds). It applies to individual MCP tool invocations
+in the main and Knowledge phases, including the complete additional Knowledge
+tool call, the OKF root index, and direct SDK MCP calls. It does not change
+the MCP initialization/list-tools timeouts, LLM request timeout, or any
+external overall deadline. There is no separate total time budget for the
+initial Knowledge run. SDK callers can also set
+`with_project_config(mcp_tool_timeout=900)`.

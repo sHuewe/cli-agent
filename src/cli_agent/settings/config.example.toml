@@ -9,6 +9,7 @@ dump_llm_context = false
 # Optional IANA timezone for the current time in the system prompt.
 # Without it, the local system timezone is used.
 # [agent]
+# mcp_tool_timeout = 600  # seconds per MCP tool call, including Knowledge reentry
 # timezone = "Europe/Berlin"
 # evidence_enabled = true  # false also disables sub-runs
 # evidence_validation_enabled = false  # isolated grounding check before saving findings

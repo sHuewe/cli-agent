@@ -155,6 +155,7 @@ correspond to `ModelConfig` in `cli_agent.settings.config`.
 | `headers` | `dict[str, str]` | Extra model HTTP headers; `Authorization` is not accepted here |
 | `context_length` | `int \| None` | Positive context size or `None` |
 | `timezone` | `str \| None` | Agent's configured timezone |
+| `mcp_tool_timeout` | `float` | Per-MCP-tool timeout in seconds (including direct SDK calls and Knowledge reentry); default `600.0` |
 | `mcp_servers` | `list[McpServerConfig] \| tuple[McpServerConfig, ...]` | Project MCP definitions |
 | `okf` | `OkfConfig \| None` | Optional OKF knowledge configuration |
 | `knowledge_vector` | `VectorKnowledgeConfig \| None` | Optional vector knowledge configuration |
