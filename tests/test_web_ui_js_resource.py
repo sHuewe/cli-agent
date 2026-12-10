@@ -404,7 +404,7 @@ def test_restored_context_has_explicit_preview_indicator_in_ui():
 
 def test_knowledge_context_is_selectable_in_working_context_view():
     from importlib.resources import files
-    from cli_agent.interfaces.web_ui import API_APP_JS
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
 
     assert "payload.knowledge_runs" in API_APP_JS
     assert "knowledgeRun.messages" in API_APP_JS
