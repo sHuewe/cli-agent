@@ -54,6 +54,11 @@ class BrowserAgent:
                  "messages": [{"role": "assistant", "content": "{}"}],
                  "processing_result": {"status": "unchanged"}}]
 
+    def evidence_validation_run_snapshots(self):
+        return [{"id": "validation-1", "evidence_id": "finding", "attempt": 1,
+                 "messages": [{"role": "assistant", "content": "{}"}],
+                 "processing_result": {"status": "supported"}}]
+
     def tool_states_snapshot(self):
         return [{"name": k, "enabled": v} for k, v in self.enabled_tools.items()]
 
@@ -150,6 +155,8 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
         assert working["messages"][0]["content"] == "hello"
         assert working["cleanup_runs"][0]["id"] == "cleanup-1"
         assert working["cleanup_runs"][0]["processing_result"]["status"] == "unchanged"
+        assert working["evidence_validation_runs"][0]["processing_result"]["status"] == "supported"
+        assert working["evidence_validation_runs"][0]["evidence_id"] == "finding"
         assert {c["id"] for c in working["contexts"]} == {"file:0", "web:0"}
         assert (await client.get(uri + "/usage", headers=headers)).json()["text"] == "42 tokens"
         assert (await client.patch(uri + "/context",
@@ -452,8 +459,10 @@ def test_paused_approval_sessions_are_actionable_in_sessions_dialog():
 @pytest.mark.parametrize("telemetry_enabled", [False, True])
 @pytest.mark.parametrize("evidence_enabled, sub_runs_enabled", [(True, True), (True, False), (False, True), (False, False)])
 @pytest.mark.parametrize("skills_mode", ["legacy", "enabled"])
+@pytest.mark.parametrize("evidence_validation_enabled", [False, True])
 async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     monkeypatch, tmp_path, os_access, telemetry_enabled, evidence_enabled, sub_runs_enabled, skills_mode,
+    evidence_validation_enabled,
 ):
     """Exercise the real --with-web-ui startup path without a networked LLM."""
     import sys
@@ -565,7 +574,8 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
         logging=object(),
         telemetry=TelemetryConfig(enabled=telemetry_enabled),
         agent=AgentConfig(timezone="Europe/Berlin", evidence_enabled=evidence_enabled,
-                          sub_runs_enabled=sub_runs_enabled),
+                          sub_runs_enabled=sub_runs_enabled,
+                          evidence_validation_enabled=evidence_validation_enabled),
         model=SimpleNamespace(model="fake-model"),
         mcp_servers=(SimpleNamespace(name="os"),),
         okf=None, knowledge_vector=None,
@@ -594,6 +604,7 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     assert created[0].kwargs["response_format"] == "json"
     assert created[0].kwargs["agent_timezone"] == "Europe/Berlin"
     assert created[0].kwargs["evidence_enabled"] is evidence_enabled
+    assert created[0].kwargs["evidence_validation_enabled"] is evidence_validation_enabled
     assert created[0].kwargs["sub_runs_enabled"] is sub_runs_enabled
     if skills_mode == "enabled":
         assert created[0].kwargs["skills"] == cfg.skills

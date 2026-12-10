@@ -174,6 +174,19 @@ class SessionPersistence:
             if not isinstance(call_id, str) or not isinstance(source, dict):
                 raise ValueError("Invalid evidence source.")
             evidence.tool_results[call_id] = _remove_artifact_paths(source)
+        payloads = state.get("source_payloads", {})
+        if not isinstance(payloads, dict) or any(
+            key not in evidence.tool_results or not isinstance(value, str)
+            for key, value in payloads.items()
+        ):
+            raise ValueError("Invalid saved source snapshots.")
+        if sum(len(value.encode("utf-8")) for value in payloads.values()) > 16 * 1024 * 1024:
+            raise ValueError("Saved source snapshots exceed limit.")
+        evidence.source_payloads = payloads
+        evidence.context_source_aliases.restore(
+            state.get("context_source_aliases"),
+            evidence.tool_results, evidence.evidences,
+        )
         # Plan belongs to the prior task; keep no active plan when continuing.
         # Existing evidence must not contain dead plan-step references.
         for entry in evidence.evidences.values():
@@ -217,6 +230,14 @@ class SessionPersistence:
                 "evidences": _remove_artifact_paths(copy.deepcopy(list(evidence.evidences.values()))),
                 "tool_results": _remove_artifact_paths(copy.deepcopy(evidence.tool_results)),
                 "next_source_number": evidence._next_source_number,
+                "context_source_aliases": dict(evidence.context_source_aliases.refs),
+                # Snapshots are needed to revalidate cited findings after resume.
+                # Do not persist unrelated raw tool or context data.
+                "source_payloads": {
+                    key: value for key, value in evidence.source_payloads.items()
+                    if key in {source["call_id"] for item in evidence.evidences.values()
+                               for source in item["tool_calls"]}
+                },
             },
         }
         raw = json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8")

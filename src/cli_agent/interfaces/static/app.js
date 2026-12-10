@@ -73,12 +73,24 @@
     const selected = contextRunSelect.value;
     const subRun = (currentContextPayload.sub_runs || []).find(item => item.id === selected);
     const cleanupRun = (currentContextPayload.cleanup_runs || []).find(item => item.id === selected);
-    const run = cleanupRun || subRun;
+    const validationRun = (currentContextPayload.evidence_validation_runs || []).find(item => item.id === selected);
+    const run = validationRun || cleanupRun || subRun;
     workingMessagesJson.textContent = JSON.stringify(run ? run.messages : currentContextPayload.messages, null, 2);
     contextRestoredNote.hidden = !(selected === "main" && currentContextPayload.restored_preview === true);
-    cleanupProcessingResult.classList.toggle("hidden", !cleanupRun);
+    cleanupProcessingResult.classList.toggle("hidden", !cleanupRun && !validationRun);
     cleanupProcessingResult.classList.toggle("error", Boolean(cleanupRun &&
       ["invalid", "failed"].includes(cleanupRun.processing_result?.status)));
+    if (validationRun) {
+      const result = validationRun.processing_result || {};
+      cleanupProcessingResult.classList.toggle("error", ["contradicted", "insufficient_sources", "technical_error"].includes(result.status));
+      cleanupProcessingResult.textContent = t("validation.processing", {
+        status: result.status || "?", attempt: validationRun.attempt,
+        model: validationRun.model, duration: validationRun.duration_ms ?? "?",
+        input: validationRun.usage?.input_tokens ?? "?", output: validationRun.usage?.output_tokens ?? "?",
+        total: validationRun.usage?.total_tokens ?? "?", sources: (validationRun.source_refs || []).join(", ")
+      }) + "\n" + (result.reason || result.error_type || "");
+      return;
+    }
     if (!cleanupRun) {
       cleanupProcessingResult.textContent = "";
       return;
@@ -968,6 +980,9 @@
       for (const run of (Array.isArray(payload.cleanup_runs) ? payload.cleanup_runs : [])) {
         const cause = t(run.trigger === "plan_changed" ? "context.planChanged" : "context.toolLimit");
         contextRunSelect.add(new Option(t("context.cleanupRun", {number: String(run.id).replace(/^cleanup-/, ""), cause}), run.id));
+      }
+      for (const run of (Array.isArray(payload.evidence_validation_runs) ? payload.evidence_validation_runs : [])) {
+        contextRunSelect.add(new Option(t("context.validationRun", {evidence: run.evidence_id, attempt: run.attempt, status: run.processing_result?.status || "?"}), run.id));
       }
       contextRunSelect.value = [...contextRunSelect.options].some(o => o.value === previous) ? previous : "main";
       renderSelectedWorkingMessages();

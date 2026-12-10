@@ -267,6 +267,8 @@ async def run_model_loop(
                 meta = system.setdefault("_meta", {})
                 base = meta.setdefault("skill_base_prompt", system["content"])
                 system["content"] = base + ("\n\n" + section if section else "")
+        if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None:
+            agent._evidence_state.sync_evidence_sources()
         recovery_context = []
         if (phase == "knowledge" and knowledge_state is not None
                 and knowledge_state.use_navigation_refs
@@ -779,6 +781,7 @@ async def run_model_loop(
             debug_error = None
             previous_count = len(evidence.evidences)
             previous_compacted = len(evidence.compacted)
+            checked = False
             try:
                 raw_args = (internal_call.get("function") or {}).get("arguments") or {}
                 args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
@@ -789,11 +792,19 @@ async def run_model_loop(
                         note_plan_update(agent, before_plan, evidence.plan)
                     result_text = json.dumps(plan_result, ensure_ascii=False)
                 elif tool_name == ADD_EVIDENCE_TOOL_NAME:
+                    from cli_agent.state.evidence_validation import validate_operation
+                    checked = await validate_operation(agent, evidence, "add_evidence", args)
                     evidence.add_evidence(args)
+                    if checked:
+                        evidence.evidences[args["id"]]["validation_status"] = "supported"
                 elif tool_name == REMOVE_EVIDENCE_TOOL_NAME:
                     evidence.remove_evidence(args)
                 else:
+                    from cli_agent.state.evidence_validation import validate_operation
+                    checked = await validate_operation(agent, evidence, "update_evidence", args)
                     evidence.update_evidence(args)
+                    if checked:
+                        evidence.evidences[args["id"]]["validation_status"] = "supported"
                 if tool_name != PLAN_TOOL_NAME:
                     result_text = (
                         "Evidence state successfully updated. "
@@ -803,6 +814,8 @@ async def run_model_loop(
                         f"(previously {previous_compacted}). "
                         "Do not save again unless a correction is needed."
                     )
+                if checked:
+                    result_text += " Evidence validation: supported."
                 logger.info("evidence_state_updated entries=%d hidden=%d",
                             len(evidence.evidences), len(evidence.compacted))
             except (EvidenceError, EvidenceInputError, TypeError, ValueError, json.JSONDecodeError) as exc:

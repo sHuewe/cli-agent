@@ -121,7 +121,7 @@ _STEP_FIELDS = {
 }
 _REF_FIELDS = {
     "type": "array", "minItems": 1, "maxItems": 16,
-    "items": {"type": "string", "pattern": r"^S[1-9][0-9]*$"},
+    "items": {"type": "string", "pattern": r"^[SCE][1-9][0-9]*$"},
 }
 _EVIDENCE_FIELDS = {
     "id": {"type": "string", "maxLength": 80},
@@ -149,9 +149,10 @@ MODEL_TOOLS = (
     ),
     _tool(
         ADD_EVIDENCE_TOOL_NAME,
-        "Save one new evidence. Use the short S1/S2/... source refs shown in "
-        "completed tool results, NOT a tool call ID. The server verifies each "
-        "reference and supplies real call-id, tool-name and artifact metadata. "
+        "Save one new evidence using source_refs from completed tools (S...), "
+        "provided context (C...), or existing findings (E...). Never repeat "
+        "facts already present in context merely to save them; derive new findings. "
+        "Use exact server-issued refs, NOT tool call IDs or evidence IDs. "
         "When a plan exists, provide its plan_step_id.",
         _EVIDENCE_FIELDS, ["id", "type", "statement", "source_refs"],
     ),
@@ -160,7 +161,7 @@ MODEL_TOOLS = (
         "Revise one existing session evidence by id; provide only changed "
         "fields. Omitted fields including sources remain unchanged. "
         "Set remove=true (and only id) to delete an obsolete evidence. "
-        "For source changes use S1/S2/... tokens, NOT tool call IDs.",
+        "For source changes use exact S/C/E source refs, NOT tool call IDs.",
         {**_EVIDENCE_FIELDS, "remove": {"type": "boolean"}},
         ["id"],
     ),
@@ -194,11 +195,13 @@ class EvidenceOperationsMixin:
             for evidence in self.evidences.values()
             for source in evidence["tool_calls"]
         }
-        refs = [item["source_ref"] for call_id, item in self.tool_results.items()
-                if "source_ref" in item]
+        refs = [item["source_ref"] for item in self.tool_results.values()
+                if "source_ref" in item and item.get("source_kind", "tool") == "tool"]
         cited_refs = [item["source_ref"] for call_id, item in self.tool_results.items()
-                      if call_id in cited_ids and "source_ref" in item]
-        offered = list(dict.fromkeys([*cited_refs, *refs[-96:]]))
+                      if call_id in cited_ids and "source_ref" in item
+                      and item.get("source_kind", "tool") == "tool"]
+        offered = list(dict.fromkeys([*cited_refs, *refs[-96:],
+                                     *sorted(self.active_context_refs)]))
         for tool, template in zip(tools, MODEL_TOOLS):
             tool.clear()
             tool.update(copy.deepcopy(template))
@@ -208,7 +211,7 @@ class EvidenceOperationsMixin:
                     " Sub-run has no local plan: omit plan_step_id; coordinator "
                     "assigns its plan step when findings are imported."
                 )
-            if tool["function"]["name"] in {ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME} and refs:
+            if tool["function"]["name"] in {ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME} and offered:
                 source_items = tool["function"]["parameters"]["properties"]["source_refs"]["items"]
                 source_items["enum"] = offered
 
@@ -216,6 +219,17 @@ class EvidenceOperationsMixin:
         """Retain session findings, drop task plan and expired file references."""
         self.plan = None
         self.compacted.clear()
+        self.active_context_refs.clear()
+        self.current_user_source_ref = None
+        self.evidence_source_refs.clear()
+        # Keep cited historical snapshots for revisions; discard inactive,
+        # uncited context snapshots. User-supplied context itself is untouched.
+        cited = {source["call_id"] for e in self.evidences.values()
+                 for source in e["tool_calls"]}
+        for call_id, source in list(self.tool_results.items()):
+            if source.get("source_kind", "tool") != "tool" and call_id not in cited:
+                self.tool_results.pop(call_id)
+                self.source_payloads.pop(call_id, None)
         self.pending_error = None
         self.debug_updates.clear()
         for source in self.tool_results.values():
@@ -235,15 +249,18 @@ class EvidenceOperationsMixin:
 
     def _resolve_refs(self, value: Any) -> list[dict]:
         if (not isinstance(value, list) or not 1 <= len(value) <= 16
+                or any(not isinstance(ref, str) for ref in value)
                 or len(value) != len(set(value))):
             raise EvidenceInputError("source_refs requires 1–16 distinct sources.")
         sources = {s["source_ref"]: (call_id, s)
                    for call_id, s in self.tool_results.items()
-                   if "source_ref" in s}
+                   if "source_ref" in s and (
+                       s.get("source_kind", "tool") == "tool"
+                       or s["source_ref"] in self.active_context_refs)}
         result = []
         for ref in value:
             if not isinstance(ref, str) or ref not in sources:
-                raise EvidenceInputError(f"Unbekannte source_ref: {ref!r}. Nutze eine angebotene S-ID.")
+                raise EvidenceInputError(f"Unbekannte source_ref: {ref!r}. Use an offered S/C/E source reference.")
             call_id, source = sources[ref]
             result.append({"call_id": call_id,
                            "description": source["tool_name"], **copy.deepcopy(source)})
@@ -269,9 +286,13 @@ class EvidenceOperationsMixin:
                 raise EvidenceInputError("plan_step_id muss einen aktuellen Planschritt bezeichnen.")
         elif "plan_step_id" in args and not getattr(self, "_sub_run_no_plan", False):
             raise EvidenceInputError("plan_step_id is not allowed without a plan.")
+        sources = self._resolve_refs(args["source_refs"])
+        if any(source.get("source_kind") == "evidence" and source.get("label") == evidence_id
+               for source in sources):
+            raise EvidenceInputError("An evidence cannot support itself.")
         return {
             "id": evidence_id, "type": args["type"], "statement": statement,
-            "tool_calls": self._resolve_refs(args["source_refs"]),
+            "tool_calls": sources,
             **({"plan_step_id": step} if self.plan is not None else {}),
         }
 
@@ -289,7 +310,7 @@ class EvidenceOperationsMixin:
         candidate = {**self.evidences, record["id"]: record}
         self._check_budget(candidate)
         self.evidences = candidate
-        self.compacted.update(s["call_id"] for s in record["tool_calls"])
+        self.compact_sources(record["tool_calls"])
         self._refresh_live_tool_definition()
 
     def remove_evidence(self, args: dict) -> dict:
@@ -340,12 +361,18 @@ class EvidenceOperationsMixin:
             record["plan_step_id"] = sid
         if "source_refs" in args:
             record["tool_calls"] = self._resolve_refs(args["source_refs"])
+        if any(source.get("source_kind") == "evidence" and source.get("label") == key
+               for source in record["tool_calls"]):
+            raise EvidenceInputError("An evidence cannot support itself.")
         if record == self.evidences[key]:
             raise EvidenceInputError("Evidence update contains no changes.")
+        if any(record.get(field) != self.evidences[key].get(field)
+               for field in ("statement", "type", "tool_calls")):
+            record.pop("validation_status", None)
         candidate = {**self.evidences, key: record}
         self._check_budget(candidate)
         self.evidences = candidate
-        self.compacted.update(s["call_id"] for s in record["tool_calls"])
+        self.compact_sources(record["tool_calls"])
         self._refresh_live_tool_definition()
 
     @staticmethod

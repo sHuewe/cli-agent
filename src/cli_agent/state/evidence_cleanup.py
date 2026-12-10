@@ -96,6 +96,7 @@ def reset_cleanup_tracking(agent: Any, question: str) -> None:
     """A fresh user task keeps prior evidences, but resets cleanup cadence."""
     agent._cleanup_question = question
     agent._cleanup_runs = []
+    agent._evidence_validation_runs = []
     agent._cleanup_run_sequence = 0
     agent._cleanup_tool_call_count = 0
     agent._cleanup_last_tool_count = 0
@@ -174,6 +175,8 @@ def apply_cleanup_delta(state: Any, delta: Any) -> bool:
             raise ValueError("Invalid update operation.")
         claim(operation["id"])
         _validate_statement(operation["statement"])
+        if candidate[operation["id"]]["statement"] != operation["statement"]:
+            candidate[operation["id"]].pop("validation_status", None)
         candidate[operation["id"]]["statement"] = operation["statement"]
 
     for operation in delta["merge"]:
@@ -206,6 +209,7 @@ def apply_cleanup_delta(state: Any, delta: Any) -> bool:
             raise ValueError("Merged evidence exceeds 16 source references.")
         target["tool_calls"] = sources
         target["statement"] = operation["statement"]
+        target.pop("validation_status", None)
 
     state._check_budget(candidate)
     if candidate == before:
@@ -305,7 +309,28 @@ async def maybe_cleanup_evidences(agent: Any) -> None:
                 if error is not None:
                     raise ValueError(error)
                 delta = json.loads(normalized)
-                changed = apply_cleanup_delta(state, delta)
+                if getattr(agent, "_evidence_validation_enabled", False):
+                    # Cleanup is another LLM writer. Never let it bypass the
+                    # same grounding gate used for add/update operations.
+                    from cli_agent.state.evidence_validation import preview_state, validate_record
+                    from cli_agent.state.evidence_tools import EvidenceInputError
+                    preview = preview_state(state)
+                    changed = apply_cleanup_delta(preview, delta)
+                    try:
+                        for key, entry in preview.evidences.items():
+                            if entry != state.evidences.get(key):
+                                await validate_record(agent, state, entry)
+                                entry["validation_status"] = "supported"
+                    except EvidenceInputError:
+                        # Rejection is not a JSON formatting problem. Preserve
+                        # all original entries and avoid repeated validator calls.
+                        result["status"] = "rejected"
+                        LOGGER.info("evidence_cleanup grounding rejected")
+                        break
+                    state.evidences = preview.evidences
+                    state.refresh_model_tools()
+                else:
+                    changed = apply_cleanup_delta(state, delta)
             except (ValueError, TypeError, KeyError) as exc:
                 if attempt == MAX_RESPONSE_FORMAT_REPAIRS:
                     raise ValueError(

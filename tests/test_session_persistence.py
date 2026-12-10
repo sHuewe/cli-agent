@@ -264,3 +264,69 @@ async def test_saved_session_working_context_shows_reconstructed_preview(tmp_pat
             assert resp.json()["messages"] == restored.agent._last_working_messages
     finally:
         await service.shutdown()
+
+
+
+def test_short_source_aliases_survive_saved_session(tmp_path):
+    storage = SessionPersistence(tmp_path)
+
+    class Session:
+        _busy = False
+        _closed = False
+        _pending_interrupt = None
+        agent = FakeAgent()
+        ui_messages = []
+        agui_messages = []
+
+    session = Session()
+    state = session.agent._evidence_state
+    assert state.register_context("file", "uncited", "old") == "C1"
+    state.begin_task()  # C1's snapshot is evicted, but its identity is reserved.
+    ref = state.register_context("file", "ratings", "1134")
+    assert ref == "C2"
+    state.add_evidence({"id": "finding", "type": "observation",
+                        "statement": "a finding", "source_refs": [ref]})
+    state.sync_evidence_sources()
+    assert state.evidence_source_refs["finding"] == "E1"
+    saved = storage.save(session, "Short refs")
+    restored = storage.load(saved["id"])["evidence"]
+    restored.begin_task()
+    assert restored.register_context("file", "uncited", "old") == "C1"
+    assert restored.register_context("file", "ratings", "1134") == "C2"
+    assert restored.register_context("file", "ratings", "new") == "C3"
+    restored.sync_evidence_sources()
+    assert restored.evidence_source_refs["finding"] == "E1"
+    assert restored.evidences["finding"]["tool_calls"][0]["source_ref"] == "C2"
+
+
+def test_load_legacy_hash_source_aliases(tmp_path):
+    storage = SessionPersistence(tmp_path)
+
+    class Session:
+        _busy = False
+        _closed = False
+        _pending_interrupt = None
+        agent = FakeAgent()
+        ui_messages = []
+        agui_messages = []
+
+    session = Session()
+    state = session.agent._evidence_state
+    ref = state.register_context("file", "ratings", "1134")
+    state.add_evidence({"id": "finding", "type": "observation",
+                        "statement": "a finding", "source_refs": [ref]})
+    saved = storage.save(session, "Legacy")
+    path = tmp_path / ".cli-agent" / "sessions" / saved["id"] / "session.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    persisted = document["evidence"]
+    persisted.pop("context_source_aliases")
+    identity, source = next(iter(persisted["tool_results"].items()))
+    legacy_ref = "C" + identity.split(":", 1)[1][:16]
+    source["source_ref"] = legacy_ref
+    persisted["evidences"][0]["tool_calls"][0]["source_ref"] = legacy_ref
+    path.write_text(json.dumps(document), encoding="utf-8")
+    restored = storage.load(saved["id"])["evidence"]
+    assert restored.tool_results[identity]["source_ref"] == "C1"
+    assert restored.evidences["finding"]["tool_calls"][0]["source_ref"] == "C1"
+    assert restored.register_context("file", "ratings", "1134") == "C1"
+    assert restored.register_context("file", "ratings", "new") == "C2"

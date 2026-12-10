@@ -6,11 +6,13 @@ preserved; only the model-facing projection is compacted.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 from typing import Any
 
 from cli_agent.state.message_visibility import messages_for_model
+from cli_agent.state.source_aliases import ContextSourceAliases
 from cli_agent.state.evidence_tools import EvidenceOperationsMixin, visible_evidence_state
 
 EVIDENCE_TOOL_NAME = "agent__update_evidence"
@@ -159,6 +161,13 @@ class EvidenceState(EvidenceOperationsMixin):
         self.evidences: dict[str, dict[str, Any]] = {}
         self.plan: dict[str, Any] | None = None
         self.tool_results: dict[str, dict[str, Any]] = {}
+        # Source payloads are kept separately from compact evidence provenance.
+        # Context entries share the reference registry, never the compaction set.
+        self.source_payloads: dict[str, str] = {}
+        self.active_context_refs: set[str] = set()
+        self.current_user_source_ref: str | None = None
+        self.evidence_source_refs: dict[str, str] = {}
+        self.context_source_aliases = ContextSourceAliases()
         self._next_source_number = 1
         self.compacted: set[str] = set()
         self.pending_error: str | None = None
@@ -176,6 +185,7 @@ class EvidenceState(EvidenceOperationsMixin):
         artifact_metadata: dict[str, Any] | None = None,
         sandbox_artifacts: list[dict[str, Any]] | None = None,
         sandbox_exit_code: int | None = None,
+        content: str | None = None,
     ) -> str | None:
         if not isinstance(call_id, str) or not call_id or len(call_id) > 128:
             return
@@ -183,10 +193,13 @@ class EvidenceState(EvidenceOperationsMixin):
             return self.tool_results[call_id]["source_ref"]
         if len(self.tool_results) >= MAX_SOURCE_CALLS:
             cited = {src["call_id"] for e in self.evidences.values() for src in e["tool_calls"]}
-            victim = next((key for key in self.tool_results if key not in cited), None)
+            victim = next((key for key, meta in self.tool_results.items()
+                           if key not in cited
+                           and meta.get("source_ref") not in self.active_context_refs), None)
             if victim is None:
                 return None
             del self.tool_results[victim]
+            self.source_payloads.pop(victim, None)
         source_ref = f"S{self._next_source_number}"
         self._next_source_number += 1
         source: dict[str, Any] = {"tool_name": tool_name, "source_ref": source_ref}
@@ -219,9 +232,85 @@ class EvidenceState(EvidenceOperationsMixin):
         if type(sandbox_exit_code) is int:
             source["sandbox_exit_code"] = sandbox_exit_code
         self.tool_results[call_id] = source
+        self._remember_source_payload(call_id, content)
         self._refresh_live_tool_definition()
         self.refresh_model_tools()
         return source_ref
+
+    def _remember_source_payload(self, call_id: str, content: str | None) -> None:
+        # Never silently truncate a validation source. Older/oversized sources
+        # without an available snapshot are explicitly insufficient for validation.
+        if not isinstance(content, str) or call_id in self.source_payloads:
+            return
+        limit = 16 * 1024 * 1024
+        size = len(content.encode("utf-8"))
+        if size > limit:
+            return
+        used = sum(len(value.encode("utf-8")) for value in self.source_payloads.values())
+        if used + size <= limit:
+            self.source_payloads[call_id] = content
+
+    def register_context(self, kind: str, label: str, value: Any) -> str | None:
+        """Register an immutable reference snapshot without making it compactable."""
+        content = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        identity = hashlib.sha256(
+            json.dumps([kind, label, content], ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        prefix = "E" if kind == "evidence" else "C"
+        call_id = "context:" + identity
+        ref = self.context_source_aliases.allocate(call_id, prefix)
+        if ref is None:
+            return None
+        if call_id not in self.tool_results:
+            if len(self.tool_results) >= MAX_SOURCE_CALLS:
+                cited = {source["call_id"] for e in self.evidences.values()
+                         for source in e["tool_calls"]}
+                victim = next((key for key, source in self.tool_results.items()
+                               if key not in cited
+                               and source.get("source_ref") not in self.active_context_refs), None)
+                if victim is None:
+                    return None
+                del self.tool_results[victim]
+                self.source_payloads.pop(victim, None)
+            self.tool_results[call_id] = {
+                "source_ref": ref, "tool_name": kind,
+                "source_kind": "evidence" if kind == "evidence" else "context",
+                "label": label,
+            }
+        self._remember_source_payload(call_id, content)
+        self.active_context_refs.add(ref)
+        self.refresh_model_tools()
+        return ref
+
+    def user_message_for_model(self, content: str, *, current: bool = False) -> dict[str, Any]:
+        """Register actual user input; leave stored dialogue and its role intact."""
+        ref = self.register_context("user_message", "user_message", content)
+        if current:
+            self.current_user_source_ref = ref
+        return {
+            "role": "user",
+            "content": f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content,
+        }
+
+    def sync_evidence_sources(self) -> None:
+        """Expose current immutable evidence versions as optional derived sources."""
+        self.active_context_refs.difference_update(self.evidence_source_refs.values())
+        self.evidence_source_refs = {}
+        for evidence_id, record in self.evidences.items():
+            ref = self.register_context("evidence", evidence_id, {
+                "evidence_id": evidence_id, "type": record["type"],
+                "statement": record["statement"],
+                "validation_status": record.get("validation_status", "not_validated"),
+                "source_refs": [source.get("source_ref", source["call_id"])
+                                for source in record["tool_calls"]],
+            })
+            if ref:
+                self.evidence_source_refs[evidence_id] = ref
+        self.refresh_model_tools()
+
+    def compact_sources(self, sources: list[dict]) -> None:
+        self.compacted.update(source["call_id"] for source in sources
+                              if source.get("source_kind", "tool") == "tool")
 
     def tool_definition(self) -> dict[str, Any]:
         """Expose completed call IDs to the model as bounded schema enums.
@@ -515,7 +604,8 @@ class EvidenceState(EvidenceOperationsMixin):
                         "zugeordnet. Aktualisiere oder entferne die Evidence "
                         "bevor du den Planschritt entfernst."
                     )
-        compacted.update(referenced)
+        compacted.update(call_id for call_id in referenced
+                         if self.tool_results[call_id].get("source_kind", "tool") == "tool")
         compacted.update(discard)
         compacted.difference_update(restore)
         # The state budget only covers model-facing findings and plan.
@@ -533,7 +623,13 @@ class EvidenceState(EvidenceOperationsMixin):
 
     def model_snapshot(self) -> dict[str, Any]:
         """Only task-relevant working memory; omit internal compaction IDs."""
-        return visible_evidence_state(self.evidences, self.plan)
+        result = visible_evidence_state(self.evidences, self.plan)
+        if self.evidence_source_refs:
+            result["evidence_source_refs"] = {
+                key: ref for key, ref in self.evidence_source_refs.items()
+                if key in self.evidences
+            }
+        return result
 
     def snapshot(self) -> dict[str, Any]:
         """Complete diagnostic snapshot, including hidden-call bookkeeping."""

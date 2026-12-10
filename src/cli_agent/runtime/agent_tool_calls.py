@@ -208,7 +208,7 @@ async def process_tool_calls(
                     if evidence is not None:
                         source_ref = evidence.register_result(
                             event_id, tool_name=exposed_name, sandbox_artifacts=artifacts,
-                            sandbox_exit_code=metadata["exit_code"],
+                            sandbox_exit_code=metadata["exit_code"], content=result,
                         )
                         if source_ref:
                             result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
@@ -218,7 +218,7 @@ async def process_tool_calls(
                     result = agent._skills.call(exposed_name, arguments)
                     evidence = getattr(agent, "_evidence_state", None)
                     if exposed_name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT} and evidence is not None:
-                        source_ref = evidence.register_result(event_id, tool_name=exposed_name)
+                        source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
                         if source_ref:
                             result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
             except SandboxInputError as exc:
@@ -708,6 +708,10 @@ async def process_tool_calls(
                     scope.add(metadata["workspace_path"])
             source_ref = evidence.register_result(
                 tool_call_id, tool_name=str(exposed_name), artifact_metadata=metadata,
+                # Respect metadata-only delivery and knowledge redaction; for
+                # normal compressed results validate against the original text.
+                content=model_result_text if artifactized or knowledge_selection_token is not None
+                else raw_result_text,
             )
             if source_ref is not None:
                 tool_message["content"] = annotate_source_result(
