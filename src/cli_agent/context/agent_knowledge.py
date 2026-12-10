@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import posixpath
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +25,20 @@ DEFAULT_OKF_MAX_CONCEPT_READS = 180
 MAX_PREMATURE_KNOWLEDGE_RETRIES = 2
 MAX_KNOWLEDGE_SELECTION_RETRIES = 2
 
+# Provider-native JSON schema is optional. Runtime token validation remains
+# authoritative even if the provider silently ignores its response format.
+KNOWLEDGE_SELECTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "found_content": {"type": "boolean"},
+        "selected_okf_tokens": {"type": "array", "items": {"type": "string"}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "reason_code": {"type": "string", "enum": ["selected", "not_found", "not_applicable"]},
+    },
+    "required": ["found_content", "selected_okf_tokens", "warnings", "reason_code"],
+    "additionalProperties": False,
+}
+
 
 class OkfConfigLike(Protocol):
     """Structural type expected for the optional ``config.okf`` value."""
@@ -34,6 +50,8 @@ class OkfConfigLike(Protocol):
     max_index_entries: int
     compress_min_chars: int
     required: bool
+    best_effort: bool
+    structured_selection: bool
 
 
 @dataclass(frozen=True)
@@ -45,6 +63,8 @@ class _OkfOptions:
     max_index_entries: int = 200
     compress_min_chars: int = 12_000
     required: bool = True
+    best_effort: bool = False
+    structured_selection: bool = False
 
 
 @dataclass
@@ -57,6 +77,92 @@ class _KnowledgeRunState:
     allow_empty_not_found: bool = False
     chroma_chars: int = 0
     chroma_budget_exhausted: bool = False
+    use_navigation_refs: bool = False
+    navigation_tools: set[str] = field(default_factory=set)
+    navigation_refs: dict[str, tuple[str, str]] = field(default_factory=dict)
+    refs_by_target: dict[tuple[str, str], str] = field(default_factory=dict)
+    navigation_labels: dict[str, str] = field(default_factory=dict)
+    rejected_navigation: list[dict[str, str]] = field(default_factory=list)
+    rejected_rounds: int = 0
+    retrieval_limited: bool = False
+    limit_reason: str = ""
+
+    def navigation_view(self, payload: Any) -> Any:
+        """Expose host-issued references only for verified, offered targets."""
+        if not self.use_navigation_refs or not isinstance(payload, dict):
+            return payload
+        if isinstance(payload.get("result"), dict) and "content" not in payload:
+            return {**payload, "result": self.navigation_view(payload["result"])}
+        result = dict(payload)
+        for key in ("entries", "internal_links"):
+            if not isinstance(payload.get(key), list):
+                continue
+            entries = []
+            for item in payload[key]:
+                if not isinstance(item, dict):
+                    continue
+                path, tool = item.get("path"), item.get("next_tool")
+                entry = {k: v for k, v in item.items() if k != "ref"}
+                if not isinstance(path, str) or not isinstance(tool, str):
+                    entries.append(entry)
+                    continue
+                path = _normalize_knowledge_path(path)
+                if (item.get("exists") is False
+                        or tool not in self.navigation_tools
+                        or tool not in self.allowed_calls.get(path, set())):
+                    entry.pop("next_tool", None)
+                    entry["available"] = False
+                    entries.append(entry)
+                    continue
+                target = (tool, path)
+                ref = self.refs_by_target.get(target)
+                if ref is None:
+                    ref = f"N{len(self.navigation_refs) + 1}"
+                    self.refs_by_target[target] = ref
+                    self.navigation_refs[ref] = target
+                label = item.get("title") or item.get("label") or posixpath.basename(path) or "."
+                self.navigation_labels[ref] = str(label)[:240]
+                entry["ref"] = ref
+                entry["title"] = self.navigation_labels[ref]
+                entry["already_completed"] = _knowledge_call_key(tool, {"path": path}) in self.seen_calls
+                entry.pop("path", None)
+                entries.append(entry)
+            result[key] = entries
+        return result
+
+    def resolve_navigation(self, tool: str, arguments: dict[str, Any]) -> dict[str, str] | None:
+        ref = arguments.get("ref")
+        if set(arguments) != {"ref"} or not isinstance(ref, str):
+            return None
+        target = self.navigation_refs.get(ref)
+        if target is None or target[0] != tool:
+            return None
+        path = target[1]
+        if tool not in self.navigation_tools or tool not in self.allowed_calls.get(path, set()):
+            return None
+        return {"path": path}
+
+    def remaining_navigation(self, limit: int = 32) -> list[dict[str, str]]:
+        result = []
+        for ref, (tool, path) in reversed(tuple(self.navigation_refs.items())):
+            if _knowledge_call_key(tool, {"path": path}) in self.seen_calls:
+                continue
+            result.append({"ref": ref, "title": self.navigation_labels[ref], "next_tool": f"okf__{tool}"})
+            if len(result) >= limit:
+                break
+        return result
+
+    def record_navigation_rejection(self, tool: Any, arguments: Any) -> None:
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                arguments = None
+        ref = arguments.get("ref") if isinstance(arguments, dict) else None
+        safe_ref = ref if isinstance(ref, str) and re.fullmatch(r"N[0-9]{1,9}", ref) else "(invalid or missing ref)"
+        safe_tool = tool if tool in ("okf__knowledge_index", "okf__knowledge_read", "vector__knowledge_search") else "(unavailable tool)"
+        self.rejected_navigation.append({"tool": safe_tool, "ref": safe_ref})
+        self.rejected_navigation = self.rejected_navigation[-8:]
 
     def add_allowed_calls(self, calls: dict[str, set[str]]) -> None:
         for path, tool_names in calls.items():
@@ -82,7 +188,10 @@ class _KnowledgeRunState:
 
 def _validate_knowledge_selection(answer: str, state: _KnowledgeRunState) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        selection = json.loads(answer)
+        # A single complete JSON fence is harmless transport formatting.
+        # Do not extract arbitrary objects from free-form prose.
+        fenced = re.fullmatch(r"\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*", answer, flags=re.DOTALL | re.IGNORECASE)
+        selection = json.loads(fenced.group(1) if fenced else answer)
     except json.JSONDecodeError:
         return None, "The final response is not a valid JSON object."
     if not isinstance(selection, dict):
@@ -165,7 +274,10 @@ def _assemble_knowledge_payload(selection: dict[str, Any], concepts: dict[str, d
             formatted_warning = f"{path}: {warning}"
             if formatted_warning not in warnings:
                 warnings.append(formatted_warning)
-    return {"found_content": True, "content": content, "warnings": warnings}
+    payload = {"found_content": True, "content": content, "warnings": warnings}
+    if selection.get("retrieval_incomplete") is True:
+        payload["retrieval_incomplete"] = True
+    return payload
 
 
 # Hard upper bounds for cumulative Chroma references in one Knowledge run.

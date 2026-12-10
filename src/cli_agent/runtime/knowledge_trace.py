@@ -51,7 +51,7 @@ class KnowledgeCall:
     """One initial or additional Knowledge-phase invocation."""
 
     origin: str  # initial | reentry
-    status: str  # selected | not_found | not_applicable | no_content | error
+    status: str  # selected | not_found | not_applicable | no_content | incomplete | error
     duration_ms: float
 
 
@@ -98,7 +98,7 @@ class KnowledgeTraceCollector:
 
     def outcome(self, status: str) -> None:
         """Preserve results that runtime normalizes to None for optional knowledge."""
-        if status not in {"selected", "not_found", "not_applicable", "no_content", "error"}:
+        if status not in {"selected", "not_found", "not_applicable", "no_content", "incomplete", "error"}:
             raise ValueError("Invalid Knowledge outcome")
         self._explicit_status = status
 

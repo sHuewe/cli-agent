@@ -85,6 +85,10 @@ class RetryingModelClient:
         self.context_length = getattr(client, "context_length", None)
 
     @property
+    def supports_structured_output(self) -> bool:
+        return bool(getattr(self._client, "supports_structured_output", False))
+
+    @property
     def last_finish_reason(self) -> str | None:
         return getattr(self._client, "last_finish_reason", None)
 
@@ -102,6 +106,7 @@ class RetryingModelClient:
         tools: list[dict[str, Any]],
         *,
         think: bool | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         delay = min(
             self._policy.initial_delay_seconds,
@@ -109,13 +114,12 @@ class RetryingModelClient:
         )
         for attempt in range(1, self._policy.max_attempts + 1):
             try:
-                if think is None:
-                    return await self._client.chat(messages, tools)
-                return await self._client.chat(
-                    messages,
-                    tools,
-                    think=think,
-                )
+                kwargs: dict[str, Any] = {}
+                if think is not None:
+                    kwargs["think"] = think
+                if response_schema is not None:
+                    kwargs["response_schema"] = response_schema
+                return await self._client.chat(messages, tools, **kwargs)
             except ModelRequestError as exc:
                 if not exc.retryable or attempt >= self._policy.max_attempts:
                     raise
@@ -186,5 +190,6 @@ class ModelClient(Protocol):
         tools: list[dict[str, Any]],
         *,
         think: bool | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         ...

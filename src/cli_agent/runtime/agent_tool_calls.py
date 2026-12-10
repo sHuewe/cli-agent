@@ -266,6 +266,21 @@ async def process_tool_calls(
             transient_rejections.append((assistant_message, tool_call, tool_message))
             continue
 
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs
+                and exposed_name in {"okf__knowledge_index", "okf__knowledge_read"}):
+            resolved = knowledge_state.resolve_navigation(original_name, arguments)
+            if resolved is None:
+                tool_message = agent._append_tool_error(
+                    messages, tool_call, exposed_name,
+                    "Unknown reference or wrong tool. Use an offered ref with its next_tool. "
+                    + json.dumps(knowledge_state.remaining_navigation(), ensure_ascii=False),
+                )
+                transient_rejections.append((assistant_message, tool_call, tool_message))
+                logger.warning("knowledge_navigation_ref_rejected name=%s", exposed_name)
+                continue
+            arguments = resolved
+
         input_schema = agent._tool_input_schema(exposed_name, phase=phase)
         if input_schema is None:
             logger.error(
@@ -629,6 +644,15 @@ async def process_tool_calls(
                     type(exc).__name__,
                 )
                 result_text = model_result_text
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs and not is_error):
+            try:
+                result_text = json.dumps(
+                    knowledge_state.navigation_view(json.loads(result_text)), ensure_ascii=False,
+                )
+            except (TypeError, ValueError):
+                # No structured candidates were exposed to the model.
+                pass
         if (
             knowledge_selection_token is not None
             and knowledge_document_path is not None

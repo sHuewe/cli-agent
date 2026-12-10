@@ -68,6 +68,8 @@ def _safe_http_error_detail(response: httpx.Response) -> str:
 
 
 class OpenAIClient:
+    supports_structured_output = True
+
     @staticmethod
     def _convert_messages(
         messages: list[dict[str, Any]],
@@ -220,6 +222,7 @@ class OpenAIClient:
         tools: list[dict[str, Any]],
         *,
         think: bool | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._check_context_limit()
 
@@ -232,6 +235,11 @@ class OpenAIClient:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        if response_schema is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "agent_response", "strict": True, "schema": response_schema},
+            }
 
         headers = {
             "Content-Type": "application/json",
