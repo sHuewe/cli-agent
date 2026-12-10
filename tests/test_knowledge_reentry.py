@@ -26,9 +26,12 @@ async def test_reentry_limits_duplicates_and_preserves_structured_payload():
     assert agent._collect_knowledge.await_count == 1
     second = await agent._request_additional_knowledge("Deployment requirements?")
     assert second.structuredContent["status"] == "ok"
-    third = await agent._request_additional_knowledge("Third unrelated question?")
-    assert third.structuredContent["status"] == "limit_reached"
-    assert agent._collect_knowledge.await_count == 2
+    for question in ("Third detail?", "Fourth detail?", "Fifth detail?"):
+        result = await agent._request_additional_knowledge(question)
+        assert result.structuredContent["status"] == "ok"
+    sixth = await agent._request_additional_knowledge("Sixth detail?")
+    assert sixth.structuredContent["status"] == "limit_reached"
+    assert agent._collect_knowledge.await_count == 5
 
 
 @pytest.mark.asyncio
@@ -144,3 +147,17 @@ async def test_reentry_context_remembers_verified_source_ids_not_contents():
     ]
     reset_knowledge_reentry_context(agent, "New task")
     assert knowledge_reentry_context(agent)["reentry_context"]["previously_selected_sources"] == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_reentry_limit_overrides_default():
+    agent = object.__new__(CliAgent)
+    agent._knowledge_reentry_calls = 0
+    agent._knowledge_reentry_seen = set()
+    agent.max_additional_knowledge_calls = 2
+    agent._collect_knowledge = AsyncMock(return_value=None)
+    await agent._request_additional_knowledge("First detail?")
+    await agent._request_additional_knowledge("Second detail?")
+    result = await agent._request_additional_knowledge("Third detail?")
+    assert result.structuredContent["status"] == "limit_reached"
+    assert agent._collect_knowledge.await_count == 2

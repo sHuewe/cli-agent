@@ -291,3 +291,15 @@ def test_coverage_contract_validates_and_preserves_targeted_gaps() -> None:
     assert fallback["coverage"] == "unknown"
     assert fallback["open_questions"] == []
     assert fallback["covered_aspects"] == []
+
+
+def test_okf_default_tool_budget_is_consistent():
+    from cli_agent.context.agent_knowledge import _OkfOptions, DEFAULT_OKF_MAX_TOOL_CALLS
+    from cli_agent.settings.config import OkfConfig, _okf_config
+    from pathlib import Path
+
+    assert DEFAULT_OKF_MAX_TOOL_CALLS == 25
+    assert _OkfOptions(repository=Path(".")).max_tool_calls == 25
+    assert OkfConfig(repository=".").max_tool_calls == 25
+    assert _okf_config({"repository": "."}).max_tool_calls == 25
+    assert _okf_config({"repository": ".", "max_tool_calls": 60}).max_tool_calls == 60

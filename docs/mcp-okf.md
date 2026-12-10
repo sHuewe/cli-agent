@@ -7,7 +7,7 @@ The OKF MCP server is a built-in, read-only knowledge server for an Open Knowled
 ```toml
 [okf]
 repository = "C:/dev/knowledge/okf/bundle"
-max_tool_calls = 200
+max_tool_calls = 25
 max_read_bytes = 2560000
 compress_min_chars = 20000
 required = true
@@ -175,3 +175,8 @@ content is not copied into the new Knowledge context. The source catalog
 is reset at the next regular question or history reset. No new configuration
 is needed. Existing reentry limits and strict required retrieval behavior
 remain in force.
+
+The default OKF tool budget is 25 calls per Knowledge invocation. The default
+additional Knowledge limit is five per user request (initial retrieval plus
+up to five focused follow-ups). Explicit overrides remain supported; the
+main-loop tool budget and Chroma-specific limits are unchanged.

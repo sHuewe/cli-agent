@@ -20,7 +20,10 @@ from cli_agent.context.agent_knowledge_support import (  # noqa: F401
     tool_result_text,
 )
 
-DEFAULT_OKF_MAX_TOOL_CALLS = 200
+from cli_agent.settings.knowledge_defaults import (
+    DEFAULT_OKF_MAX_TOOL_CALLS as DEFAULT_OKF_MAX_TOOL_CALLS,
+)
+
 DEFAULT_OKF_MAX_CONCEPT_READS = 180
 MAX_PREMATURE_KNOWLEDGE_RETRIES = 2
 MAX_KNOWLEDGE_SELECTION_RETRIES = 2

@@ -20,6 +20,7 @@ from cli_agent.runtime.knowledge_diagnostics import (
     finish_knowledge_model_request, knowledge_stage, start_knowledge_model_request,
 )
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
+from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run, sub_run_tool
@@ -256,7 +257,7 @@ async def run_model_loop(
             offered_tools = [sub_run_tool(agent) if t["function"]["name"] == START_SUB_RUN else t
                              for t in offered_tools]
         if phase in {"main", "sub"}:
-            knowledge_limit = getattr(agent, "max_additional_knowledge_calls", 2)
+            knowledge_limit = getattr(agent, "max_additional_knowledge_calls", DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS)
             knowledge_exhausted = getattr(agent, "_knowledge_reentry_calls", 0) >= knowledge_limit
             reentry_available = (
                 any(t["function"]["name"] == reentry_name for t in tools)

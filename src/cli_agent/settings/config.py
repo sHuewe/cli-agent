@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from cli_agent.settings.knowledge_defaults import DEFAULT_OKF_MAX_TOOL_CALLS
+
 
 _FORBIDDEN_ROUTING_HEADERS = frozenset(
     {
@@ -163,7 +165,7 @@ class LoggingConfig:
 @dataclass(frozen=True)
 class OkfConfig:
     repository: str
-    max_tool_calls: int = 200
+    max_tool_calls: int = DEFAULT_OKF_MAX_TOOL_CALLS
     max_read_bytes: int = 2_560_000
     compress_min_chars: int = 20_000
     required: bool = True
@@ -526,7 +528,7 @@ def _okf_config(values: dict[str, Any]) -> OkfConfig:
         raise ValueError("[okf].repository darf nicht leer sein.")
     return OkfConfig(
         repository=repository,
-        max_tool_calls=int(values.get("max_tool_calls", 200)),
+        max_tool_calls=int(values.get("max_tool_calls", DEFAULT_OKF_MAX_TOOL_CALLS)),
         max_read_bytes=int(values.get("max_read_bytes", 2_560_000)),
         compress_min_chars=int(values.get("compress_min_chars", 20_000)),
         required=_bool_value(values, "required", True, section="[okf]"),
