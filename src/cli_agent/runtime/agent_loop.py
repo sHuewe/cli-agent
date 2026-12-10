@@ -13,6 +13,7 @@ from cli_agent.context.agent_knowledge import (
     _KnowledgeRunState,
     _fallback_knowledge_selection,
     _validate_knowledge_selection,
+    KNOWLEDGE_SELECTION_SCHEMA,
 )
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
@@ -24,7 +25,7 @@ from cli_agent.state.evidence_state import EvidenceError
 from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError
 from cli_agent.state.evidence_cleanup import maybe_cleanup_evidences, note_plan_update, note_tool_calls
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
-from cli_agent.models.model import log_model_call_diagnostics
+from cli_agent.models.model import ModelRequestError, log_model_call_diagnostics
 from cli_agent.platform.telemetry import span, set_attribute, traced_model_loop
 
 logger = logging.getLogger("cli_agent.runtime.agent_loop")
@@ -102,6 +103,7 @@ async def run_model_loop(
     invalid_knowledge_responses = 0
     require_found_content_after_correction = False
     knowledge_selection_only_mode = False
+    structured_selection_rejected = False
     selection_only_tool_rejections = 0
     sub_finalization_rounds = 0
     request_limit = getattr(agent, "_request_tool_limit", None) if phase in {"main", "sub"} else None
@@ -109,6 +111,12 @@ async def run_model_loop(
     budget_notice = False
     knowledge_notice = False
     exhausted_tool_retries = 0
+    knowledge_stalled_rounds = 0
+    knowledge_attempted = False
+    knowledge_pending_calls = []
+    last_knowledge_progress = (
+        knowledge_state.successful_followup_calls if knowledge_state is not None else 0
+    )
 
     def partial_sub_result(reason: str) -> str:
         evidence_state = getattr(agent, "_evidence_state", None)
@@ -130,6 +138,61 @@ async def run_model_loop(
     ] = []
 
     while True:
+        if phase == "knowledge" and knowledge_state is not None and knowledge_attempted:
+            progress = knowledge_state.successful_followup_calls
+            knowledge_stalled_rounds = (
+                0 if progress > last_knowledge_progress else knowledge_stalled_rounds + 1
+            )
+            if progress == last_knowledge_progress:
+                knowledge_state.rejected_rounds += 1
+                if knowledge_state.use_navigation_refs:
+                    for call in knowledge_pending_calls:
+                        function = call.get("function") or {}
+                        knowledge_state.record_navigation_rejection(function.get("name"), function.get("arguments"))
+            last_knowledge_progress = progress
+            knowledge_attempted = False
+            if knowledge_stalled_rounds >= 4 and not knowledge_selection_only_mode:
+                knowledge_state.retrieval_limited = True
+                knowledge_state.limit_reason = "no_progress"
+                logger.warning("knowledge_no_progress rounds=%d", knowledge_stalled_rounds)
+                if not knowledge_state.concepts:
+                    fallback = _fallback_knowledge_selection(
+                        None, knowledge_state,
+                        reason="Repeated Knowledge tool calls made no progress before any concept was read.",
+                    )
+                    agent._dump_value("knowledge_selection_fallback.json", fallback)
+                    return json.dumps(fallback, ensure_ascii=False)
+                knowledge_selection_only_mode = True
+                valid_tokens = {
+                    token: document["path"]
+                    for token, document in knowledge_state.concepts.items()
+                }
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Repeated Knowledge tool calls made no progress. "
+                        "No further tools are available. Select only materially relevant "
+                        "already read concepts, report remaining uncertainty in warnings, "
+                        "and return the required final JSON. Valid tokens: "
+                        + json.dumps(valid_tokens, ensure_ascii=False)
+                    ),
+                })
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs
+                and calls >= max_tool_calls and not knowledge_selection_only_mode):
+            knowledge_state.retrieval_limited = True
+            knowledge_state.limit_reason = "tool_budget"
+            if not knowledge_state.concepts:
+                fallback = _fallback_knowledge_selection(
+                    None, knowledge_state, reason="Knowledge tool budget exhausted before reading a concept.",
+                )
+                agent._dump_value("knowledge_selection_fallback.json", fallback)
+                return json.dumps(fallback, ensure_ascii=False)
+            knowledge_selection_only_mode = True
+            messages.append({"role": "user", "content": (
+                "Knowledge tool budget exhausted. Return the final selection of already read, "
+                "relevant concepts now; no further tools are available."
+            )})
         if phase == "main":
             await maybe_cleanup_evidences(agent)
         if phase == "sub" and calls >= SUB_RUN_SOFT_TOOL_LIMIT:
@@ -206,6 +269,20 @@ async def run_model_loop(
                 system["content"] = base + ("\n\n" + section if section else "")
         if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None:
             agent._evidence_state.sync_evidence_sources()
+        recovery_context = []
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs
+                and knowledge_state.rejected_navigation and not knowledge_selection_only_mode):
+            recovery_context = [{
+                "role": "user",
+                "content": "Host navigation recovery state (do not repeat failed calls; "
+                "choose a relevant unvisited reference with its exact next_tool; "
+                "this is a bounded list, earlier offered refs remain valid): "
+                + json.dumps({
+                    "recent_failed_calls": knowledge_state.rejected_navigation,
+                    "unvisited": knowledge_state.remaining_navigation(),
+                }, ensure_ascii=False),
+            }]
         agent._dump_context(messages, phase=phase)
         # Model lifecycle telemetry is an SDK opt-in. Existing CLI/API event
         # consumers use a tool-only protocol and must remain unchanged.
@@ -221,23 +298,45 @@ async def run_model_loop(
         try:
             with span("llm.request", phase=phase,
                       model=getattr(agent.model_client, "model", "unknown")) as llm_span:
-                message = await agent.model_client.chat(
-                    messages=(
-                        agent._evidence_state.project(messages)
-                        if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None
-                        else messages_for_model(messages)
-                    ),
-                    tools=(
-                        []
-                        if phase == "knowledge" and knowledge_selection_only_mode
-                        else (
-                            [tool for tool in offered_tools
-                             if tool["function"]["name"] == ADD_EVIDENCE_TOOL_NAME]
-                            if phase == "sub" and calls >= SUB_RUN_SOFT_TOOL_LIMIT
-                            else offered_tools
-                        )
-                    ),
+                chat_messages = (
+                    agent._evidence_state.project(messages)
+                    if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None
+                    else messages_for_model(messages) + recovery_context
                 )
+                chat_tools = (
+                    []
+                    if phase == "knowledge" and knowledge_selection_only_mode
+                    else (
+                        [tool for tool in offered_tools
+                         if tool["function"]["name"] == ADD_EVIDENCE_TOOL_NAME]
+                        if phase == "sub" and calls >= SUB_RUN_SOFT_TOOL_LIMIT
+                        else offered_tools
+                    )
+                )
+                native_selection = (
+                    phase == "knowledge" and knowledge_selection_only_mode
+                    and knowledge_state is not None and knowledge_state.use_navigation_refs
+                    and getattr(getattr(agent, "_okf_options", None), "structured_selection", False)
+                    and getattr(agent.model_client, "supports_structured_output", False)
+                    and not structured_selection_rejected
+                )
+                if native_selection:
+                    # Only use a response schema when no research tools are offered.
+                    # Incompatible model endpoints can reject this optional feature.
+                    try:
+                        message = await agent.model_client.chat(
+                            messages=chat_messages, tools=chat_tools,
+                            response_schema=KNOWLEDGE_SELECTION_SCHEMA,
+                        )
+                    except ModelRequestError as exc:
+                        status = getattr(getattr(exc.__cause__, "response", None), "status_code", None)
+                        if status not in {400, 422}:
+                            raise
+                        structured_selection_rejected = True
+                        logger.warning("knowledge_structured_selection_unavailable http_status=%s", status)
+                        message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
+                else:
+                    message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
                 usage = getattr(agent.model_client, "last_usage", None)
                 for field in ("input_tokens", "output_tokens", "total_tokens"):
                     set_attribute(llm_span, "llm." + field,
@@ -421,6 +520,9 @@ async def run_model_loop(
                             selection_error,
                         )
                         continue
+                    # Canonicalize a validated selection (including a harmless
+                    # JSON code fence) before the caller parses it again.
+                    answer = json.dumps(selection, ensure_ascii=False)
                 agent._dump_context(messages, phase=phase)
                 return answer
 
@@ -499,6 +601,9 @@ async def run_model_loop(
             )
             continue
 
+        if tool_calls and phase == "knowledge":
+            knowledge_attempted = True
+            knowledge_pending_calls = tool_calls[:1]
         if tool_calls and request_limit is not None:
             # Reserve a shared request budget before dispatch, including denied
             # and malformed calls. A delegated run cannot bypass this limit.

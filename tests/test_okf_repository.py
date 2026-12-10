@@ -494,3 +494,25 @@ def test_windows_pinned_directory_denies_concurrent_write_handle(tmp_path: Path,
     assert b"type: concept" in security.read_bounded_regular_file(root, "nested/concept.md", max_bytes=4096)
     assert observed
     assert all(code in (5, 32) for code in observed), observed  # ACCESS_DENIED / SHARING_VIOLATION
+
+
+def test_explicit_nested_index_links_offer_directory_navigation(tmp_path: Path) -> None:
+    area = tmp_path / "area"
+    nested = area / "nested"
+    nested.mkdir(parents=True)
+    (tmp_path / "index.md").write_text(
+        "[Area](area/index.md)\\n[Missing](area/missing/index.md)".replace("\\n", "\n"),
+        encoding="utf-8",
+    )
+    (area / "index.md").write_text("[Nested](nested/index.md)", encoding="utf-8")
+    (nested / "index.md").write_text("[Concept](a.md)", encoding="utf-8")
+    (nested / "a.md").write_text(_concept(), encoding="utf-8")
+    repo = OkfRepository.from_directory(tmp_path)
+    root = {item["label"]: item for item in repo.knowledge_index()["internal_links"]}
+    assert root["Area"]["path"] == "area"
+    assert root["Area"]["next_tool"] == "knowledge_index"
+    assert root["Missing"]["exists"] is False
+    link = repo.knowledge_index("area")["internal_links"][0]
+    assert (link["path"], link["next_tool"]) == ("area/nested", "knowledge_index")
+    concept = repo.knowledge_index("area/nested")["internal_links"][0]
+    assert (concept["path"], concept["next_tool"]) == ("area/nested/a.md", "knowledge_read")

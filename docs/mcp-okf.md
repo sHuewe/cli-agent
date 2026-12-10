@@ -98,3 +98,54 @@ Security therefore does not depend on retrieval-model compliance alone. Determin
 - Selected OKF material gains no privileges in the main phase and remains untrusted reference context.
 
 Even the internal OKF MCP server's `instructions` are subordinate to the central Knowledge rules and are not a separate security boundary.
+
+
+### Navigation and recovery
+
+Links to existing `index.md` files are offered as directory paths with
+`next_tool=knowledge_index`. Follow the normalized path and tool in the
+structured result rather than copying the original Markdown link. Missing
+or unsafe links do not grant navigation permissions.
+
+Knowledge tool-result compression preserves the structured navigation and
+metadata; only the prose content can be summarized. The original verified
+Concept text remains the source for final selection.
+
+After four consecutive tool-request rounds without a successful Knowledge
+call, the agent stops retrieval and requests selection from already read
+Concepts. If none were read, it reports incomplete retrieval rather than
+claiming that no matching knowledge exists. The host-initiated root index
+call is included in SDK tool lifecycle events and optional argument tracing.
+
+
+### Model-facing navigation references and outcomes
+
+The Knowledge agent receives run-local references such as `N12` and uses
+`{"ref":"N12"}` with the offered navigation tool. The actual MCP server
+still accepts repository-relative paths; the host resolves and validates
+references before invoking it. References do not transfer between Knowledge
+runs, and do not bypass the tool allowlist or file safety checks.
+
+Recent unsuccessful calls and a bounded list of unvisited references are
+available during recovery. The standard no-progress limit still applies.
+A final selection enclosed in one JSON code fence is normalized and validated
+against the existing selection contract.
+
+Each active OKF retrieval logs `knowledge_run_finished` at INFO (selected or
+not applicable), WARNING (not found or incomplete), or ERROR (failed), with
+a reason, read/selected counts, successful calls, unsuccessful rounds and
+elapsed time. No document text or prompt is included in this summary.
+
+Set `best_effort = true` in `[okf]` (or `OkfConfig(best_effort=True, ...)`)
+to return an explicit incomplete-retrieval result to the Main Agent instead of
+raising when no supporting selection was obtained. Default is false; server
+startup, transport and other execution failures are not suppressed by this
+option. Partial results from recovered selections are marked incomplete.
+
+For providers that support native JSON schema output, opt in with
+`structured_selection = true` in `[okf]`. Only tool-free selection and
+selection-repair calls request native JSON. OpenAI-compatible endpoints and
+Ollama use their respective schema formats; an HTTP 400 or 422 rejection
+disables this optional format for the current Knowledge run and falls back
+to validated text selection. No other transport error is suppressed.
+The completion log also identifies the initial or reentry phase.

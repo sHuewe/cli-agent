@@ -270,7 +270,16 @@ def test_web_context_is_separate_working_message_but_not_history(
 
     assert answer == "ok"
     messages = model.calls[-1][0]
-    assert messages[-1] == {"role": "user", "content": "Welche API ist beschrieben?"}
+    assert messages[-1] == {
+        "role": "user",
+        "content": "[Quelle C2: user_message]\nWelche API ist beschrieben?",
+    }
+    source = next(
+        entry for entry in agent._evidence_state.tool_results.values()
+        if entry.get("source_ref") == "C2"
+    )
+    assert source["source_kind"] == "context"
+    assert source["tool_name"] == "user_message"
     reference_message = messages[-2]
     assert reference_message["role"] == "user"
     assert "http://localhost:8080/docs" in reference_message["content"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import posixpath
 import uuid
 from typing import Any
 
@@ -39,6 +40,34 @@ from cli_agent.state.message_visibility import (
 )
 
 logger = logging.getLogger("cli_agent.runtime.agent_tool_calls")
+
+
+def _knowledge_path_correction(
+    state: _KnowledgeRunState, requested_path: str, routes: dict[str, ToolRoute],
+) -> str:
+    """Suggest only exact, previously offered and currently available calls."""
+    candidates = {requested_path}
+    if posixpath.basename(requested_path) == "index.md":
+        candidates.add(posixpath.dirname(requested_path) or ".")
+    else:
+        candidates.add(posixpath.join(requested_path, "index.md"))
+    suggestions = []
+    for path in sorted(candidates):
+        for tool in sorted(state.allowed_calls.get(path, ())):
+            name = f"okf__{tool}"
+            if name in routes:
+                arguments = {"path": path}
+                suggestions.append({
+                    "tool": name,
+                    "arguments": arguments,
+                    "already_completed": _knowledge_call_key(tool, arguments) in state.seen_calls,
+                })
+    if not suggestions:
+        return " Choose a previously offered path; do not guess a new path."
+    return (
+        " Previously offered alternatives (use existing results if already completed): "
+        + json.dumps(suggestions, ensure_ascii=False)
+    )
 
 
 def _message_to_user(result: Any) -> str | None:
@@ -237,6 +266,21 @@ async def process_tool_calls(
             transient_rejections.append((assistant_message, tool_call, tool_message))
             continue
 
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs
+                and exposed_name in {"okf__knowledge_index", "okf__knowledge_read"}):
+            resolved = knowledge_state.resolve_navigation(original_name, arguments)
+            if resolved is None:
+                tool_message = agent._append_tool_error(
+                    messages, tool_call, exposed_name,
+                    "Unknown reference or wrong tool. Use an offered ref with its next_tool. "
+                    + json.dumps(knowledge_state.remaining_navigation(), ensure_ascii=False),
+                )
+                transient_rejections.append((assistant_message, tool_call, tool_message))
+                logger.warning("knowledge_navigation_ref_rejected name=%s", exposed_name)
+                continue
+            arguments = resolved
+
         input_schema = agent._tool_input_schema(exposed_name, phase=phase)
         if input_schema is None:
             logger.error(
@@ -355,7 +399,8 @@ async def process_tool_calls(
                     f"{original_name!r}: {requested_path!r}. "
                     "Use only exact paths and corresponding `next_tool` entries "
                     "from `root_index` or the `internal_links` of a received "
-                    "tool result.",
+                    "tool result."
+                    + _knowledge_path_correction(knowledge_state, requested_path, routes),
                 )
                 transient_rejections.append(
                     (assistant_message, tool_call, tool_message)
@@ -554,15 +599,42 @@ async def process_tool_calls(
             and not is_error
         )
 
+        # Knowledge routing is based on the original structured result.
+        # Compress only the prose body, never paths, links, entries, tokens
+        # or metadata. Results without a prose body (e.g. search candidates)
+        # remain intact. This keeps the model's navigation view synchronized
+        # with the host's allowed_calls registry.
+        knowledge_envelope = None
+        knowledge_body = None
+        if should_compress and phase == "knowledge":
+            try:
+                knowledge_envelope = json.loads(result_text)
+            except (TypeError, ValueError):
+                should_compress = False
+            if isinstance(knowledge_envelope, dict):
+                knowledge_body = knowledge_envelope
+                wrapped = knowledge_envelope.get("result")
+                if isinstance(wrapped, dict) and "content" not in knowledge_envelope:
+                    knowledge_body = wrapped
+            if (not isinstance(knowledge_body, dict)
+                    or not isinstance(knowledge_body.get("content"), str)
+                    or not knowledge_body["content"].strip()):
+                should_compress = False
+
         if should_compress:
             current_turn_messages = copy.deepcopy(messages)
             try:
-                result_text = await agent._compress_tool_result(
+                compressed_text = await agent._compress_tool_result(
                     current_turn_messages=current_turn_messages,
                     tool_name=exposed_name,
                     arguments=arguments,
-                    result_text=result_text,
+                    result_text=knowledge_body["content"] if knowledge_body is not None else result_text,
                 )
+                if knowledge_body is not None:
+                    knowledge_body["content"] = compressed_text
+                    result_text = json.dumps(knowledge_envelope, ensure_ascii=False)
+                else:
+                    result_text = compressed_text
                 compressed = True
             except Exception as exc:
                 logger.error(
@@ -572,6 +644,15 @@ async def process_tool_calls(
                     type(exc).__name__,
                 )
                 result_text = model_result_text
+        if (phase == "knowledge" and knowledge_state is not None
+                and knowledge_state.use_navigation_refs and not is_error):
+            try:
+                result_text = json.dumps(
+                    knowledge_state.navigation_view(json.loads(result_text)), ensure_ascii=False,
+                )
+            except (TypeError, ValueError):
+                # No structured candidates were exposed to the model.
+                pass
         if (
             knowledge_selection_token is not None
             and knowledge_document_path is not None

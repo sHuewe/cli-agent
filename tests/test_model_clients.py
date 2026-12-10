@@ -453,3 +453,23 @@ def test_ollama_server_timeout_status_classification(monkeypatch, status, expect
         asyncio.run(client.chat([], []))
 
     assert exc.value.retryable is expected
+
+
+def test_optional_native_json_schema_is_sent_only_when_requested(monkeypatch) -> None:
+    schema = {"type": "object", "properties": {"value": {"type": "string"}}}
+    monkeypatch.setattr("cli_agent.models.openai_client.httpx.AsyncClient", FakeAsyncClient)
+    FakeAsyncClient.response = FakeResponse({"choices": [{"message": {"content": "{}"}}]})
+    client = OpenAIClient(base_url="http://localhost:8000/v1", model="m", api_key=None)
+    asyncio.run(client.chat([], [], response_schema=schema))
+    payload = FakeAsyncClient.instances[-1].posts[0][1]["json"]
+    assert payload["response_format"]["json_schema"]["schema"] == schema
+    asyncio.run(client.chat([], []))
+    assert "response_format" not in FakeAsyncClient.instances[-1].posts[0][1]["json"]
+
+    monkeypatch.setattr("cli_agent.models.ollama.httpx.AsyncClient", FakeAsyncClient)
+    FakeAsyncClient.response = FakeResponse({"message": {"role": "assistant", "content": "{}"}})
+    ollama = OllamaClient(base_url="http://localhost:11434", model="m")
+    asyncio.run(ollama.chat([], [], response_schema=schema))
+    assert FakeAsyncClient.instances[-1].posts[0][1]["json"]["format"] == schema
+    asyncio.run(ollama.chat([], []))
+    assert "format" not in FakeAsyncClient.instances[-1].posts[0][1]["json"]

@@ -460,3 +460,69 @@ def test_additional_knowledge_limit_hides_only_reentry(monkeypatch):
     agent._knowledge_reentry_calls = 0
     assert _run(agent, tools=[reentry, other]) == "answer"
     assert agent.model_client.tool_sets == [[reentry, other], [other]]
+
+
+def test_knowledge_stops_after_four_rounds_without_progress() -> None:
+    state = _KnowledgeRunState(allowed_calls={"area": {"knowledge_index"}})
+    def rejected():
+        return {"role": "assistant", "content": "", "tool_calls": [{
+            "function": {"name": "okf__knowledge_index", "arguments": {"path": "invented"}}
+        }]}
+    agent = LoopAgent([rejected() for _ in range(4)])
+    agent._requires_approval = lambda *args, **kwargs: False
+    tools = [{"function": {"name": "okf__knowledge_index"}}]
+    routes = {"okf__knowledge_index": (object(), "knowledge_index", SimpleNamespace(name="okf"))}
+    result = json.loads(_run(agent, phase="knowledge", state=state, tools=tools, routes=routes))
+    assert result["reason_code"] == "retrieval_incomplete"
+    assert len(agent.model_client.tool_sets) == 4
+
+
+def test_knowledge_stall_forces_selection_with_existing_concepts() -> None:
+    state = _KnowledgeRunState()
+    token = state.register_concept({"kind": "concept", "path": "a.md", "content": "A"})
+    def rejected():
+        return {"role": "assistant", "content": "", "tool_calls": [{
+            "function": {"name": "okf__knowledge_index", "arguments": {"path": "invented"}}
+        }]}
+    agent = LoopAgent([rejected() for _ in range(4)] + [{
+        "role": "assistant", "content": json.dumps({
+            "found_content": True, "selected_okf_tokens": [token], "warnings": []
+        })
+    }])
+    agent._requires_approval = lambda *args, **kwargs: False
+    tools = [{"function": {"name": "okf__knowledge_index"}}]
+    routes = {"okf__knowledge_index": (object(), "knowledge_index", SimpleNamespace(name="okf"))}
+    result = json.loads(_run(agent, phase="knowledge", state=state, tools=tools, routes=routes))
+    assert result["selected_okf_tokens"] == [token]
+    assert agent.model_client.tool_sets[-1] == []
+
+
+def test_knowledge_loop_canonicalizes_valid_fenced_selection() -> None:
+    state = _KnowledgeRunState()
+    token = state.register_concept({"kind": "concept", "path": "a.md", "content": "A"})
+    selection = {"found_content": True, "selected_okf_tokens": [token], "warnings": []}
+    agent = LoopAgent([{"role": "assistant", "content": "```json\n" + json.dumps(selection) + "\n```"}])
+    assert json.loads(_run(agent, phase="knowledge", state=state)) == selection
+
+
+def test_native_selection_opt_in_is_used_only_for_final_repair() -> None:
+    state = _KnowledgeRunState(use_navigation_refs=True)
+    token = state.register_concept({"kind": "concept", "path": "a.md", "content": "A"})
+    selection = {"found_content": True, "selected_okf_tokens": [token], "warnings": [], "reason_code": "selected"}
+    agent = LoopAgent([])
+    calls = []
+
+    class StructuredModel:
+        supports_structured_output = True
+
+        async def chat(self, *, messages, tools, response_schema=None):
+            calls.append((list(tools), response_schema))
+            if len(calls) == 1:
+                return {"role": "assistant", "content": "invalid JSON"}
+            return {"role": "assistant", "content": json.dumps(selection)}
+
+    agent.model_client = StructuredModel()
+    agent._okf_options = SimpleNamespace(structured_selection=True)
+    assert json.loads(_run(agent, phase="knowledge", state=state)) == selection
+    assert calls[0][1] is None
+    assert calls[1][0] == [] and calls[1][1]["type"] == "object"
