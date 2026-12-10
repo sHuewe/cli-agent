@@ -16,6 +16,9 @@ from cli_agent.context.agent_knowledge import (
     KNOWLEDGE_SELECTION_SCHEMA,
 )
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
+from cli_agent.runtime.knowledge_diagnostics import (
+    finish_knowledge_model_request, knowledge_stage, start_knowledge_model_request,
+)
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run, sub_run_tool
@@ -323,20 +326,29 @@ async def run_model_loop(
                 if native_selection:
                     # Only use a response schema when no research tools are offered.
                     # Incompatible model endpoints can reject this optional feature.
+                    start_knowledge_model_request(
+                        agent, chat_messages, chat_tools, response_schema=KNOWLEDGE_SELECTION_SCHEMA,
+                    )
                     try:
                         message = await agent.model_client.chat(
                             messages=chat_messages, tools=chat_tools,
                             response_schema=KNOWLEDGE_SELECTION_SCHEMA,
                         )
                     except ModelRequestError as exc:
+                        finish_knowledge_model_request(agent, error=exc)
                         status = getattr(getattr(exc.__cause__, "response", None), "status_code", None)
                         if status not in {400, 422}:
                             raise
                         structured_selection_rejected = True
                         logger.warning("knowledge_structured_selection_unavailable http_status=%s", status)
+                        start_knowledge_model_request(agent, chat_messages, chat_tools)
                         message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
                 else:
+                    if phase == "knowledge":
+                        start_knowledge_model_request(agent, chat_messages, chat_tools)
                     message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
+                if phase == "knowledge":
+                    finish_knowledge_model_request(agent, response=message)
                 usage = getattr(agent.model_client, "last_usage", None)
                 for field in ("input_tokens", "output_tokens", "total_tokens"):
                     set_attribute(llm_span, "llm." + field,
@@ -351,8 +363,10 @@ async def run_model_loop(
             messages.append(message)
             if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None:
                 agent._evidence_state.pending_error = None
-        except BaseException:
+        except BaseException as exc:
             model_status = "error"
+            if phase == "knowledge":
+                finish_knowledge_model_request(agent, error=exc)
             raise
         finally:
             if model_event is not None:
@@ -746,6 +760,8 @@ async def run_model_loop(
             )
         calls += len(frontend_calls)
         state.tool_calls = calls
+        if phase == "knowledge":
+            knowledge_stage(agent, "tool_execution")
         calls, knowledge_concept_limit_notice_pending = await process_tool_calls(
             agent,
             assistant_message=message,
@@ -761,6 +777,8 @@ async def run_model_loop(
             knowledge_selection_only_mode=knowledge_selection_only_mode,
             transient_rejections=transient_rejections,
         )
+        if phase == "knowledge":
+            knowledge_stage(agent, "tool_finished")
         state.tool_calls = calls
         for internal_call in evidence_calls:
             calls += 1

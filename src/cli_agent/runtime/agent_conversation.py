@@ -19,6 +19,10 @@ from cli_agent.context.agent_knowledge import (
 from cli_agent.platform.telemetry import traced_agent_question, traced_agent_resume
 from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
 from cli_agent.runtime.knowledge_trace import trace_observe
+from cli_agent.runtime.knowledge_diagnostics import (
+    clear_knowledge_contexts, finish_knowledge_context, knowledge_context_snapshots,
+    knowledge_stage, start_knowledge_context,
+)
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.evidence_state import EvidenceState
@@ -142,6 +146,7 @@ class ConversationMixin:
         getattr(self, "_sub_runs", []).clear()
         getattr(self, "_cleanup_runs", []).clear()
         getattr(self, "_evidence_validation_runs", []).clear()
+        clear_knowledge_contexts(self)
         self._last_working_messages = []
         self._last_working_tools = []
         if getattr(self, "_evidence_state", None) is not None:
@@ -187,6 +192,7 @@ class ConversationMixin:
             logger.info("user_prompt=%s", prompt)
 
         getattr(self, "_sub_runs", []).clear()
+        clear_knowledge_contexts(self)
         self._knowledge_reentry_calls = 0
         self._knowledge_reentry_seen = set()
         self._request_tool_calls = 0
@@ -442,6 +448,10 @@ class ConversationMixin:
         """Bounded validator diagnostics for the authenticated context viewer."""
         return copy.deepcopy(getattr(self, "_evidence_validation_runs", []))
 
+    def knowledge_run_snapshots(self) -> list[dict[str, Any]]:
+        """Session-local Knowledge requests, including failed and active runs."""
+        return knowledge_context_snapshots(self)
+
     def restored_working_messages_snapshot(self) -> list[dict[str, Any]]:
         """Preview the resumed context from persisted dialogue and current policy.
 
@@ -590,6 +600,9 @@ class ConversationMixin:
             # configuration must not make Chroma optionality/selection depend
             # on the OKF server's state or required flag.
             if not active_vector:
+                start_knowledge_context(self, backend="chroma")
+                finish_knowledge_context(self, status="failed", reason="server_unavailable",
+                                         error_type="RuntimeError")
                 if vector_config.required:
                     raise RuntimeError("The configured ChromaDB is unavailable.")
                 trace_observe(self, "outcome", status="error")
@@ -605,13 +618,18 @@ class ConversationMixin:
             and not hybrid_okf_disabled and allow_vector
         )
         required = okf_required or (vector_required and active_vector)
+        start_knowledge_context(self, backend="okf")
         if active_okf and self._knowledge_session is None:
+            finish_knowledge_context(self, status="failed", reason="server_unavailable",
+                                     error_type="RuntimeError")
             logger.error("knowledge_run_finished backend=okf status=failed reason=server_unavailable concepts_read=0 concepts_selected=0 origin=%s reentry_number=%d", origin, reentry_number)
             if okf_required:
                 raise RuntimeError("The configured OKF Knowledge server is unavailable.")
             trace_observe(self, "outcome", status="error")
             return None
         if vector_config is not None and not active_vector and vector_required:
+            finish_knowledge_context(self, status="failed", reason="vector_unavailable",
+                                     error_type="RuntimeError")
             logger.error("knowledge_run_finished backend=okf status=failed reason=vector_unavailable concepts_read=0 concepts_selected=0 origin=%s reentry_number=%d", origin, reentry_number)
             raise RuntimeError("The configured vector index is unavailable.")
 
@@ -674,6 +692,7 @@ class ConversationMixin:
 
             final_reason = "initial_search"
             if active_vector:
+                knowledge_stage(self, "initial_search")
                 try:
                     initial_search = await self._vector_session.search(prompt)
                 except Exception:
@@ -756,6 +775,7 @@ class ConversationMixin:
             ]
 
             final_reason = "model_loop"
+            knowledge_stage(self, "model_loop")
             result = await self._run_model_loop(
                 messages=messages,
                 tools=run_tools,
@@ -768,6 +788,7 @@ class ConversationMixin:
             )
 
             final_reason = "selection"
+            knowledge_stage(self, "selection")
             result = result.strip()
             selection = json.loads(result)
             if not isinstance(selection, dict):
@@ -861,6 +882,10 @@ class ConversationMixin:
             error_type = type(exc).__name__
             raise
         finally:
+            finish_knowledge_context(
+                self, status=final_status, reason=final_reason,
+                error_type=None if error_type == "-" else error_type,
+            )
             # Always make unsuccessful OKF retrieval visible, even when
             # required=True propagates the exception to an SDK caller.
             log = logger.info if final_status in {"selected", "not_applicable"} else (
@@ -885,6 +910,8 @@ class ConversationMixin:
         All displayed selection tokens are host-issued. Subsequent searches
         can add new tokens but cannot authorize arbitrary record IDs.
         """
+        start_knowledge_context(self, backend="chroma")
+        final_status, final_reason, error_type = "failed", "initial_search", None
         try:
             session = self._vector_session
             if session is None:
@@ -958,12 +985,16 @@ class ConversationMixin:
                 *copy.deepcopy(self.history),
                 {"role": "user", "content": knowledge_request},
             ]
+            final_reason = "model_loop"
+            knowledge_stage(self, "model_loop")
             answer = await self._run_model_loop(
                 messages=messages, tools=run_tools, routes=run_routes,
                 enabled_server_names=None, max_tool_calls=30,
                 max_concept_reads=40, phase="knowledge",
                 knowledge_state=state,
             )
+            final_reason = "selection"
+            knowledge_stage(self, "selection")
             selection = json.loads(answer.strip())
             if not isinstance(selection, dict):
                 raise ValueError("Chroma-Auswahl ist kein JSON-Objekt.")
@@ -972,17 +1003,21 @@ class ConversationMixin:
                 self._dump_value("knowledge_result.json", selection)
                 reason = selection.get("reason_code")
                 if reason == "not_applicable":
+                    final_status, final_reason = "not_applicable", "unrelated_request"
                     trace_observe(self, "outcome", status="not_applicable")
                     return None
                 if reason == "not_found":
+                    final_status, final_reason = "not_found", "no_relevant_concept"
                     trace_observe(self, "outcome", status="not_found")
                     return json.dumps(selection, ensure_ascii=False) if required else None
                 raise RuntimeError(f"Incomplete Chroma retrieval: {reason!r}")
             payload = _assemble_chroma_payload(selection, state)
             trace_observe(self, "selection", backend="chroma", payload=payload)
             self._dump_value("knowledge_result.json", payload)
+            final_status, final_reason = "selected", "completed"
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
+            error_type = type(exc).__name__
             trace_observe(self, "outcome", status="error")
             self._dump_value("knowledge_result.json", {
                 "status": "error", "error": f"{type(exc).__name__}: {exc}",
@@ -997,6 +1032,13 @@ class ConversationMixin:
                 type(exc).__name__,
             )
             return None
+        except BaseException as exc:
+            final_reason = "interrupted"
+            error_type = type(exc).__name__
+            raise
+        finally:
+            finish_knowledge_context(self, status=final_status, reason=final_reason,
+                                     error_type=error_type)
 
     async def _run_model_loop(
         self,

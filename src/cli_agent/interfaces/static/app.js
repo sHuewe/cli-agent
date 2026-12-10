@@ -74,12 +74,29 @@
     const subRun = (currentContextPayload.sub_runs || []).find(item => item.id === selected);
     const cleanupRun = (currentContextPayload.cleanup_runs || []).find(item => item.id === selected);
     const validationRun = (currentContextPayload.evidence_validation_runs || []).find(item => item.id === selected);
-    const run = validationRun || cleanupRun || subRun;
-    workingMessagesJson.textContent = JSON.stringify(run ? run.messages : currentContextPayload.messages, null, 2);
+    const knowledgeRun = (currentContextPayload.knowledge_runs || []).find(item => item.id === selected);
+    const run = knowledgeRun || validationRun || cleanupRun || subRun;
+    workingMessagesJson.textContent = JSON.stringify(knowledgeRun ? {
+      messages: knowledgeRun.messages,
+      tools: knowledgeRun.tools,
+      response_schema: knowledgeRun.response_schema,
+      last_response: knowledgeRun.last_response
+    } : (run ? run.messages : currentContextPayload.messages), null, 2);
     contextRestoredNote.hidden = !(selected === "main" && currentContextPayload.restored_preview === true);
-    cleanupProcessingResult.classList.toggle("hidden", !cleanupRun && !validationRun);
+    cleanupProcessingResult.classList.toggle("hidden", !cleanupRun && !validationRun && !knowledgeRun);
     cleanupProcessingResult.classList.toggle("error", Boolean(cleanupRun &&
       ["invalid", "failed"].includes(cleanupRun.processing_result?.status)));
+    if (knowledgeRun) {
+      cleanupProcessingResult.classList.toggle("error", ["failed", "incomplete"].includes(knowledgeRun.status));
+      cleanupProcessingResult.textContent = t("context.knowledgeDetails", {
+        status: knowledgeRun.status, stage: knowledgeRun.stage,
+        reason: knowledgeRun.reason || "–", duration: knowledgeRun.duration_ms ?? "–",
+        count: knowledgeRun.model_call_count, modelStatus: knowledgeRun.model_request_status,
+        modelDuration: knowledgeRun.model_duration_ms ?? "–",
+        error: [knowledgeRun.error_type, ...(knowledgeRun.model_error_types || [])].filter(Boolean).join(" / ") || "–"
+      }) + "\n" + t("context.knowledgeSnapshotNote");
+      return;
+    }
     if (validationRun) {
       const result = validationRun.processing_result || {};
       cleanupProcessingResult.classList.toggle("error", ["contradicted", "insufficient_sources", "technical_error"].includes(result.status));
@@ -974,6 +991,12 @@
       const previous = contextRunSelect.value;
       contextRunSelect.replaceChildren();
       contextRunSelect.add(new Option(t("context.mainRun"), "main"));
+      for (const run of (Array.isArray(payload.knowledge_runs) ? payload.knowledge_runs : [])) {
+        const label = run.origin === "reentry"
+          ? t("context.knowledgeReentry", {backend: run.backend, number: run.reentry_number, status: run.status})
+          : t("context.knowledgeInitial", {backend: run.backend, status: run.status});
+        contextRunSelect.add(new Option(label, run.id));
+      }
       for (const run of (Array.isArray(payload.sub_runs) ? payload.sub_runs : [])) {
         contextRunSelect.add(new Option(t("context.subRun", {task: run.task.slice(0, 75)}), run.id));
       }
@@ -984,7 +1007,13 @@
       for (const run of (Array.isArray(payload.evidence_validation_runs) ? payload.evidence_validation_runs : [])) {
         contextRunSelect.add(new Option(t("context.validationRun", {evidence: run.evidence_id, attempt: run.attempt, status: run.processing_result?.status || "?"}), run.id));
       }
-      contextRunSelect.value = [...contextRunSelect.options].some(o => o.value === previous) ? previous : "main";
+      const knowledgeRuns = Array.isArray(payload.knowledge_runs) ? payload.knowledge_runs : [];
+      const latestKnowledge = knowledgeRuns[knowledgeRuns.length - 1];
+      // If the initial retrieval failed before a main loop was reached, open
+      // the relevant diagnostic instead of showing an empty main context.
+      const preferred = previous === "main" && !messages.length && latestKnowledge
+        ? latestKnowledge.id : previous;
+      contextRunSelect.value = [...contextRunSelect.options].some(o => o.value === preferred) ? preferred : "main";
       renderSelectedWorkingMessages();
       renderTools(tools);
       renderContexts(contexts, payload.okf || {});

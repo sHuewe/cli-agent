@@ -49,6 +49,12 @@ class BrowserAgent:
     def working_messages_snapshot(self):
         return [{"role": "user", "content": "hello"}]
 
+    def knowledge_run_snapshots(self):
+        return [{"id": "knowledge-1", "backend": "okf", "origin": "initial",
+                 "status": "failed", "model_request_status": "failed",
+                 "messages": [{"role": "user", "content": "knowledge input"}],
+                 "tools": []}]
+
     def cleanup_run_snapshots(self):
         return [{"id": "cleanup-1", "trigger": "plan_changed",
                  "messages": [{"role": "assistant", "content": "{}"}],
@@ -153,6 +159,8 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
         uri = f"/sessions/{session.id}"
         working = (await client.get(uri + "/working-context", headers=headers)).json()
         assert working["messages"][0]["content"] == "hello"
+        assert working["knowledge_runs"][0]["status"] == "failed"
+        assert working["knowledge_runs"][0]["messages"][0]["content"] == "knowledge input"
         assert working["cleanup_runs"][0]["id"] == "cleanup-1"
         assert working["cleanup_runs"][0]["processing_result"]["status"] == "unchanged"
         assert working["evidence_validation_runs"][0]["processing_result"]["status"] == "supported"
