@@ -574,9 +574,10 @@ def test_run_once_rejects_excluded_paths_without_os_access(
 
 
 
+@pytest.mark.parametrize("configured_knowledge_budget", [5, 3])
 @pytest.mark.parametrize("budgets", [{}, {"max_tool_calls": 5, "max_additional_knowledge_calls": 0}])
 def test_run_conversation_reuses_one_agent_for_all_prompts(
-    tmp_path: Path, budgets,
+    tmp_path: Path, budgets, configured_knowledge_budget,
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -601,8 +602,14 @@ def test_run_conversation_reuses_one_agent_for_all_prompts(
                 return "usage"
             return f"answer:{prompt}"
 
+    config = _config()
+    if configured_knowledge_budget != 5:
+        from dataclasses import replace
+        config = replace(config, agent=replace(
+            config.agent, max_additional_knowledge_calls=configured_knowledge_budget,
+        ))
     dependencies = ExecutionDependencies(
-        load_config=lambda _path: _config(),
+        load_config=lambda _path: config,
         load_admin_config=lambda: AdminConfig(),
         configure_logging=lambda _config: None,
         create_model_client=lambda *_args, **_kwargs: object(),
@@ -626,7 +633,10 @@ def test_run_conversation_reuses_one_agent_for_all_prompts(
     assert captured["response_format"] == "json"
     assert result.answer == "answer:final"
     assert result.usage == "usage"
-    assert captured["budgets"] == ({"request_tool_limit": 5, "max_additional_knowledge_calls": 0} if budgets else {})
+    assert captured["budgets"] == (
+        {"request_tool_limit": 5, "max_additional_knowledge_calls": 0}
+        if budgets else {"max_additional_knowledge_calls": configured_knowledge_budget}
+    )
 
 
 def test_run_conversation_rejects_local_agent_commands(
