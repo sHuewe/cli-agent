@@ -23,7 +23,7 @@ The following items document the current hardening status. A checked item indica
 - [x] **OKF/Knowledge access contained inside the chosen root.** `[okf].repository` specifies a separate read-only filesystem boundary, potentially outside the project workspace. Relative escapes, absolute follow-up paths, symlink/reparse escapes and hardlink aliases are rejected; read/index limits apply. The agent accepts only repository-offered paths/tools, limits tool/concept calls and validates the final token selection. **Selecting the OKF root remains user configuration and is not constrained by an administrative allowlist.**
 - [x] **Logging and debugging data-minimal by default.** Prompt, tool argument, model message, tool result logging and context dumps are opt-in. Approval previews bound large contents but deliberately do not redact arguments solely because of sensitive-looking field names; see [security.md](security.md#approval-preview-and-argument-redaction). User-configured log paths must remain relative under the cli-agent state directory; absolute paths and traversal are rejected.
 - [x] **Optional Docker/code-execution MCPs removed from core.** Docker Compose and Python Validator were moved to `cli-agent-mcp`; Docker daemon and container execution privileges are no longer part of the default core attack surface.
-- [x] **Dependencies and tests tightened.** Unused direct `cryptography` dependency was removed. CI verifies `uv.lock` with `uv lock --check` and runs `uv sync --frozen --extra dev` against precisely the locked environment. Security regression tests cover admin policy, networking, MCP approvals, size limits, lifecycle, workspace paths, OKF and tool dispatch. GitHub Actions tests Windows and Ubuntu with Python 3.11.
+- [x] **Dependencies and tests tightened.** `cryptography` is explicitly declared only in the dev extra for TLS tests; `certifi` is a direct runtime dependency and `coverage` a direct dev dependency. CI verifies `uv.lock` with `uv lock --check` and runs `uv sync --frozen --extra dev` against precisely the locked environment. Security regression tests cover admin policy, networking, MCP approvals, size limits, lifecycle, workspace paths, OKF and tool dispatch. GitHub Actions tests Windows and Ubuntu with Python 3.11.
 
 ## Approval prerequisites for a concrete rollout
 
@@ -65,7 +65,8 @@ Source code alone cannot satisfy the following requirements. They must be review
 ## Review and sign-off
 
 - [x] The automated pytest suite runs in GitHub Actions on Windows and Ubuntu using Python 3.11 and dependencies pinned by `uv.lock`.
-- [ ] Ruff, `compileall` and dependency/vulnerability scans pass for the final approved revision or are incorporated into the release process. Locking improves reproducibility but does not replace vulnerability assessment.
+- [ ] Review the final revision's [dependency audit reports](ci-release.md#dependency-vulnerability-assessment), resolve findings, and assess deployment-specific dependencies outside the reference profiles. Locking improves reproducibility but does not replace vulnerability assessment.
+- [ ] Ruff and `compileall` checks pass for the final approved revision where required.
 - [x] Hardening and regression tests consider prompt injection/untrusted context, MCP exfiltration, external stdio servers, path/symlink access, invalid tool calls, oversized MCP results and lifecycle failures.
 - [ ] Independent security review is completed or formally accepted for production rollout.
 - [ ] Responsible owner, purpose, allowed endpoints, active servers and approval expiration are recorded.

@@ -137,6 +137,49 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  dependency-audit:
+    name: Dependency audit / ${{ matrix.os }} / ${{ matrix.profile }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        profile: [core, web, rag, telemetry]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned uv
+        run: python -m pip install uv==0.12.13
+      - name: Verify lockfile
+        run: uv lock --check
+      - name: Install locked dependency profile (without project or dev extra)
+        shell: bash
+        env:
+          AUDIT_PROFILE: ${{ matrix.profile }}
+        run: |
+          if [[ "$AUDIT_PROFILE" == "core" ]]; then
+            uv sync --frozen --no-dev --no-install-project
+          else
+            uv sync --frozen --no-dev --no-install-project --extra "$AUDIT_PROFILE"
+          fi
+      - name: Audit installed profile using isolated scanner
+        shell: bash
+        run: |
+          mkdir -p audit
+          site_packages="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))' | tr -d '\r')"
+          uv pip list --python .venv --format json > audit/dependencies.json
+          uv tool run --from pip-audit==2.10.1 pip-audit --strict --path "$site_packages" --format json --output audit/pip-audit.json
+      - name: Upload audit evidence (including findings)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-${{ matrix.os }}-${{ matrix.profile }}-${{ github.sha }}
+          path: audit/
+          if-no-files-found: warn
+          retention-days: 30
+
   compatibility-test:
     name: PR compatibility / ${{ matrix.os }} / Python ${{ matrix.python-version }}
     if: ${{ github.event_name == 'pull_request' }}
@@ -284,7 +327,7 @@ jobs:
   publish:
     name: Publish Python distributions
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
-    needs: package
+    needs: [package, dependency-audit]
     runs-on: ubuntu-latest
     environment: package-publish
 

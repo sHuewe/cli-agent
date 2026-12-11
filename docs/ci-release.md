@@ -48,6 +48,30 @@ After the test matrix passes, the Windows job `Build distributions and SBOM`:
 
 The build backend `hatchling` is pinned to an exact version in `pyproject.toml`. This prevents the build environment from resolving a different compatible version on every run. `uv build --no-sources` prevents local `tool.uv.sources` overrides from silently entering a releasable build.
 
+## Dependency vulnerability assessment
+
+The `dependency-audit` matrix audits the locked Python 3.11 dependencies
+on Windows and Linux for four profiles: core, core + web, core + rag,
+and core + telemetry. Each job installs only the selected dependencies
+from `uv.lock`, without installing the project or its dev extra.
+`pip-audit==2.10.1` runs in a separate uv tool environment against the
+profile's site-packages, not its own dependencies. No scanner dependency
+or advisory queries are added to the installed agent.
+
+A finding or strict scanner failure fails the job. No vulnerabilities
+are ignored automatically. JSON inventory and scanner output, when
+available, are uploaded even on failure. Preserve those reports with
+the release evidence. Manual package publishing requires all audit
+jobs to succeed; package/SBOM builds remain available for investigation.
+Review and resolve findings before releasing; use
+[SECURITY.md](../SECURITY.md) for the disclosure and remediation policy.
+
+This is a time-specific check for known Python package vulnerabilities,
+not a complete assessment of source code, container images, OS packages,
+other Python versions or third-party services. The scanner version is
+pinned; its isolated dependencies and the advisory database can change.
+Review additional deployment environments separately.
+
 ## SBOM
 
 The SBOM uses a pinned `cyclonedx-bom` version to generate CycloneDX JSON. The generator executes as a separate `uv tool`, not as a `cli-agent` runtime dependency.
@@ -132,8 +156,8 @@ Normal pushes and pull requests do not publish packages.
 The Tests workflow reproducibly builds candidates from a specific commit,
 and provides a manual, main-only publishing job. Permanent GitHub Release
 assets exist, but automatic tag-based release creation, PyPI Trusted
-Publishing, artifact signing and automated vulnerability scanning are not
-implemented by this workflow. Do not equate checksums with authenticity
+Publishing and artifact signing are not implemented by this workflow.
+Automated Python dependency vulnerability scans are included as described above. Do not equate checksums with authenticity
 or lockfile consistency with a vulnerability assessment.
 
 The package job's SBOM covers its Windows/Python 3.11 core reference

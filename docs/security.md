@@ -237,7 +237,7 @@ Treat the collector and dependencies as separate trust boundaries.
 
 ### Dependencies and regression risks
 
-Unused direct `cryptography` was removed (it may remain transitively via MCP/PyJWT). The `uv.lock` file pins resolved dependencies, and regression tests cover network/admin policy, MCP lifecycle, dispatch, approval, workspace operations and OKF. GitHub Actions runs pytest on Windows/Ubuntu with Python 3.11 and additional compatibility checks. A vulnerability/dependency scan remains an open release approval activity listed in [enterprise rollout checklist](company-deployment-checklist.md).
+`certifi` is a direct runtime dependency; `cryptography` and `coverage` are explicit dev dependencies for TLS tests and audit measurement. Cryptography may also be installed transitively via MCP/PyJWT. The `uv.lock` file pins resolved dependencies, and regression tests cover network/admin policy, MCP lifecycle, dispatch, approval, workspace operations and OKF. GitHub Actions runs pytest on Windows/Ubuntu with Python 3.11 and additional compatibility checks. The CI [dependency audit](ci-release.md#dependency-vulnerability-assessment) scans locked reference profiles and fails on known findings or scanner errors. Review the actual deployment inventory separately. See [SECURITY.md](../SECURITY.md) and the [enterprise rollout checklist](company-deployment-checklist.md).
 
 ## Machine-wide admin policy
 
