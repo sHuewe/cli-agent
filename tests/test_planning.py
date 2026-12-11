@@ -242,3 +242,22 @@ def test_planning_rejects_completed_or_malformed_plan():
         _parse_plan(json.dumps({"plan": plan}))
     with pytest.raises(ValueError):
         _parse_plan(json.dumps({"plan": PLAN, "answer": "Final answer"}))
+
+
+def test_planning_handoff_preserves_incomplete_gap_without_evidence_reference():
+    agent = PlanningHarness([])
+    gap = {"question": "Missing detail?", "reason": "Not explored.", "priority": "high"}
+    result = PlanningResult(knowledge=[{
+        "question": "Focused question", "status": "incomplete", "knowledge": {
+            "backend": "chroma", "found_content": False,
+            "reason_code": "retrieval_incomplete", "retrieval_incomplete": True,
+            "termination_reason": "tool_budget", "coverage": "unknown",
+            "open_questions": [gap],
+        },
+    }])
+    payload = json.loads(build_planning_handoff(agent, result).split("\n", 1)[1])
+    assert payload["knowledge_requests"][0]["status"] == "incomplete"
+    assert payload["knowledge_requests"][0]["open_questions"] == [gap]
+    assert payload["knowledge_requests"][0]["termination_reason"] == "tool_budget"
+    assert payload["knowledge_requests"][0]["source_paths"] == []
+    assert "context_source_refs" not in payload

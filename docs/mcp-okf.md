@@ -173,8 +173,16 @@ Previously selected material may still be read again for navigation or
 verification. Identifiers are deduplicated and bounded; actual source
 content is not copied into the new Knowledge context. The source catalog
 is reset at the next regular question or history reset. No new configuration
-is needed. Existing reentry limits and strict required retrieval behavior
-remain in force.
+is needed. Existing reentry limits remain in force. Strict required retrieval
+behavior remains unchanged for the initial invocation. For focused reentry
+(including adaptive planning), an incomplete selection caused by a retrieval
+limit or selection recovery returns a structured tool result with
+`status: "incomplete"` and the Knowledge payload, even when the backend is
+required. It preserves any selected source texts, warnings, termination
+reason, and advisory coverage/open questions. If no source was selected,
+the gap report is not registered as an evidence source. A valid negative
+selection is not replaced with arbitrary previously read concepts. Genuine
+execution failures still follow the existing error path.
 
 The default OKF tool budget is 25 calls per Knowledge invocation. The default
 additional Knowledge limit is five per user request (initial retrieval plus

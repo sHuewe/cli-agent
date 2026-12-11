@@ -871,17 +871,27 @@ class ConversationMixin:
                     return None
                 if reason_code == "retrieval_incomplete":
                     final_reason = termination
-                    if options is not None and getattr(options, "best_effort", False):
+                    # A focused reentry (including planning) is supplementary.
+                    # Exhausted retrieval is not a technical failure: preserve
+                    # the negative assessment and gaps for the caller. The
+                    # initial strict/best_effort contract remains unchanged.
+                    if reentry_number or (options is not None and getattr(options, "best_effort", False)):
                         final_status = "incomplete"
                         trace_observe(self, "outcome", status="incomplete")
-                        return json.dumps({
+                        payload = {
                             "found_content": False,
                             "reason_code": "retrieval_incomplete",
                             "selected_okf_tokens": [],
-                            "warnings": ["Knowledge retrieval was incomplete; no verified relevant material was selected."],
+                            "warnings": list(dict.fromkeys([
+                                *selection.get("warnings", []),
+                                "Knowledge retrieval was incomplete; no verified relevant material was selected.",
+                            ])),
+                            **({"reason": selection["reason"]} if isinstance(selection.get("reason"), str) else {}),
                             **knowledge_coverage_metadata(selection, termination_reason=final_reason,
                                                           retrieval_incomplete=True),
-                        }, ensure_ascii=False)
+                        }
+                        self._dump_value("knowledge_result.json", payload)
+                        return json.dumps(payload, ensure_ascii=False)
                     raise RuntimeError(
                         "The OKF Knowledge run could "
                         "not reliably complete repository research."
@@ -1080,12 +1090,24 @@ class ConversationMixin:
                     final_status, final_reason = "not_found", "no_relevant_concept"
                     trace_observe(self, "outcome", status="not_found")
                     return json.dumps(selection, ensure_ascii=False) if required or selection["open_questions"] else None
-                # Preserve the configured strict failure semantics. Optional
-                # retrieval may still hand off a verified gap assessment.
-                if not required and reason == "retrieval_incomplete":
+                # Strict required semantics apply to the initial retrieval.
+                # Focused follow-ups may hand off an incomplete assessment
+                # without turning it into an execution error.
+                if reason == "retrieval_incomplete" and (
+                    not required or getattr(self, "_knowledge_reentry_calls", 0)
+                ):
                     final_status, final_reason = "incomplete", termination
                     trace_observe(self, "outcome", status="incomplete")
-                    return json.dumps(selection, ensure_ascii=False)
+                    payload = {
+                        **selection,
+                        "backend": "chroma",
+                        "warnings": list(dict.fromkeys([
+                            *selection.get("warnings", []),
+                            "Knowledge retrieval was incomplete; no verified relevant material was selected.",
+                        ])),
+                    }
+                    self._dump_value("knowledge_result.json", payload)
+                    return json.dumps(payload, ensure_ascii=False)
                 final_reason = termination if incomplete else "retrieval_incomplete"
                 raise RuntimeError(f"Incomplete Chroma retrieval: {reason!r}")
             payload = _assemble_chroma_payload(selection, state)

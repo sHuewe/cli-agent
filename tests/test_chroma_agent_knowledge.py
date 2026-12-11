@@ -368,3 +368,38 @@ async def test_chroma_returns_same_coverage_contract_as_okf():
     assert payload["open_questions"] == [gap]
     assert payload["termination_reason"] == "completed"
     assert payload["retrieval_incomplete"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reentry", [False, True])
+async def test_required_chroma_incomplete_reentry_returns_gap_report(reentry):
+    session = ChromaKnowledgeSession(config=_config(), rag=StubReader([_hit()]))
+    agent = _agent_with_chroma(session)
+    agent._vector_config = _config(required=True)
+    agent._knowledge_reentry_calls = int(reentry)
+    gap = {"question": "How are refresh tokens handled?", "reason": "No supporting chunk.", "priority": "high"}
+
+    async def model_select(**kwargs):
+        state = kwargs["knowledge_state"]
+        state.retrieval_limited = True
+        state.limit_reason = "tool_budget"
+        return json.dumps({
+            "found_content": False, "selected_okf_tokens": [], "reason_code": "not_found",
+            "warnings": ["Authentication only."], "coverage": "unknown",
+            "covered_aspects": [], "open_questions": [gap],
+        })
+
+    agent._run_model_loop = AsyncMock(side_effect=model_select)
+    if not reentry:
+        with pytest.raises(RuntimeError, match="Chroma-Wissensvorlauf fehlgeschlagen"):
+            await agent._collect_knowledge("Focused question")
+        return
+    payload = json.loads(await agent._collect_knowledge("Focused question"))
+    assert payload["backend"] == "chroma"
+    assert payload["found_content"] is False
+    assert payload["reason_code"] == "retrieval_incomplete"
+    assert payload["retrieval_incomplete"] is True
+    assert payload["termination_reason"] == "tool_budget"
+    assert payload["open_questions"] == [gap]
+    assert "Authentication only." in payload["warnings"]
+    assert agent.knowledge_run_snapshots()[-1]["status"] == "incomplete"

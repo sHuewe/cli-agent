@@ -910,3 +910,44 @@ def test_optional_planning_replaces_only_the_initial_knowledge_call(enabled, mon
         {"role": "user", "content": "Complex task"},
         {"role": "assistant", "content": "answer"},
     ]
+
+
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("planning", [False, True])
+def test_okf_reentry_budget_without_selection_returns_gap_report(required, planning, caplog):
+    agent = ConversationHarness()
+    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
+    agent._okf_options.required = required
+    agent._okf_options.best_effort = False
+    agent._knowledge_reentry_calls = 2
+    agent._planning_active = planning
+    gap = {"question": "Which inputs apply?", "reason": "Not yet investigated.", "priority": "high"}
+
+    async def fake_loop(**kwargs):
+        state = kwargs["knowledge_state"]
+        state.register_concept({"kind": "concept", "path": "concepts/unrelated.md",
+                                "content": "Not relevant to the question"})
+        state.retrieval_limited = True
+        state.limit_reason = "tool_budget"
+        return json.dumps({
+            "found_content": False, "selected_okf_tokens": [], "reason_code": "not_found",
+            "reason": "None of the read sources answers the focused question.",
+            "warnings": ["Only unrelated concepts were read."],
+            "coverage": "partial", "covered_aspects": [], "open_questions": [gap],
+        })
+
+    agent._run_model_loop = fake_loop
+    payload = json.loads(asyncio.run(agent._collect_knowledge("Focused question")))
+    assert payload["found_content"] is False
+    assert payload["reason_code"] == "retrieval_incomplete"
+    assert payload["termination_reason"] == "tool_budget"
+    assert payload["retrieval_incomplete"] is True
+    assert payload["open_questions"] == [gap]
+    assert payload["reason"] == "None of the read sources answers the focused question."
+    assert "Only unrelated concepts were read." in payload["warnings"]
+    assert "Not relevant to the question" not in json.dumps(payload)
+    assert payload["selected_okf_tokens"] == []
+    assert "status=incomplete reason=tool_budget" in caplog.text
+    assert "concepts_read=1 concepts_selected=0" in caplog.text
+    assert agent.knowledge_run_snapshots()[-1]["status"] == "incomplete"
+    assert agent.knowledge_run_snapshots()[-1]["origin"] == ("planning" if planning else "reentry")

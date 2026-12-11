@@ -117,7 +117,9 @@ def _planning_tools(agent: Any) -> list[dict[str, Any]]:
                 "Research a focused domain question needed to prepare the execution plan. "
                 "Use the previous Knowledge response to refine the next question. "
                 "Do not submit the whole user task or repeat supported facts. "
-                "Returned coverage and open_questions are advisory. "
+                "Returned coverage and open_questions are advisory. A status of incomplete "
+                "means the search did not finish, not that the repository lacks the information. "
+                "Use any returned source text and address material gaps with narrower questions if needed. "
                 f"Remaining preparation Knowledge calls: {_planning_knowledge_remaining(agent)}."
             )
             tools.append(clone)

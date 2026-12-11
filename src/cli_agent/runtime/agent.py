@@ -290,8 +290,13 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             result = await self._collect_knowledge(question)
             remember_knowledge_sources(self, result)
             trace_observe(self, "finish", result=result)
+            knowledge = json.loads(result) if result is not None else None
+            if knowledge is not None and knowledge.get("retrieval_incomplete") is True:
+                status = "incomplete"
+            else:
+                status = "ok" if knowledge is not None else "no_new_information"
             return SimpleNamespace(
-                structuredContent={"status": "ok" if result is not None else "no_new_information", "knowledge": json.loads(result) if result is not None else None},
+                structuredContent={"status": status, "knowledge": knowledge},
                 content=[], isError=False,
             )
         except Exception:
