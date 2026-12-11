@@ -445,3 +445,32 @@ def test_runtime_interpreters_preserve_legacy_default_and_allow_multiple_languag
 def test_runtime_rejects_invalid_language_configuration(settings):
     with pytest.raises(ValueError):
         parse_sandbox_config({"runtimes": {"office": {"image": IMAGE, **settings}}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["create", "inspect", "exec"])
+async def test_runtime_cleans_up_after_failed_docker_operation(stage):
+    backend = FakeBackend(fail_stage=stage)
+    with pytest.raises(SandboxError, match="operation failed"):
+        await SandboxRuntime(backend).execute(config(), ["/usr/local/bin/python"], {})
+    assert backend.calls[-1][0][:3] == ("rm", "-f", "-v")
+    assert backend.calls[-1][0][-1] == next(
+        args[args.index("--name") + 1] for args, _ in backend.calls if args[0] == "create"
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_cleanup_is_not_reported_as_success():
+    backend = FakeBackend(fail_stage="rm")
+    with pytest.raises(SandboxError, match="cleanup failed"):
+        await SandboxRuntime(backend).execute(config(), ["/usr/local/bin/python"], {})
+    assert backend.calls[-1][0][0] == "rm"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("argv", [[], ["python"], ["/bin/python", "bad\x00argument"]])
+async def test_invalid_sandbox_command_never_reaches_docker(argv):
+    backend = FakeBackend()
+    with pytest.raises(SandboxError, match="Invalid sandbox command"):
+        await SandboxRuntime(backend).execute(config(), argv, {})
+    assert backend.calls == []

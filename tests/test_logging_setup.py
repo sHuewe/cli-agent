@@ -47,3 +47,27 @@ def test_locked_inactive_log_does_not_block_new_process_logging(
         for handler in logger.handlers[:]:
             handler.close()
         logger.handlers.clear()
+
+
+def test_disabled_logging_does_not_create_log_files(tmp_path):
+    logger = logging.getLogger("cli_agent.test_disabled_log")
+    base_file = tmp_path / "never-created" / "cli-agent.log"
+    try:
+        configure_logging(LoggingConfig(enabled=False, file=base_file), logger=logger)
+        logger.warning("sensitive diagnostics")
+        assert logger.disabled
+        assert logger.handlers == []
+        assert not base_file.parent.exists()
+    finally:
+        logger.disabled = False
+
+
+def test_invalid_logging_level_fails_before_creating_file(tmp_path):
+    import pytest
+
+    logger = logging.getLogger("cli_agent.test_invalid_log_level")
+    base_file = tmp_path / "never-created" / "cli-agent.log"
+    with pytest.raises(ValueError, match="Invalid logging level"):
+        configure_logging(LoggingConfig(level="INVALID", file=base_file), logger=logger)
+    assert logger.handlers == []
+    assert not base_file.parent.exists()

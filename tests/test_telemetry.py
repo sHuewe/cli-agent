@@ -285,3 +285,24 @@ def test_absent_or_malformed_programmatic_grant_denies():
         assert not telemetry.effective_telemetry(
             TelemetryConfig(enabled=True), policy,
         ).enabled
+
+
+def test_tracing_errors_do_not_include_exception_payload(monkeypatch):
+    pytest.importorskip("opentelemetry.trace.status")
+    tracer = _FakeTracer()
+    monkeypatch.setattr(telemetry, "_tracer_for", lambda _: tracer)
+    with telemetry.telemetry_scope(TelemetryConfig(enabled=True)):
+        with pytest.raises(RuntimeError, match="secret-value"):
+            with telemetry.span("test", invalid={"secret": "value"}, count=3) as current:
+                telemetry.set_attribute(current, "bad", object())
+                telemetry.set_attribute(current, "bounded", "x" * 200)
+                raise RuntimeError("secret-value")
+    assert current.attributes == {"count": 3, "bounded": "x" * 128}
+    assert current.status.description == "RuntimeError"
+
+
+def test_programmatic_remote_endpoint_rejected_before_provider_creation():
+    with pytest.raises(ValueError, match="loopback"):
+        telemetry.configure_telemetry(
+            TelemetryConfig(enabled=True, otlp_endpoint="https://outside.example:4317"),
+        )

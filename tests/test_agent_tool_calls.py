@@ -465,3 +465,33 @@ def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_co
         assert "Original source" in messages[-1]["content"]
     else:
         agent._evidence_state.register_result.assert_not_called()
+
+
+def test_effective_tool_allowlist_blocks_execution_before_approval():
+    agent = ToolAgent()
+    agent._tool_is_enabled = lambda name: False
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    routes = {"external__run": (session, "run", config)}
+    _, messages, transient = _run(
+        agent=agent, tool_calls=[_tool_call("external__run", {})], routes=routes,
+    )
+    assert transient
+    assert "disabled" in messages[-1]["content"]
+    assert session.calls == []
+    assert agent.approvals == []
+
+
+@pytest.mark.parametrize("phase", ["knowledge", "sub"])
+def test_skill_activation_is_denied_outside_main_scope(phase):
+    from cli_agent.runtime.skills import ACTIVATE_SKILL
+
+    agent = ToolAgent()
+    agent._skill_tools = lambda: [{"function": {"name": ACTIVATE_SKILL}}]
+    agent._skills = SimpleNamespace(
+        call=lambda *_: pytest.fail("skill activation escaped scope"),
+    )
+    _, messages, _ = _run(
+        agent=agent, tool_calls=[_tool_call(ACTIVATE_SKILL, {})], phase=phase,
+    )
+    assert "failed" in messages[-1]["content"]
