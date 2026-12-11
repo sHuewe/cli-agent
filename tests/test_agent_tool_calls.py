@@ -439,3 +439,29 @@ def test_configured_mcp_tool_timeout_includes_reentry(name, native, server_name)
     routes = {name: (SlowSession(), native, config)}
     with pytest.raises(RuntimeError, match="exceeded the timeout of 0\\.01 seconds"):
         _run(agent=agent, tool_calls=[_tool_call(name, {})], routes=routes)
+
+
+@pytest.mark.parametrize("found_content", [False, True])
+def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_content):
+    from unittest.mock import Mock
+
+    agent = ToolAgent()
+    agent._evidence_state = SimpleNamespace(register_result=Mock(return_value="S1"))
+    name = "knowledge_reentry__request_additional_knowledge"
+    payload = {"status": "incomplete", "knowledge": {
+        "found_content": found_content, "retrieval_incomplete": True,
+        "termination_reason": "tool_budget",
+        **({"content": [{"concept": "a.md", "content": "Original source"}]}
+           if found_content else {"reason_code": "retrieval_incomplete", "selected_okf_tokens": []}),
+    }}
+    session = FakeSession(SimpleNamespace(structuredContent=payload, content=[], isError=False))
+    config = McpServerConfig(name="knowledge_reentry", command="unused", built_in=True)
+    routes = {name: (session, "request_additional_knowledge", config)}
+    _, messages, _ = _run(agent=agent, tool_calls=[_tool_call(name, {"question": "Focused question?"})],
+                         routes=routes)
+    assert "tool_budget" in messages[-1]["content"]
+    if found_content:
+        agent._evidence_state.register_result.assert_called_once()
+        assert "Original source" in messages[-1]["content"]
+    else:
+        agent._evidence_state.register_result.assert_not_called()

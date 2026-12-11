@@ -698,6 +698,8 @@ def prepare_agent(
         logging_config=config.logging,
         agent_timezone=config.agent.timezone,
         mcp_tool_timeout=config.agent.mcp_tool_timeout,
+        planning_enabled=config.agent.planning_enabled,
+        max_planning_tool_calls=config.agent.max_planning_tool_calls,
         system_prompt=project_system_prompt,
         evidence_enabled=config.agent.evidence_enabled,
         **({"evidence_validation_enabled": True} if config.agent.evidence_validation_enabled else {}),
@@ -719,8 +721,11 @@ def prepare_agent(
         workspace_access=effective_workspace_access,
         **({"tool_allowlist": options.tool_allowlist} if options.tool_allowlist is not None else {}),
         **({"request_tool_limit": options.max_tool_calls} if options.max_tool_calls is not None else {}),
-        **({"max_additional_knowledge_calls": options.max_additional_knowledge_calls}
-           if options.max_additional_knowledge_calls is not None else {}),
+        max_additional_knowledge_calls=(
+            options.max_additional_knowledge_calls
+            if options.max_additional_knowledge_calls is not None
+            else config.agent.max_additional_knowledge_calls
+        ),
         **({"sdk_configless": True} if project_config is not None else {}),
         **({"skills": config.skills, "initial_skills": options.initial_skills}
            if config.skills.enabled or options.initial_skills else {}),

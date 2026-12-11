@@ -135,3 +135,53 @@ the MCP initialization/list-tools timeouts, LLM request timeout, or any
 external overall deadline. There is no separate total time budget for the
 initial Knowledge run. SDK callers can also set
 `with_project_config(mcp_tool_timeout=900)`.
+
+
+### Adaptive preparation (optional)
+
+```toml
+[agent]
+planning_enabled = true
+max_planning_tool_calls = 10
+max_additional_knowledge_calls = 5
+```
+
+When disabled (the default), the existing initial Knowledge invocation receives
+ the complete user request, then the Main Agent runs as before. When enabled,
+ a separate preparation model loop replaces that initial Knowledge invocation.
+ It sees the original request, conversation, active skill context, reference
+ contexts and existing findings. It may activate permitted skills, read their
+ resources and ask focused Knowledge questions using the existing reentry tool.
+ No OS, arbitrary MCP, sandbox execution, sub-run, evidence or publication tools
+ are available in preparation. Every attempted tool call uses the preparation
+ budget; zero allows only tool-free planning. The normal reentry limit is shared
+ with Main; if at least two calls are configured, one is reserved for Main.
+ Planning does not consume the separate main/sub-run tool budget. Calls honor
+ existing allowlists, session flags and MCP deadlines. There is no new time budget.
+
+The validated initial plan is installed in the existing evidence state when
+ available and permitted, otherwise provided as a revisable context object.
+ Original selected OKF concepts/Chroma chunks are deduplicated by source ID and
+ content, registered individually as evidence context sources and handed off with
+ per-question coverage and gap reports. Explicitly read skill resource content is
+ handed off too. The planning model does not author evidence. If preparation
+ fails, Main receives the successfully collected material and failure status;
+ there is no fallback to sending the entire user task to Knowledge. External
+ cancellation still propagates. Required Knowledge failures during preparation
+ are reported as failed reentry calls (as in Main reentry); they are not facts
+ about repository contents. When planning is enabled the planner decides whether
+ Knowledge is needed, including for simple or unrelated requests.
+
+SDK: `with_project_config(planning_enabled=True, max_planning_tool_calls=10)`.
+The SDK reports model events with phase `planning` and Knowledge trace origin
+ `planning`; the authenticated Web UI exposes the latest preparation model
+ context separately. Context dumps use `planning_*.json`.
+
+The `[agent].max_additional_knowledge_calls` setting is also available in the
+user `config.toml` and the workspace `.cli-agent/project.toml`. The project
+overrides the user value under the normal configuration merge. It accepts a
+nonnegative integer, default `5`. An explicit SDK run override takes precedence
+over the loaded configuration; omitted or `None` uses its value. SDK configurations
+remain explicitly selected (no implicit workspace overlay). Zero disables
+additional Knowledge calls; with planning enabled it disables all Knowledge
+retrievals, since the broad initial retrieval is replaced by the planner.

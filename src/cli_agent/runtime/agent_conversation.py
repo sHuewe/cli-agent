@@ -24,6 +24,9 @@ from cli_agent.context.agent_knowledge import (
 from cli_agent.platform.telemetry import traced_agent_question, traced_agent_resume
 from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
 from cli_agent.runtime.knowledge_trace import trace_observe
+from cli_agent.runtime.planning import (
+    run_planning, build_planning_handoff, clear_planning_context, planning_context_snapshot,
+)
 from cli_agent.runtime.knowledge_diagnostics import (
     clear_knowledge_contexts, finish_knowledge_context, knowledge_context_snapshots,
     knowledge_stage, start_knowledge_context,
@@ -95,6 +98,9 @@ class ConversationMixin:
                 "main_evidence_update_debug.json",
                 "evidence_validation_runs.json",
                 "main_system_prompt.json",
+                "planning_working_messages.json",
+                "planning_system_prompt.json",
+                "planning_result.json",
                 "knowledge_working_messages.json",
                 "knowledge_system_prompt.json",
                 "knowledge_last_model_message.json",
@@ -153,6 +159,7 @@ class ConversationMixin:
         getattr(self, "_cleanup_runs", []).clear()
         getattr(self, "_evidence_validation_runs", []).clear()
         clear_knowledge_contexts(self)
+        clear_planning_context(self)
         self._last_working_messages = []
         self._last_working_tools = []
         if getattr(self, "_evidence_state", None) is not None:
@@ -199,6 +206,7 @@ class ConversationMixin:
 
         getattr(self, "_sub_runs", []).clear()
         clear_knowledge_contexts(self)
+        clear_planning_context(self)
         self._knowledge_reentry_calls = 0
         self._knowledge_reentry_seen = set()
         reset_knowledge_reentry_context(self, prompt)
@@ -207,15 +215,25 @@ class ConversationMixin:
             self._evidence_state.begin_task()
         from cli_agent.state.evidence_cleanup import reset_cleanup_tracking
         reset_cleanup_tracking(self, prompt)
-        trace_observe(self, "begin", origin="initial")
-        try:
-            knowledge = await self._collect_knowledge(prompt)
-        except BaseException:
-            trace_observe(self, "finish", error=True)
-            raise
+        planning_handoff = None
+        knowledge = None
+        if getattr(self, "planning_enabled", False):
+            # Do not submit the unmodified user task to the Knowledge loop.
+            # The preparation loop owns focused, adaptive requests instead.
+            self._last_working_messages = []
+            self._last_working_tools = []
+            preparation = await run_planning(self, prompt)
+            planning_handoff = build_planning_handoff(self, preparation)
         else:
-            trace_observe(self, "finish", result=knowledge)
-        remember_knowledge_sources(self, knowledge)
+            trace_observe(self, "begin", origin="initial")
+            try:
+                knowledge = await self._collect_knowledge(prompt)
+            except BaseException:
+                trace_observe(self, "finish", error=True)
+                raise
+            else:
+                trace_observe(self, "finish", result=knowledge)
+            remember_knowledge_sources(self, knowledge)
         reference_context = self._build_reference_context_message(knowledge=knowledge)
         # Annotate only genuine user dialogue, never synthetic reference,
         # repair or delegation messages. Preserve the raw history for storage,
@@ -235,7 +253,7 @@ class ConversationMixin:
             {
                 "role": "system",
                 "content": self._build_system_prompt(
-                    has_reference_context=reference_context is not None,
+                    has_reference_context=reference_context is not None or planning_handoff is not None,
                 ),
             },
             *dialogue,
@@ -244,6 +262,8 @@ class ConversationMixin:
             working_messages.append(
                 {"role": "user", "content": reference_context}
             )
+        if planning_handoff is not None:
+            working_messages.append({"role": "user", "content": planning_handoff})
         working_messages.append(current_user_message)
         # Keep the actual main-loop list available for local diagnostics such as
         # the Web UI. The list is intentionally retained by reference while the
@@ -456,6 +476,9 @@ class ConversationMixin:
         """Bounded validator diagnostics for the authenticated context viewer."""
         return copy.deepcopy(getattr(self, "_evidence_validation_runs", []))
 
+    def planning_run_snapshot(self) -> dict[str, Any] | None:
+        return planning_context_snapshot(self)
+
     def knowledge_run_snapshots(self) -> list[dict[str, Any]]:
         """Session-local Knowledge requests, including failed and active runs."""
         return knowledge_context_snapshots(self)
@@ -585,7 +608,8 @@ class ConversationMixin:
         options = self._okf_options
         vector_config = getattr(self, "_vector_config", None)
         reentry_number = getattr(self, "_knowledge_reentry_calls", 0)
-        origin = "reentry" if reentry_number else "initial"
+        origin = ("planning" if getattr(self, "_planning_active", False)
+                  else "reentry" if reentry_number else "initial")
         # Flow tool policies also cover the implicit knowledge preflight.
         # An unlisted root index or vector search must never be called
         # automatically before the model's allowed tools are considered.
@@ -847,17 +871,27 @@ class ConversationMixin:
                     return None
                 if reason_code == "retrieval_incomplete":
                     final_reason = termination
-                    if options is not None and getattr(options, "best_effort", False):
+                    # A focused reentry (including planning) is supplementary.
+                    # Exhausted retrieval is not a technical failure: preserve
+                    # the negative assessment and gaps for the caller. The
+                    # initial strict/best_effort contract remains unchanged.
+                    if reentry_number or (options is not None and getattr(options, "best_effort", False)):
                         final_status = "incomplete"
                         trace_observe(self, "outcome", status="incomplete")
-                        return json.dumps({
+                        payload = {
                             "found_content": False,
                             "reason_code": "retrieval_incomplete",
                             "selected_okf_tokens": [],
-                            "warnings": ["Knowledge retrieval was incomplete; no verified relevant material was selected."],
+                            "warnings": list(dict.fromkeys([
+                                *selection.get("warnings", []),
+                                "Knowledge retrieval was incomplete; no verified relevant material was selected.",
+                            ])),
+                            **({"reason": selection["reason"]} if isinstance(selection.get("reason"), str) else {}),
                             **knowledge_coverage_metadata(selection, termination_reason=final_reason,
                                                           retrieval_incomplete=True),
-                        }, ensure_ascii=False)
+                        }
+                        self._dump_value("knowledge_result.json", payload)
+                        return json.dumps(payload, ensure_ascii=False)
                     raise RuntimeError(
                         "The OKF Knowledge run could "
                         "not reliably complete repository research."
@@ -1056,12 +1090,24 @@ class ConversationMixin:
                     final_status, final_reason = "not_found", "no_relevant_concept"
                     trace_observe(self, "outcome", status="not_found")
                     return json.dumps(selection, ensure_ascii=False) if required or selection["open_questions"] else None
-                # Preserve the configured strict failure semantics. Optional
-                # retrieval may still hand off a verified gap assessment.
-                if not required and reason == "retrieval_incomplete":
+                # Strict required semantics apply to the initial retrieval.
+                # Focused follow-ups may hand off an incomplete assessment
+                # without turning it into an execution error.
+                if reason == "retrieval_incomplete" and (
+                    not required or getattr(self, "_knowledge_reentry_calls", 0)
+                ):
                     final_status, final_reason = "incomplete", termination
                     trace_observe(self, "outcome", status="incomplete")
-                    return json.dumps(selection, ensure_ascii=False)
+                    payload = {
+                        **selection,
+                        "backend": "chroma",
+                        "warnings": list(dict.fromkeys([
+                            *selection.get("warnings", []),
+                            "Knowledge retrieval was incomplete; no verified relevant material was selected.",
+                        ])),
+                    }
+                    self._dump_value("knowledge_result.json", payload)
+                    return json.dumps(payload, ensure_ascii=False)
                 final_reason = termination if incomplete else "retrieval_incomplete"
                 raise RuntimeError(f"Incomplete Chroma retrieval: {reason!r}")
             payload = _assemble_chroma_payload(selection, state)

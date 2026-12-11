@@ -10,6 +10,9 @@ dump_llm_context = false
 # Without it, the local system timezone is used.
 # [agent]
 # mcp_tool_timeout = 600  # seconds per MCP tool call, including Knowledge reentry
+# planning_enabled = false  # adaptive read-only preparation before the main loop
+# max_planning_tool_calls = 10  # separate preparation tool-call budget
+# max_additional_knowledge_calls = 5  # shared Planning/Main Knowledge retrieval budget
 # timezone = "Europe/Berlin"
 # evidence_enabled = true  # false also disables sub-runs
 # evidence_validation_enabled = false  # isolated grounding check before saving findings

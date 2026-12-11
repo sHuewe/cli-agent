@@ -883,3 +883,71 @@ def test_root_index_failure_has_no_fabricated_model_context() -> None:
     assert run["stage"] == "root_index"
     assert run["model_call_count"] == 0
     assert run["messages"] == []
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_optional_planning_replaces_only_the_initial_knowledge_call(enabled, monkeypatch):
+    from unittest.mock import AsyncMock
+    from cli_agent.runtime.planning import PlanningResult
+
+    agent = ConversationHarness()
+    agent.planning_enabled = enabled
+    agent._collect_knowledge = AsyncMock(return_value=None)
+    plan = {"goal": "Task", "steps": [{"id": "p1", "description": "Work", "status": "pending"}]}
+    prepare = AsyncMock(return_value=PlanningResult(plan=plan))
+    monkeypatch.setattr(agent_conversation_module, "run_planning", prepare)
+    assert asyncio.run(agent.ask("Complex task")) == "answer"
+    if enabled:
+        prepare.assert_awaited_once_with(agent, "Complex task")
+        agent._collect_knowledge.assert_not_awaited()
+        messages = agent.loop_calls[0]["messages"]
+        assert '"initial_plan"' in messages[-2]["content"]
+        assert messages[-1] == {"role": "user", "content": "Complex task"}
+    else:
+        prepare.assert_not_awaited()
+        agent._collect_knowledge.assert_awaited_once_with("Complex task")
+    assert agent.history == [
+        {"role": "user", "content": "Complex task"},
+        {"role": "assistant", "content": "answer"},
+    ]
+
+
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("planning", [False, True])
+def test_okf_reentry_budget_without_selection_returns_gap_report(required, planning, caplog):
+    agent = ConversationHarness()
+    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
+    agent._okf_options.required = required
+    agent._okf_options.best_effort = False
+    agent._knowledge_reentry_calls = 2
+    agent._planning_active = planning
+    gap = {"question": "Which inputs apply?", "reason": "Not yet investigated.", "priority": "high"}
+
+    async def fake_loop(**kwargs):
+        state = kwargs["knowledge_state"]
+        state.register_concept({"kind": "concept", "path": "concepts/unrelated.md",
+                                "content": "Not relevant to the question"})
+        state.retrieval_limited = True
+        state.limit_reason = "tool_budget"
+        return json.dumps({
+            "found_content": False, "selected_okf_tokens": [], "reason_code": "not_found",
+            "reason": "None of the read sources answers the focused question.",
+            "warnings": ["Only unrelated concepts were read."],
+            "coverage": "partial", "covered_aspects": [], "open_questions": [gap],
+        })
+
+    agent._run_model_loop = fake_loop
+    payload = json.loads(asyncio.run(agent._collect_knowledge("Focused question")))
+    assert payload["found_content"] is False
+    assert payload["reason_code"] == "retrieval_incomplete"
+    assert payload["termination_reason"] == "tool_budget"
+    assert payload["retrieval_incomplete"] is True
+    assert payload["open_questions"] == [gap]
+    assert payload["reason"] == "None of the read sources answers the focused question."
+    assert "Only unrelated concepts were read." in payload["warnings"]
+    assert "Not relevant to the question" not in json.dumps(payload)
+    assert payload["selected_okf_tokens"] == []
+    assert "status=incomplete reason=tool_budget" in caplog.text
+    assert "concepts_read=1 concepts_selected=0" in caplog.text
+    assert agent.knowledge_run_snapshots()[-1]["status"] == "incomplete"
+    assert agent.knowledge_run_snapshots()[-1]["origin"] == ("planning" if planning else "reentry")

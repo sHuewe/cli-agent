@@ -50,7 +50,7 @@ class KnowledgeSearch:
 class KnowledgeCall:
     """One initial or additional Knowledge-phase invocation."""
 
-    origin: str  # initial | reentry
+    origin: str  # initial | planning | reentry
     status: str  # selected | not_found | not_applicable | no_content | incomplete | error
     duration_ms: float
 

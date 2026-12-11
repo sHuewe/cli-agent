@@ -174,6 +174,10 @@ In every final JSON selection include:
   is insufficient, not what the missing answer is. Do not invent repository facts,
   unverified paths, or claims that material does not exist. Avoid redundant questions.
   Prioritize gaps that affect the user's requested outcome.
+Select useful partial support even if the current question cannot be answered
+fully: a relevant prerequisite, definition, constraint, or component can
+materially help the caller. Do not select unrelated material simply to avoid
+a negative result. Do not equate incomplete coverage with no useful content.
 Complete coverage has no open questions. For an unrelated request use unknown,
 empty aspects and empty questions. If coverage cannot be assessed, use unknown
 rather than inventing gaps. A negative not_found selection may still identify
@@ -190,6 +194,10 @@ their identifiers alone establish facts. Assess coverage for the focused questio
 """
 
 KNOWLEDGE_FINALIZATION_GUIDANCE = (
+    "Reassess all already read sources for material partial support, not only a complete answer. "
+    "Select exact valid tokens for every materially useful source, even if important gaps remain. "
+    "If none are useful, return a negative selection and explain the remaining gap; "
+    "budget exhaustion does not establish that the repository lacks the information. "
     "Assess the coverage of the current research question and report covered_aspects "
     "and concrete, prioritized open_questions for remaining material gaps. "
     "Use unknown if coverage cannot be assessed. Do not invent facts or gaps. "

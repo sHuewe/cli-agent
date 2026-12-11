@@ -695,7 +695,17 @@ async def process_tool_calls(
 
         messages.append(tool_message)
         evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
-        if evidence is not None and not is_error:
+        # An empty incomplete Knowledge handoff is an advisory gap report,
+        # not a source supporting domain facts. Do not expose it as evidence.
+        structured = getattr(result, "structuredContent", None)
+        incomplete_without_sources = (
+            exposed_name == "knowledge_reentry__request_additional_knowledge"
+            and isinstance(structured, dict)
+            and structured.get("status") == "incomplete"
+            and isinstance(structured.get("knowledge"), dict)
+            and structured["knowledge"].get("found_content") is False
+        )
+        if evidence is not None and not is_error and not incomplete_without_sources:
             metadata = None
             if artifactized:
                 try:

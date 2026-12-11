@@ -383,3 +383,51 @@ def test_invalid_mcp_tool_timeout(tmp_path, value):
     path.write_text(f"[agent]\nmcp_tool_timeout = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="agent.mcp_tool_timeout"):
         load_config(path)
+
+
+def test_planning_config_defaults_and_override(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("", encoding="utf-8")
+    config = load_config(path)
+    assert config.agent.planning_enabled is False
+    assert config.agent.max_planning_tool_calls == 10
+    path.write_text("[agent]\nplanning_enabled = true\nmax_planning_tool_calls = 3\n", encoding="utf-8")
+    config = load_config(path)
+    assert config.agent.planning_enabled is True
+    assert config.agent.max_planning_tool_calls == 3
+
+
+@pytest.mark.parametrize("line", [
+    "planning_enabled = 1", 'planning_enabled = "true"',
+    "max_planning_tool_calls = -1", "max_planning_tool_calls = true",
+    "max_planning_tool_calls = 2.5",
+])
+def test_invalid_planning_config(tmp_path, line):
+    path = tmp_path / "config.toml"
+    path.write_text("[agent]\n" + line + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="agent.(planning_enabled|max_planning_tool_calls)"):
+        load_config(path)
+
+
+def test_additional_knowledge_limit_user_and_project_configuration(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("", encoding="utf-8")
+    assert load_config(path).agent.max_additional_knowledge_calls == 5
+    path.write_text("[agent]\nmax_additional_knowledge_calls = 10\nplanning_enabled = true\n", encoding="utf-8")
+    assert load_config(path).agent.max_additional_knowledge_calls == 10
+    workspace = tmp_path / "workspace"
+    folder = workspace / ".cli-agent"
+    folder.mkdir(parents=True)
+    (folder / "project.toml").write_text("[agent]\nmax_additional_knowledge_calls = 0\n", encoding="utf-8")
+    config = load_config(path, workspace=workspace)
+    assert config.agent.max_additional_knowledge_calls == 0
+    assert config.agent.planning_enabled is True
+    assert load_config(path).agent.max_additional_knowledge_calls == 10
+
+
+@pytest.mark.parametrize("value", ["-1", "true", "1.5", '"10"'])
+def test_invalid_additional_knowledge_limit(tmp_path, value):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[agent]\nmax_additional_knowledge_calls = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="agent.max_additional_knowledge_calls"):
+        load_config(path)

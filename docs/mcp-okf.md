@@ -173,10 +173,25 @@ Previously selected material may still be read again for navigation or
 verification. Identifiers are deduplicated and bounded; actual source
 content is not copied into the new Knowledge context. The source catalog
 is reset at the next regular question or history reset. No new configuration
-is needed. Existing reentry limits and strict required retrieval behavior
-remain in force.
+is needed. Existing reentry limits remain in force. Strict required retrieval
+behavior remains unchanged for the initial invocation. For focused reentry
+(including adaptive planning), an incomplete selection caused by a retrieval
+limit or selection recovery returns a structured tool result with
+`status: "incomplete"` and the Knowledge payload, even when the backend is
+required. It preserves any selected source texts, warnings, termination
+reason, and advisory coverage/open questions. If no source was selected,
+the gap report is not registered as an evidence source. A valid negative
+selection is not replaced with arbitrary previously read concepts. Genuine
+execution failures still follow the existing error path.
 
 The default OKF tool budget is 25 calls per Knowledge invocation. The default
 additional Knowledge limit is five per user request (initial retrieval plus
 up to five focused follow-ups). Explicit overrides remain supported; the
 main-loop tool budget and Chroma-specific limits are unchanged.
+
+Configure the additional Knowledge limit under `[agent]` in user `config.toml`
+or workspace `.cli-agent/project.toml`, e.g. `max_additional_knowledge_calls = 10`.
+The default is five; zero disables additional retrievals. With planning enabled,
+this is the shared total budget for Planning and Main. With planning disabled,
+the automatic initial Knowledge invocation remains separate. An explicit SDK
+`max_additional_knowledge_calls` override takes precedence over loaded config.

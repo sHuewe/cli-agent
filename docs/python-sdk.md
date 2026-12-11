@@ -156,6 +156,8 @@ correspond to `ModelConfig` in `cli_agent.settings.config`.
 | `context_length` | `int \| None` | Positive context size or `None` |
 | `timezone` | `str \| None` | Agent's configured timezone |
 | `mcp_tool_timeout` | `float` | Per-MCP-tool timeout in seconds (including direct SDK calls and Knowledge reentry); default `600.0` |
+| `planning_enabled` | `bool` | Enable adaptive preparation before Main (default `false`) |
+| `max_planning_tool_calls` | `int` | Maximum read-only preparation tool calls (default `10`; zero disables tools in preparation) |
 | `mcp_servers` | `list[McpServerConfig] \| tuple[McpServerConfig, ...]` | Project MCP definitions |
 | `okf` | `OkfConfig \| None` | Optional OKF knowledge configuration |
 | `knowledge_vector` | `VectorKnowledgeConfig \| None` | Optional vector knowledge configuration |
@@ -175,7 +177,7 @@ These additional keys are accepted by `with_project_config`, but are
 | `with_mcp` | `tuple[str, ...]` | Named MCP servers to enable from admin configuration |
 | `tool_allowlist` | `list[str] \| tuple[str, ...] \| None` | Exact exposed tool names; default `None` (no additional restriction) |
 | `max_tool_calls` | `int \| None` | Shared main/sub-run tool-call budget per request; default `None` (legacy limit behavior) |
-| `max_additional_knowledge_calls` | `int \| None` | Maximum additional Knowledge retrievals per request; default `None` (five) |
+| `max_additional_knowledge_calls` | `int \| None` | Maximum additional Knowledge retrievals per request; default `None` (use `[agent].max_additional_knowledge_calls`, normally five) |
 | `response_format` | `str` | `"text"` (default) or `"json"` |
 | `context_files` | `tuple[Path, ...]` | Explicit local file contexts |
 | `excluded_paths` | `tuple[Path, ...]` | Paths excluded from tool access |
@@ -272,9 +274,9 @@ async with agent:
   `None` preserves the legacy main-loop hard limit of 200 calls and the
   existing sub-run limits; it does not mean unlimited.
 - `max_additional_knowledge_calls` accepts a nonnegative integer or
-  `None`. Omitted or `None` uses the default of five additional
-  retrievals. Zero disables additional retrievals without disabling the
-  initial Knowledge phase. Duplicate or invalid questions do not start a
+  `None`. Omitted or `None` uses `[agent].max_additional_knowledge_calls`
+  from the loaded configuration (default five). Zero disables additional
+  retrievals without disabling the initial Knowledge phase when planning is off. Duplicate or invalid questions do not start a
   new retrieval. After exhaustion, the reentry tool is removed and the
   model is instructed to answer with existing context; other allowed tools
   remain available until their own budget is exhausted.

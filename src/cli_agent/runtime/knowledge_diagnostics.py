@@ -25,7 +25,8 @@ def start_knowledge_context(agent: Any, *, backend: str) -> None:
     run = {
         "id": f"knowledge-{len(runs) + 1}",
         "backend": backend,
-        "origin": "reentry" if number else "initial",
+        "origin": ("planning" if getattr(agent, "_planning_active", False)
+                   else "reentry" if number else "initial"),
         "reentry_number": number,
         "status": "running",
         "stage": "root_index" if backend == "okf" else "initial_search",

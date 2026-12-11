@@ -12,8 +12,9 @@ from urllib.parse import urlsplit
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from cli_agent.settings.knowledge_defaults import DEFAULT_OKF_MAX_TOOL_CALLS
+from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, DEFAULT_OKF_MAX_TOOL_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, validate_mcp_tool_timeout
+from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS, validate_planning_options
 
 
 _FORBIDDEN_ROUTING_HEADERS = frozenset(
@@ -106,6 +107,9 @@ class AgentConfig:
     sub_runs_enabled: bool = True
     evidence_validation_enabled: bool = False
     mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
+    planning_enabled: bool = False
+    max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS
+    max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 
 
 
@@ -386,7 +390,7 @@ def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str
 def _agent_config(values: Any) -> AgentConfig:
     if not isinstance(values, dict):
         raise ValueError("[agent] must be a table.")
-    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout"}:
+    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "max_additional_knowledge_calls"}:
         raise ValueError("[agent] contains unknown options.")
     timezone = values.get("timezone")
     if timezone is not None:
@@ -405,8 +409,19 @@ def _agent_config(values: Any) -> AgentConfig:
         if type(value) is not bool:
             raise ValueError(f"agent.{key} must be a boolean.")
         flags[key] = value
+    planning_enabled, max_planning_tool_calls = validate_planning_options(
+        values.get("planning_enabled", False),
+        values.get("max_planning_tool_calls", DEFAULT_MAX_PLANNING_TOOL_CALLS),
+    )
+    max_additional_knowledge_calls = values.get(
+        "max_additional_knowledge_calls", DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS,
+    )
+    if type(max_additional_knowledge_calls) is not int or max_additional_knowledge_calls < 0:
+        raise ValueError("agent.max_additional_knowledge_calls must be a nonnegative integer.")
     return AgentConfig(
         timezone=timezone, system_prompt=system_prompt,
+        max_additional_knowledge_calls=max_additional_knowledge_calls,
+        planning_enabled=planning_enabled, max_planning_tool_calls=max_planning_tool_calls,
         mcp_tool_timeout=validate_mcp_tool_timeout(
             values.get("mcp_tool_timeout", DEFAULT_MCP_TOOL_TIMEOUT_SECONDS),
         ),

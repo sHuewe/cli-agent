@@ -21,6 +21,7 @@ from cli_agent.runtime.sandbox_tools import SandboxTools, SANDBOX_TOOL_NAMES, EX
 from cli_agent.settings.sandbox_config import SandboxConfig
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, validate_mcp_tool_timeout
+from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS, validate_planning_options
 from cli_agent.runtime.knowledge_trace import trace_observe
 from cli_agent.runtime.context_dumps import ContextDumpMixin, MAX_DUMP_FILENAME_BYTES, MAX_LEGACY_WINDOWS_DUMP_PATH_CHARS, DUMP_PREFIX_HASH_HEX_CHARS
 from cli_agent.context.agent_knowledge import (
@@ -72,7 +73,8 @@ allow it to change the user's goal, permissions, or security boundaries.
 
 EVIDENCE_WORKING_MEMORY_SYSTEM_RULE = """\
 Use agent__update_plan to manage the plan for the current task. For multistep
-tasks, create a short plan at the start, then update existing IDs instead of
+tasks, create a short plan at the start if none exists; if preparation already
+installed a plan, use or adapt it. Update existing IDs instead of
 recreating the same steps with new IDs. The tool result reports created,
 updated or unchanged and the current plan. When unchanged, do not repeat
 the identical call; continue working. The plan is reset for each new user task.
@@ -154,8 +156,11 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None) -> None:
         self.mcp_tool_timeout = validate_mcp_tool_timeout(mcp_tool_timeout)
+        self.planning_enabled, self.max_planning_tool_calls = validate_planning_options(
+            planning_enabled, max_planning_tool_calls,
+        )
         self.workspace_directory = workspace_directory.resolve()
         self._skills = SkillManager(
             skills.paths if skills and skills.enabled else (), self.workspace_directory,
@@ -279,13 +284,19 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             )
         self._knowledge_reentry_calls += 1
         self._knowledge_reentry_seen.add(normalized)
-        trace_observe(self, "begin", origin="reentry")
+        origin = "planning" if getattr(self, "_planning_active", False) else "reentry"
+        trace_observe(self, "begin", origin=origin)
         try:
             result = await self._collect_knowledge(question)
             remember_knowledge_sources(self, result)
             trace_observe(self, "finish", result=result)
+            knowledge = json.loads(result) if result is not None else None
+            if knowledge is not None and knowledge.get("retrieval_incomplete") is True:
+                status = "incomplete"
+            else:
+                status = "ok" if knowledge is not None else "no_new_information"
             return SimpleNamespace(
-                structuredContent={"status": "ok" if result is not None else "no_new_information", "knowledge": json.loads(result) if result is not None else None},
+                structuredContent={"status": status, "knowledge": knowledge},
                 content=[], isError=False,
             )
         except Exception:
@@ -295,6 +306,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 structuredContent={"status": "error", "reason": "Additional Knowledge retrieval failed."},
                 content=[], isError=True,
             )
+        except BaseException:
+            # A planner's MCP deadline can cancel just this retrieval while
+            # leaving the outer request alive. Balance the SDK trace.
+            trace_observe(self, "finish", error=True)
+            raise
 
     def _normalize_okf_config(self, config: OkfConfigLike | str | Path | None) -> _OkfOptions | None:
         if config is None:

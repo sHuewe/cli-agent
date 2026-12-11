@@ -161,3 +161,24 @@ async def test_explicit_reentry_limit_overrides_default():
     result = await agent._request_additional_knowledge("Third detail?")
     assert result.structuredContent["status"] == "limit_reached"
     assert agent._collect_knowledge.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found_content", [False, True])
+async def test_reentry_returns_incomplete_status_and_unmodified_payload(found_content):
+    agent = object.__new__(CliAgent)
+    agent._knowledge_reentry_calls = 0
+    agent._knowledge_reentry_seen = set()
+    payload = {
+        "found_content": found_content,
+        "retrieval_incomplete": True,
+        "termination_reason": "tool_budget",
+        "coverage": "partial",
+        "open_questions": [{"question": "Missing detail?", "reason": "Not explored.", "priority": "high"}],
+        **({"content": [{"concept": "a.md", "content": "Original source text"}]}
+           if found_content else {"reason_code": "retrieval_incomplete", "selected_okf_tokens": []}),
+    }
+    agent._collect_knowledge = AsyncMock(return_value=json.dumps(payload))
+    result = await agent._request_additional_knowledge("Focused question?")
+    assert result.isError is False
+    assert result.structuredContent == {"status": "incomplete", "knowledge": payload}
