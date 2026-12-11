@@ -135,3 +135,52 @@ def test_fetch_web_context_enforces_streaming_response_limit(
                     allowed_hosts=("127.0.0.1",),
                 )
             )
+
+
+@pytest.mark.parametrize(("status", "headers", "body", "error"), [
+    (302, {"location": "https://outside.example/steal"}, b"", "redirect"),
+    (200, {"content-type": "text/html"}, b"<html/>", "JSON-Inhalt"),
+    (200, {"content-type": "application/json"}, b"{invalid", "invalid JSON"),
+    (200, {"content-type": "application/json"}, b"[]", "JSON object"),
+    (200, {"content-type": "application/json"}, b'{"ok":true}', None),
+])
+def test_confluence_transport_checks_response_and_never_forwards_pat(
+    monkeypatch, status, headers, body, error,
+):
+    import ssl
+    import httpx
+    from cli_agent.settings.admin_config import WebProviderConfig
+
+    requests = []
+    real_client = httpx.AsyncClient
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(status, headers=headers, content=body)
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        context = kwargs["verify"]
+        assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname
+        return real_client(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(web_context_module.httpx, "AsyncClient", client)
+    provider = WebProviderConfig("confluence", "https://docs.example/wiki", "TEST_PAT")
+
+    async def call():
+        return await web_context_module._confluence_get_json(
+            "https://docs.example/wiki/rest/api/content/1",
+            provider=provider, allowed_hosts=("docs.example",), token="synthetic-pat",
+        )
+
+    if error:
+        with pytest.raises(ValueError, match=error):
+            asyncio.run(call())
+    else:
+        assert asyncio.run(call()) == {"ok": True}
+    assert len(requests) == 1
+    assert requests[0].url.host == "docs.example"
+    assert requests[0].headers["authorization"] == "Bearer synthetic-pat"

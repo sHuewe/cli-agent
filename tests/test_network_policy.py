@@ -55,3 +55,12 @@ def test_plain_http_loopback_remains_allowed(host: str) -> None:
     assert validate_http_url(
         url, allowed_hosts=NetworkConfig().model_allowed_hosts, purpose="Model"
     ) == url
+
+
+@pytest.mark.parametrize(("url", "message"), [
+    ("ftp://localhost/file", "only http"),
+    ("https:///missing-host", "no hostname"),
+])
+def test_network_policy_rejects_malformed_transport(url, message):
+    with pytest.raises(ValueError, match=message):
+        validate_http_url(url, allowed_hosts=("localhost",), purpose="MCP")

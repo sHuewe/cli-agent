@@ -13,10 +13,23 @@ up to date and synchronizes the locked test environment:
 uv sync --frozen --extra dev --extra telemetry
 ```
 
-The test and compatibility jobs require at least 85% line coverage. A
-separate informational Linux job measures branch coverage and uploads XML;
-it has no coverage threshold. These metrics measure execution coverage, not
-security assurance. A separate [sandbox integration workflow](../.github/workflows/sandbox-integration.yml)
+The test and compatibility jobs retain the existing 85% line coverage gate.
+Separate audit jobs on Linux and Windows use the locked coverage.py version
+with [subprocess measurement](../.coveragerc.audit), branch coverage and
+parallel data files. They upload raw coverage data, JSON, XML and a Markdown
+security-module report. The aggregate job combines both platforms' data
+for the same commit using source path aliases; it reports the union rather
+than an average. Reports distinguish pure line and branch coverage.
+The original gates are deliberately unchanged while validating the new
+measurement. The audit jobs include platform-specific source even on the
+other OS; abruptly killed processes may not flush coverage data, and
+custom interpreters without coverage installed may remain unmeasured.
+No production environment allowlists are relaxed to collect coverage.
+
+Artifacts are named `audit-coverage-<platform>-<commit-sha>` and
+`audit-coverage-combined-<commit-sha>`, retained for 30 days. Preserve
+the approved release's reports alongside its other audit evidence.
+The metrics measure execution coverage, not security assurance. A separate [sandbox integration workflow](../.github/workflows/sandbox-integration.yml)
 covers container integration.
 
 ## Package build

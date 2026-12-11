@@ -175,3 +175,40 @@ def test_worker_environment_does_not_inherit_secrets(monkeypatch):
     assert "MCP_PRIVATE_KEY" not in environment
     assert "PYTHONPATH" not in environment
     assert environment["PYTHONSAFEPATH"] == "1"
+
+
+def test_worker_wire_protocol_rejects_bad_requests_and_exits_cleanly():
+    import subprocess
+    import sys
+
+    requests = (
+        b'{"operation":"unknown"}\n'
+        b'{malformed}\n'
+        b'{"operation":"validate_schemas","schemas":[]}\n'
+    )
+    # A finite, explicit test request ends at EOF. The worker can flush
+    # coverage on normal exit; production timeout/kill policy is unchanged.
+    result = subprocess.run(
+        [sys.executable, "-m", "cli_agent.security.mcp_schema_guard"],
+        input=requests, capture_output=True, timeout=30, check=True,
+    )
+    ready, unknown, malformed, valid = [
+        json.loads(line) for line in result.stdout.splitlines()
+    ]
+    assert ready == {"ready": True}
+    assert unknown["ok"] is False and "Unbekannte" in unknown["error"]
+    assert malformed == {"ok": False, "error": "Invalid JSON Schema worker request."}
+    assert valid == {"ok": True}
+
+
+@pytest.mark.parametrize("frame", [b'{}', b'{"operation":"unknown"}'])
+def test_worker_refuses_incomplete_frame(frame):
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "cli_agent.security.mcp_schema_guard"],
+        input=frame, capture_output=True, timeout=30,
+    )
+    assert result.returncode == 1
+    assert json.loads(result.stdout) == {"ready": True}

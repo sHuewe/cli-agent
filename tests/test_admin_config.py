@@ -444,3 +444,27 @@ def test_invalid_admin_telemetry_fails_closed(tmp_path, body):
     path.write_text(body, encoding="utf-8")
     with pytest.raises(ValueError, match="telemetry"):
         load_admin_config(path)
+
+
+@pytest.mark.parametrize(("body", "message"), [
+    ("network = false", "network"),
+    ("model = false", "model"),
+    ("web = false", "web"),
+    ("mcp = false", "mcp"),
+    ("[model]\ncredentials = [1]", "model.credentials"),
+    ("[web]\nproviders = [1]", "web.providers"),
+    ("[mcp]\ntrusted_servers = [1]", "mcp.trusted_servers"),
+    ('[network]\nmodel_allowed_hosts = ["LOCALHOST", "localhost."]', "doppelten Hosts"),
+    ('[[web.providers]]\ntype = "confluence"\nbase_url = "https:///wiki"\ntoken_env = "PAT"', "hostname"),
+    ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://user:pw@localhost/wiki"\ntoken_env = "PAT"', "Credentials"),
+    ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://localhost/wiki?q=x"\ntoken_env = "PAT"', "query or fragment"),
+    ('[[model.credentials]]\nprovider = "ollama"\nhost = "localhost"', "openai"),
+    ('[[model.credentials]]\nprovider = "openai"\nhost = "https://localhost"', "Hostname"),
+    ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://user:pw@localhost/mcp"', "Credentials"),
+    ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://localhost/mcp#fragment"', "fragment"),
+])
+def test_malformed_admin_policy_fails_closed(tmp_path, body, message):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        load_admin_config(path)

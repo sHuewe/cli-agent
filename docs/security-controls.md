@@ -25,7 +25,7 @@ reviews are retained unchanged in [security-report-ki](security-report-ki/README
 | TEL-01 | Restrict optional tracing | [telemetry](telemetry.md), [implementation](../src/cli_agent/platform/telemetry.py) | Loopback metadata exporter; [admin policy](../src/cli_agent/settings/admin_config.py) AND user opt-in required; [regression tests](../tests/test_telemetry.py); collector forwarding requires review |
 | SUP-01 | Reproducible dependency inventory | [CI and releases](ci-release.md), [lockfile](../uv.lock), [Tests workflow](../.github/workflows/tests.yml) | Locked tests, core reference SBOM, checksums; optional components and vulnerability scans require further review |
 
-The repository's [tests](../tests/) and CI artifacts provide automated
+The repository's [tests](../tests/) and [CI coverage reports](ci-release.md#test-matrix) provide automated
 verification evidence. This document identifies verification areas, not
 individually executed test results. A deployment owner must record actual
 test results, accepted residual risks, responsibilities and approved
