@@ -49,7 +49,13 @@ Workstation
 
 After a successful test matrix, GitHub Actions already produces a wheel, a source distribution, a CycloneDX SBOM for Windows/Python 3.11, and SHA-256 checksums. Files are currently made available as GitHub Actions artifacts with a 30-day retention period. See [ci-release.md](ci-release.md).
 
-A permanent GitHub Release and tag-based public publishing workflow have not yet been implemented. The following sections therefore distinguish the existing technical build process from the intended subsequent release and deployment stages.
+The [v1.0.0 GitHub Release](https://github.com/sHuewe/cli-agent/releases/tag/v1.0.0)
+contains the wheel, source distribution, SBOM and checksums. The Tests
+workflow provides a manually triggered, main-only package publishing job;
+it does not automatically create a GitHub Release from a tag. Managed
+enterprise packaging and installation remain organization-specific. The
+following sections distinguish these existing upstream mechanisms from the
+intended enterprise deployment stages.
 
 ## 1. Upstream releases
 
@@ -77,6 +83,11 @@ An upstream SBOM always represents a concrete reference environment, such as Win
 For a specific enterprise deployment, verify whether the upstream SBOM fully captures the deployed environment. If the enterprise package includes a different Python runtime, additional packages or MCP components, generate a complete SBOM or SCA assessment for **that exact package**.
 
 ## 3. Organization-specific policy
+
+Use the [data-flow inventory](data-flow.md) and [security control map](security-controls.md)
+to scope a deployment. Select approved entry points and extensions explicitly;
+local SDK applications, trusted Flow Python scripts, external MCP processes,
+optional sandbox networking and local telemetry require their own review.
 
 The security architecture deliberately separates user configuration from machine-wide `admin_config.toml`.
 

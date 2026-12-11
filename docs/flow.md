@@ -4,6 +4,18 @@
 
 The detailed original German guide is preserved as [flow.de.md](flow.de.md), including extended examples and implementation constraints.
 
+## Related contracts
+
+The Flow Runner is a declarative application interface to the shared runtime,
+not an independent agent security boundary. The following guides describe
+its more specialized capabilities and limits:
+
+- [Step-local tool and exact-path policy](flow-step-tool-policy.md)
+- [Trusted Python subprocess steps](flow-python-script.md)
+- [JSON relations](flow-json-relations.md) and [global variables](flow-global-vars.md)
+- [Semantic output validation](flow-output-validator.md)
+- [Data flows and checkpoint persistence](data-flow.md#dfd-2--flow-execution)
+
 ## Goals and execution model
 
 - Sequential steps with independent ordinary agent configuration, model, prompts and contexts.

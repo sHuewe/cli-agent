@@ -1,0 +1,192 @@
+# Data flows, storage and trust boundaries
+
+This document describes the local runtime and supported optional capabilities.
+It is an architecture and review aid, not a certification or a claim that
+every optional component is approved for a particular organization. Select
+the deployed configuration and release before assessing individual flows.
+
+Solid arrows represent logical data transfer, dashed arrows control/configuration.
+Bidirectional links represent request/response or read/write where granted;
+they do not imply unrestricted access. The managed application boundary is
+not an OS sandbox. Remote services, host subprocesses, trusted extensions,
+SDK host applications and the optional container have separate trust models.
+
+## DFD 0 — System context
+
+```mermaid
+flowchart LR
+    U["User"] <--> I["CLI / local browser UI / Agent API"]
+    O["Administrator"] -.-> P["Machine-wide admin policy"]
+    A["Trusted Python application"] <--> SDK["Python SDK"]
+    subgraph W["Local workstation"]
+        I <--> R["Agent runtime"]
+        F["Flow Runner"] <--> R
+        P -.-> I
+        P -.-> F
+        SDK <--> R
+        R <--> WS[("Workspace / local Knowledge")]
+        R <--> ST[("Session / diagnostic / artifact stores")]
+        R <--> MC["Local stdio MCP process"]
+        R <--> SB["Optional Docker sandbox"]
+        R -.-> T["Optional loopback OTLP collector"]
+    end
+    R <-->|"Model request / response"| L["Approved LLM endpoint"]
+    R <-->|"JSON-RPC over HTTP(S)"| M["Approved HTTP MCP host"]
+    R <-->|"Reference retrieval"| H["Approved web / embedding services"]
+```
+
+Model, HTTP MCP and web host policies are distinct. Embedding, third-party
+components, local IPC and optional telemetry require their own transport
+review. The SDK's host application selects its policy; it is not constrained
+by the managed entry-point policy simply because it uses the same runtime.
+A remote service may itself retain or forward data outside the runtime's
+control.
+
+## DFD 1 — Agent runtime
+
+```mermaid
+flowchart TD
+    U["Original user request"] --> C["Context assembly"]
+    K["Selected OKF / vector Knowledge"] --> C
+    X["Explicit file / web / SDK context"] --> C
+    Q["Skill instructions and context"] --> C
+    P["Optional adaptive preparation"] <--> K
+    U --> P
+    P --> C
+    C --> L["Main model loop"]
+    L <-->|"Inference context / response"| M["Configured LLM"]
+    L --> G["Tool validation and approval"]
+    A["Policy / effective grants"] -.-> G
+    G --> T["Enabled tools / MCP / sandbox"]
+    T --> L
+    L <--> E["Plan / Evidence / source registry"]
+    E <-->|"Optional tool-free grounding check"| V["Validator model call"]
+    L <--> S["Bounded sub-runs"]
+    S <--> E
+    L --> R["Final response"]
+    R --> H["Raw dialogue history"]
+    U --> H
+```
+
+Knowledge preparation has restricted tools and a separate budget. Evidence
+validation sends the proposed finding, cited available source snapshots
+and active skill instructions to the configured model. It does not prove
+source correctness. The reference payload is transient dialogue context,
+but evidence and explicit snapshots can retain source data. Source
+references and sub-run handoffs are not additional privileges.
+
+## DFD 2 — Flow execution
+
+```mermaid
+flowchart TD
+    U["Trusted flow author / operator"] --> F["Static TOML and input files"]
+    F --> V["Validation / orchestration"]
+    A["Machine policy and step grants"] -.-> V
+    V <--> C[("Existing validated checkpoints")]
+    V --> R["Agent step / foreach / child flow"]
+    R <--> M["Model and granted tools"]
+    V --> J["Deterministic JSON / filesystem operations"]
+    V --> P["Trusted Python subprocess"]
+    V --> S["Authorized native Skill sandbox step"]
+    R --> O["Validated declared output"]
+    J --> O
+    P --> O
+    S --> O
+    O --> C
+    O --> V
+```
+
+Flow configuration, prompts and declared inputs are protected from built-in
+OS mutations. Data from earlier outputs can drive declared iterations and
+variables, not select arbitrary script paths, interpreters or tool grants.
+Python subprocess steps are host code with ordinary process permissions;
+they are not equivalent to sandbox steps. Resume is based on validated
+checkpoint rules, not a guarantee of transactional external side effects.
+
+## DFD 3 — Security and trust boundaries
+
+```mermaid
+flowchart TD
+    P["Protected admin configuration"] -.-> N["Model / MCP / web policy checks"]
+    P -.-> E["External stdio launch profiles"]
+    P -.-> S["Sandbox runtime authorization"]
+    U["User and project configuration"] -.-> G["Effective capability selection"]
+    G -.-> T["Tool dispatch / approvals"]
+    L["Untrusted LLM output"] --> T
+    T --> W["Built-in workspace tools"]
+    W <--> D[("Contained workspace")]
+    T --> E
+    E <--> M["Trusted local MCP process"]
+    T --> N
+    N <--> R["Approved network services"]
+    T --> S
+    S <--> B["Container / explicit data transfer"]
+    H["OS / enterprise egress policy"] -.-> R
+    H -.-> M
+    H -.-> B
+```
+
+No generic host shell is offered by the core agent. A sandbox is optional,
+offline by default and uses explicit data transfer rather than workspace
+mounts. Installed scripts of specifically authorized network-enabled
+Skills can use bridge networking; ordinary host allowlists do not govern
+their container traffic. External stdio MCPs and Flow Python scripts run
+with host permissions. An approved HTTP MCP is a separate service, not
+part of the local workspace security boundary. Model and prompt instructions
+cannot grant permissions. They can still influence the use of already
+granted capabilities.
+
+## DFD 4 — Data storage and lifecycle
+
+```mermaid
+flowchart LR
+    R["Runtime / current task"] <--> M[("Memory: dialogue, context, plan, evidence")]
+    R <--> A[("Session temporary artifacts")]
+    R -->| "Explicit save via API" | S[("Workspace .cli-agent/sessions")]
+    R -->| "Optional diagnostic dump" | D[("Workspace .cli-agent")]
+    R -->| "Configured logging" | L[("Local application logs")]
+    R <--> W[("Workspace files / published outputs")]
+    F["Flow Runner"] <--> C[("Declared output / checkpoint files")]
+    R -->| "Optional operational metadata" | T["Loopback OTLP collector"]
+```
+
+Memory is not a persistence or secure-erasure guarantee: host paging,
+crash dumps and backups are operating-system responsibilities. Explicit
+saved API sessions store durable dialogue/evidence state and selected
+referenced snapshots, not the entire live tool or artifact environment.
+They remain project-local, under `.cli-agent/sessions`. Temporary artifacts
+have session lifecycle cleanup; explicit published outputs, saved sessions,
+logs, dumps and checkpoints may remain on disk. No blanket retention,
+cryptographic erasure or cross-project OS isolation guarantee is provided.
+
+## Data flow inventory
+
+| Flow | Data | Transport / storage | Enforcement and limitations |
+| --- | --- | --- | --- |
+| User / UI / API to agent | Prompts, answers, approval decisions, session operations | CLI in process; local HTTP/streaming API | Loopback API security and session lifecycle; host access controls |
+| Agent to LLM | System instructions, dialogue, selected context, tool definitions/results, model metadata | HTTP(S) | Model host allowlist; non-loopback HTTPS; endpoint retention and exact TLS properties deployment-dependent |
+| Agent to validation model | Finding, cited snapshots, active Skill instructions | Same configured model transport | Optional, tool-free, bounded; may expose sensitive source text |
+| Agent to HTTP MCP | Tool metadata, arguments, results | Streamable HTTP / JSON-RPC | Host allowlist, identity-bound privileged profiles and approvals; MCP server's own permissions independent |
+| Agent to stdio MCP | Tool metadata, arguments, results | Child-process stdio / JSON-RPC | Admin launch profile and environment; not a process sandbox |
+| Agent to web provider | URL, response text, approved credentials where configured | HTTP(S) | Web host allowlist, redirect validation and bounded reads; untrusted context |
+| Agent / indexing to embeddings | Search text or document content, vectors | Configured provider HTTP(S) | Review runtime and separate index-builder settings and host policy; local vector index contains potentially sensitive data |
+| Agent to Knowledge | Selected OKF text, vector retrieval results | Local repository / Chroma index or configured service | Selected read boundary, bounded retrieval; root selection is a user disclosure decision |
+| Agent to workspace | Reads, edits, generated files | Filesystem | Built-in OS containment, sensitive-path checks and effective grants |
+| Agent to Skills | Installed instructions, resources and named context | Local reads / model context | Installed Skills are trusted instructions; resource access is bounded |
+| Agent to sandbox | Explicit script, code, input bytes and result artifacts | Container transfer / local process | Admin runtime mapping, resource limits, no host workspace mounts; network-enabled installed scripts are a separate exception |
+| Flow to Python subprocess | Declared JSON inputs, outputs, diagnostics | Stdin/stdout/stderr | Static fingerprinted script/interpreter, timeout; normal OS rights, imports not fingerprinted |
+| Flow to checkpoints | Declared JSON or text outputs | Workspace filesystem | Output validation, path checks and checkpoint rules; persistent |
+| Agent to explicit session snapshot | Dialogue, evidence, referenced source payloads | Workspace `.cli-agent/sessions` | Explicit API save; bounded/validated format; not an encrypted vault |
+| Agent to logs/dumps | Diagnostics; optional model and tool content | Local files | Content logging/dumps off by default; OS access and retention remain operator tasks |
+| Agent to artifact store | Intermediate data, explicit publications | Temporary files or memory, explicit output paths | Registered artifacts and bounded transfers; lifecycle and retention vary |
+| Agent to OTLP collector | Operational metadata, names, duration, status, token counts | Optional loopback OTLP/gRPC | User/project opt-in, separate extra; collector forwarding outside runtime control |
+| SDK host application | Prompts, callbacks, traces, tools, returned artifacts | In-process Python | Host application is trusted; its network, storage and custom code are outside managed CLI policy |
+
+## Deployment review
+
+Document exact approved service endpoints, authentication, TLS settings,
+runtime extras, SDK/Flow use, MCP versions, Skill roots, container images,
+egress controls, data classifications, retention and responsible owners.
+See [security.md](security.md), [deployment.md](deployment.md),
+[company-deployment-checklist.md](company-deployment-checklist.md) and
+[security-controls.md](security-controls.md).

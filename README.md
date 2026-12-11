@@ -1,8 +1,13 @@
 # CLI Agent
 
-A local command-line agent for LLM-assisted tasks with conversation history,
-configurable MCP servers, optional read-only OKF/vector knowledge retrieval,
-explicit web/file context, and repeatable multi-step workflows.
+cli-agent is a configurable, model-independent runtime (agent harness) for
+developing, evaluating, integrating and using agentic AI. It connects language
+models to MCP tools, Agent Skills, structured and vector-based knowledge, and
+repeatable multi-step workflows. Users can work interactively through the CLI
+or local browser UI, automate tasks with the Flow Runner, or embed the runtime
+in Python applications through the SDK. It is designed around explicit
+capabilities, restrictive defaults and administrator-controlled network and
+execution permissions in its managed application entry points.
 
 **Stable release:** [v1.0.0](https://github.com/sHuewe/cli-agent/releases/tag/v1.0.0).
 Release artifacts include a wheel, source distribution, CycloneDX SBOM, and
@@ -20,12 +25,32 @@ outside the core distribution.
 ## Overview
 
 ```text
-User -> CLI Agent -> [optional: OKF retrieval] -> LLM <-> MCP tools -> Answer
+CLI / Web UI / local API / Python SDK / Flow Runner
+                         |
+                  Agent Runtime
+      +------------------+------------------+
+      |                  |                  |
+  LLM services      MCP / Skills     OKF / vector knowledge
+                         |
+               optional isolated execution
 ```
 
-The agent can be used interactively, in one-shot mode, via its local HTTP
-Agent API, or through the optional browser UI. It exposes only explicitly
-enabled local capabilities and administratively permitted external services.
+Typical uses include agent-assisted technical work, MCP server and Skill
+development, model/tool evaluation, knowledge integration and reusable
+agentic workflows. Coding assistance is one possible use, not the primary
+architectural constraint. The managed CLI, API and Flow entry points apply
+the machine-wide policy. SDK applications have a separate host-application
+trust model.
+
+- [Runtime architecture](docs/architecture.md) and [data flows](docs/data-flow.md)
+- [Declarative flows](docs/flow.md) and [Python SDK](docs/python-sdk.md)
+- [Planning and project configuration](docs/workspace-project-config.md),
+  [evidence and grounding validation](docs/evidence-source-validation.md)
+- [MCP tools](#mcp-servers-and-permissions), [Agent Skills](docs/skills.md),
+  [sandbox](docs/sandbox.md), [OKF](docs/mcp-okf.md) and
+  [vector retrieval](docs/knowledge-vector.md)
+- [Security and limitations](docs/security.md), [deployment](docs/deployment.md)
+  and [local optional telemetry](docs/telemetry.md)
 
 ## Requirements and installation
 
@@ -399,6 +424,8 @@ data. For a deployment, review the security and networking documentation
 before enabling external services or persistent tool preapprovals.
 
 - [Architecture](docs/architecture.md)
+- [Data flows, stores and trust boundaries](docs/data-flow.md)
+- [Security control evidence map](docs/security-controls.md)
 - [Security](docs/security.md)
 - [Deployment](docs/deployment.md)
 - [Python SDK](docs/python-sdk.md)

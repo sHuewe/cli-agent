@@ -4,11 +4,20 @@ The GitHub Actions pipeline tests `cli-agent` and, after a successful test matri
 
 ## Test matrix
 
-Tests run on Windows and Ubuntu using Python 3.11. Before tests, CI verifies that `uv.lock` is up to date. The test environment is then created exactly from that lockfile:
+The [Tests workflow](../.github/workflows/tests.yml) runs on Windows and
+Ubuntu with Python 3.11. Pull requests also run compatibility jobs on both
+platforms with Python 3.12–3.14. Before tests, CI verifies that `uv.lock` is
+up to date and synchronizes the locked test environment:
 
 ```text
-uv sync --frozen --extra dev
+uv sync --frozen --extra dev --extra telemetry
 ```
+
+The test and compatibility jobs require at least 85% line coverage. A
+separate informational Linux job measures branch coverage and uploads XML;
+it has no coverage threshold. These metrics measure execution coverage, not
+security assurance. A separate [sandbox integration workflow](../.github/workflows/sandbox-integration.yml)
+covers container integration.
 
 ## Package build
 
@@ -66,7 +75,10 @@ cli-agent-package-<commit-sha>
 
 Retention is currently 30 days. An Actions artifact is therefore neither a permanent release nor a Python package repository.
 
-A future public release process may publish the same verified files permanently as GitHub Release assets, while uploading wheel and source distribution to a Python Package Index.
+The [v1.0.0 GitHub Release](https://github.com/sHuewe/cli-agent/releases/tag/v1.0.0)
+already includes the wheel, source distribution, SBOM and checksums as
+permanent release assets. The Tests workflow itself does not automatically
+create a GitHub Release or publish on tag creation.
 
 ## Manual publishing
 
@@ -102,9 +114,20 @@ Token authentication and username/password must **not** both be configured. The 
 
 Normal pushes and pull requests do not publish packages.
 
-## Relationship to the planned release process
+## Release baseline and outstanding controls
 
-Current CI reproducibly builds and checks release candidates, but stores them only as short-lived Actions artifacts. A permanent GitHub Release, tag-based publishing, PyPI Trusted Publishing, signing and automated vulnerability scanning are not yet part of this workflow.
+The Tests workflow reproducibly builds candidates from a specific commit,
+and provides a manual, main-only publishing job. Permanent GitHub Release
+assets exist, but automatic tag-based release creation, PyPI Trusted
+Publishing, artifact signing and automated vulnerability scanning are not
+implemented by this workflow. Do not equate checksums with authenticity
+or lockfile consistency with a vulnerability assessment.
+
+The package job's SBOM covers its Windows/Python 3.11 core reference
+environment; optional Web UI, RAG and telemetry dependencies and external
+MCP servers or sandbox images need inventory for the actual deployment.
+The isolated wheel installation check is not a second locked deployment
+environment.
 
 The overall deployment strategy is documented in [deployment.md](deployment.md). A future release chain could follow:
 

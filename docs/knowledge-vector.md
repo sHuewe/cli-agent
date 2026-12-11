@@ -184,7 +184,7 @@ need its own server policy, authentication, scoping and query isolation.
 
 The main agent also offers `knowledge_reentry__request_additional_knowledge`
 when knowledge is available. It launches a separate Knowledge-Loop using the
-same retrieval mode and has a limit of two additional questions per user turn.
+same retrieval mode and uses the configured `[agent].max_additional_knowledge_calls` budget (default five per user turn, shared with adaptive preparation when enabled). See [workspace project configuration](workspace-project-config.md#adaptive-preparation-optional).
 Repeated normalized questions are rejected. Retrieved data never becomes
 trusted system instructions.
 

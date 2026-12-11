@@ -21,11 +21,15 @@ The following items document the current hardening status. A checked item indica
 - [x] **Web, knowledge and explicit file context treated as untrusted input.** Reference data are provided in the same transient synthetic user message. Actual user input is preserved in working context and the synthetic message does not enter `self.history`.
 - [x] **Generous emergency safety limits on MCP sizes.** Tool counts, instructions, descriptions, schemas, total metadata and individual results have fixed ceilings well above normal usage, acting as last-resort protection against broken or compromised servers.
 - [x] **OKF/Knowledge access contained inside the chosen root.** `[okf].repository` specifies a separate read-only filesystem boundary, potentially outside the project workspace. Relative escapes, absolute follow-up paths, symlink/reparse escapes and hardlink aliases are rejected; read/index limits apply. The agent accepts only repository-offered paths/tools, limits tool/concept calls and validates the final token selection. **Selecting the OKF root remains user configuration and is not constrained by an administrative allowlist.**
-- [x] **Logging and debugging data-minimal by default.** Prompt, tool argument, model message, tool result logging and context dumps are opt-in. Approval outputs redact sensitive argument names and large contents. User-configured log paths must remain relative under the cli-agent state directory; absolute paths and traversal are rejected.
+- [x] **Logging and debugging data-minimal by default.** Prompt, tool argument, model message, tool result logging and context dumps are opt-in. Approval previews bound large contents but deliberately do not redact arguments solely because of sensitive-looking field names; see [security.md](security.md#approval-preview-and-argument-redaction). User-configured log paths must remain relative under the cli-agent state directory; absolute paths and traversal are rejected.
 - [x] **Optional Docker/code-execution MCPs removed from core.** Docker Compose and Python Validator were moved to `cli-agent-mcp`; Docker daemon and container execution privileges are no longer part of the default core attack surface.
 - [x] **Dependencies and tests tightened.** Unused direct `cryptography` dependency was removed. CI verifies `uv.lock` with `uv lock --check` and runs `uv sync --frozen --extra dev` against precisely the locked environment. Security regression tests cover admin policy, networking, MCP approvals, size limits, lifecycle, workspace paths, OKF and tool dispatch. GitHub Actions tests Windows and Ubuntu with Python 3.11.
 
 ## Approval prerequisites for a concrete rollout
+
+Use the [data-flow inventory](data-flow.md) and [security control map](security-controls.md)
+to record the approved runtime profile and evidence for each control.
+A checked upstream mitigation is not a statement of organizational compliance.
 
 Source code alone cannot satisfy the following requirements. They must be reviewed and documented for the specific company installation.
 
@@ -47,6 +51,11 @@ Source code alone cannot satisfy the following requirements. They must be review
 - [ ] Optional packages with extra host permissions or code execution are absent unless required by the approved use case.
 
 ## Data and logging
+
+- [ ] Verify negotiated TLS versions and certificate validation for the exact deployed transports. HTTPS enforcement alone is not a complete TLS-minimum-version or classified-network assurance claim.
+- [ ] Optional telemetry is omitted or explicitly reviewed; user/project activation and loopback collectors are part of the current trust model. Review collector forwarding and OS-level egress.
+- [ ] Explicit session snapshots, evidence sources, temporary artifacts, logs, context dumps and Flow checkpoints are subject to project separation, retention and deletion rules.
+- [ ] Review SDK embedding, trusted Flow Python subprocesses, installed Skills and sandbox networking independently if enabled.
 
 - [ ] Content-bearing diagnostic logging and `dump_llm_context` stay disabled except during explicitly approved diagnostics.
 - [ ] The internal LLM endpoint's retention and access rights are reviewed; there is no unintended external telemetry or training redistribution.

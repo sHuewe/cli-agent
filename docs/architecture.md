@@ -4,6 +4,31 @@
 
 This guide provides an overview of the current Python implementation: application entry points, state ownership, model/tool loops, and the boundaries where security and policy checks apply. It focuses on major components. Individual helpers and special cases are documented in their corresponding modules.
 
+## Runtime and integration surfaces
+
+The runtime is shared by the managed CLI, local Agent API/browser UI and
+declarative Flow Runner. The Python SDK embeds the same agent capabilities,
+but the integrating application is trusted to select its own policy and
+callbacks; it is not an immutable machine-wide policy boundary.
+
+```mermaid
+flowchart TD
+    CLI["CLI / one-shot"] --> R["Agent runtime"]
+    UI["Local browser UI / Agent API"] --> R
+    F["Flow Runner"] --> R
+    SDK["Python SDK (trusted host application)"] --> R
+    P["Managed administrative policy"] -.-> CLI
+    P -.-> UI
+    P -.-> F
+    R <--> L["Configured LLM"]
+    R <--> M["MCP tools and Skills"]
+    R <--> K["OKF / vector Knowledge"]
+    R <--> S["Optional sandbox"]
+```
+
+See [data-flow.md](data-flow.md) for the actual data movements, persistence
+and trust boundaries; the diagram above is a component overview.
+
 ## Entry point and composition
 
 The standard entry point is `src/cli_agent/interfaces/cli.py`, which:
@@ -121,11 +146,47 @@ ask(prompt)
           +-- _run_model_loop(...)
 ```
 
-The synthetic reference message is **not** persisted in `self.history`. After a successful turn, only the unchanged actual user request and the final assistant answer are retained. Conversation history and actual user input therefore remain separate from external reference data.
+The synthetic reference message is **not** persisted in `self.history`.
+The dialogue history retains the raw user request and final assistant answer.
+Model-visible original user messages can carry stable C references without
+changing the stored dialogue. Separate evidence state may retain referenced
+source snapshots; explicit session saves can persist them. See
+[evidence-source-validation.md](evidence-source-validation.md) and
+[data-flow.md](data-flow.md).
 
 Trusted MCP instructions are the exception: built-in instructions and instructions from an identity-matched external server explicitly approved with `trust_instructions = true` are included in the system prompt. Other external instructions are still visible to the model, but only as untrusted reference data.
 
 `ConversationMixin` also implements support for tool errors, result compression and OKF selection.
+
+## Preparation, evidence and delegated work
+
+With optional adaptive planning enabled, a bounded preparation phase can
+request Knowledge and establish a plan before the main loop. Preparation
+does not receive arbitrary MCP, OS, sandbox or mutation tools. The main
+loop can request further Knowledge within the configured shared budget.
+
+Evidence state tracks findings and references to context (C), tool results
+(S) and existing findings (E). Optional grounding validation uses a separate
+tool-free model call before accepting a finding; it validates support from
+sources, not the truth of those sources. Delegated sub-runs receive explicit
+task and evidence handoffs and constrained capabilities. The current model
+may still misuse legitimately granted tools, so these mechanisms are not
+proof of output correctness or complete prompt-injection protection.
+
+See [project configuration](workspace-project-config.md),
+[evidence validation](evidence-source-validation.md) and
+[SDK options](python-sdk.md).
+
+## Flow execution
+
+The Flow Runner loads a static, validated TOML definition, creates agent
+instances for model steps, passes declared data between steps and supports
+foreach, subflows, JSON schema contracts, checkpoints, retries, conditional
+steps and deterministic operations. Per-step tool policies can restrict
+capabilities and exact mutation paths for built-in OS tools. Trusted Python
+subprocess steps execute with normal OS permissions, not inside the optional
+Docker sandbox. See [flow.md](flow.md), [flow-step-tool-policy.md](flow-step-tool-policy.md)
+and [flow-python-script.md](flow-python-script.md).
 
 ## Model/tool loop
 
@@ -310,7 +371,7 @@ A useful reading order:
 
 Supporting modules such as `network_policy.py`, `mcp_limits.py`, `mcp_contracts.py`, `filesystem_security.py` and `agent_knowledge*.py` implement specialized validation, security and knowledge logic.
 
-## Overall architecture
+## Agent class composition (detail)
 
 ```text
                          CLI

@@ -2,6 +2,11 @@
 
 `cli-agent` separates functional user/project configuration from machine-wide administrative security policy. This document describes the current hardening measures, their security guarantees and known residual risks. Historical findings and their complete original discussion are retained in [security.de.md](security.de.md).
 
+For an overview of data movements and storage, see [data-flow.md](data-flow.md).
+The [security control evidence map](security-controls.md) links documented
+mechanisms to implementation locations and verification areas. Neither document
+is an independent security certification.
+
 ## Review findings and mitigations
 
 ### Network / SSRF boundary
@@ -205,6 +210,27 @@ The UI continues to use the same admin, network, MCP, workspace and sensitive-pa
 
 For assistant responses, server-side `markdown-it-py` converts Markdown into HTML with raw HTML disabled (`html=false`) and automatic linkification disabled (`linkify=false`). Only generated HTML is inserted as assistant `innerHTML`; original response text remains available as content. User/system/error messages and tool arguments use `textContent`. No external scripts/styles/fonts/resources are fetched. CSP, `frame-ancestors 'none'`, `X-Content-Type-Options`, `Referrer-Policy` and restrictive Permissions Policy further reduce browser attack surface. Web dependencies are installed only through the `cli-agent[web]` extra.
 
+### SDK, Flow scripts and local telemetry
+
+The SDK is an embedding interface for trusted Python applications. Its
+builder can select or construct policy programmatically; it does not
+constitute the mandatory machine-wide policy boundary of CLI, API and Flow.
+See [python-sdk.md](python-sdk.md).
+
+A statically declared Flow Python script is a trusted host subprocess with
+normal OS permissions, not LLM-generated code and not a sandbox. Its script
+and interpreter are fingerprinted, but imported packages are not pinned
+by that mechanism. The Flow author and deployment owner must review scripts
+and their environment. See [flow-python-script.md](flow-python-script.md).
+
+Optional OpenTelemetry tracing is disabled by default, uses a separately
+installed extra and only permits loopback collector URLs. It exports
+operational metadata, not prompt text or raw tool inputs/outputs. It can
+currently be enabled in user/project configuration; it is not yet subject
+to a separate administrative enable/deny switch. A collector may forward
+received data independently. See [telemetry.md](telemetry.md). Treat the
+collector and dependencies as separate trust boundaries.
+
 ### Dependencies and regression risks
 
 Unused direct `cryptography` was removed (it may remain transitively via MCP/PyJWT). The `uv.lock` file pins resolved dependencies, and regression tests cover network/admin policy, MCP lifecycle, dispatch, approval, workspace operations and OKF. GitHub Actions runs pytest on Windows/Ubuntu with Python 3.11 and additional compatibility checks. A vulnerability/dependency scan remains an open release approval activity listed in [enterprise rollout checklist](company-deployment-checklist.md).
@@ -219,6 +245,13 @@ User/project configuration cannot define network allowlists or arbitrary externa
 Without this file, model/HTTP MCP access is localhost-only; web, external stdio, external tool autoapprovals and external instruction trust are disabled. On Windows, `scripts/setup-admin-config.ps1` can configure ACLs in an elevated PowerShell. Normal users may read, but not change, policy. Trusted external server profiles are intentionally reviewed and added separately.
 
 ## Network
+
+Non-loopback HTTP destinations require HTTPS. The policy does not yet
+establish a single explicitly configured TLS minimum across every supported
+transport. Verify TLS versions and certificate handling for the actual
+model, MCP, web, embedding and optional service transports. The application
+allowlists do not replace OS/network egress controls and do not constrain
+arbitrary third-party Python code or external processes.
 
 URLs use exact admin-allowlisted hosts. Remote hosts require HTTPS; HTTP is permitted only for local hosts. HTTP clients do not follow redirects automatically (web redirects are revalidated) and use `trust_env=False`.
 

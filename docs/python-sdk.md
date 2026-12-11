@@ -1,5 +1,10 @@
 # Python SDK (experimental)
 
+The SDK embeds the runtime in a trusted host application; programmatic policy,
+callbacks and registered Python tools form part of that application's trust
+boundary. For deployment review, see [data-flow.md](data-flow.md) and
+[security.md](security.md).
+
 The SDK is part of the regular `cli-agent` package, not a separate distribution.
 The CLI programs `cli-agent`, `cli-agent-api`, and `cli-agent-flow` still
 load the mandatory system-wide admin policy. SDK policy selection never changes
