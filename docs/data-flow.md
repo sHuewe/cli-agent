@@ -142,25 +142,74 @@ granted capabilities.
 ## DFD 4 — Data storage and lifecycle
 
 ```mermaid
-flowchart LR
-    R["Runtime / current task"] <--> M[("Memory: dialogue, context, plan, evidence")]
-    R <--> A[("Session temporary artifacts")]
-    R -->| "Explicit save via API" | S[("Workspace .cli-agent/sessions")]
-    R -->| "Optional diagnostic dump" | D[("Workspace .cli-agent")]
-    R -->| "Configured logging" | L[("Local application logs")]
-    R <--> W[("Workspace files / published outputs")]
-    F["Flow Runner"] <--> C[("Declared output / checkpoint files")]
-    R -->| "Optional operational metadata" | T["Loopback OTLP collector"]
+flowchart TD
+    U["User / API client"]
+    subgraph RAM["Process memory (volatile)"]
+        R["Agent runtime"]
+        M[("Dialogue, working context, plan, evidence")]
+        B[("Registered sandbox output bytes")]
+        P["Session-scoped download registrations"]
+        F["Flow Runner"]
+        R <--> M
+        R <--> B
+        R --> P
+        F <--> R
+    end
+    subgraph WS["Workspace filesystem"]
+        S[(".cli-agent/sessions/ID/session.json")]
+        D[(".cli-agent context dump JSON files")]
+        A[(".cli-agent/mcp-data-ID/")]
+        W[("User files and explicit output paths")]
+        C[(".cli-agent/flow-checkpoints/")]
+    end
+    subgraph APP["Application filesystem (default outside workspace)"]
+        L[("Configured per-process log files")]
+    end
+    U -->|Explicit save or restore request| R
+    R <-->|Save and restore dialogue and evidence| S
+    R -->|Optional diagnostic dumps| D
+    R <--> A
+    R <--> W
+    F <-->|Step outputs and ordinary checkpoints| W
+    F <-->|Compact completion records| C
+    R --> L
+    F --> L
+    A -->|Registered file bytes| P
+    B -->|Registered memory bytes| P
+    P -->|Authorized HTTP download| U
+    R -->|Optional operational metadata| T["Loopback OTLP collector"]
+    F -->|Optional operational metadata| T
 ```
 
-Memory is not a persistence or secure-erasure guarantee: host paging,
-crash dumps and backups are operating-system responsibilities. Explicit
-saved API sessions store durable dialogue/evidence state and selected
-referenced snapshots, not the entire live tool or artifact environment.
-They remain project-local, under `.cli-agent/sessions`. Temporary artifacts
-have session lifecycle cleanup; explicit published outputs, saved sessions,
-logs, dumps and checkpoints may remain on disk. No blanket retention,
-cryptographic erasure or cross-project OS isolation guarantee is provided.
+The diagram separates physical storage locations from the logical lifetime
+of a task. Configuration and existing input sources (including OKF and
+vector indexes) are covered by DFD 0/1 and the inventory; the focus here
+is data generated or retained during execution.
+
+| Store | Data and lifetime |
+| --- | --- |
+| Agent memory | Dialogue, working context, active plan, evidence and source registry. Not automatically a saved session. |
+| Saved session | Explicit API/UI save to `.cli-agent/sessions/<id>/session.json`. Contains dialogue, UI history, evidence registry and snapshots of sources referenced by findings. Restore does not reinstate the active plan, approvals, MCP connections or temporary artifacts. Files remain until explicitly deleted. |
+| Context dumps | Optional JSON diagnostics in the workspace's `.cli-agent` directory, including model-visible history, working messages and evidence debug data. Disabled by default; files can survive termination. |
+| MCP result files | Registered results and exports under workspace `.cli-agent/mcp-data-<id>/`. Cleanup removes unchanged registered files on the applicable session/turn lifecycle; interrupted or failed cleanup can leave files behind. |
+| Sandbox artifacts | Registered binary output bytes are held in the agent's in-memory artifact registry; explicit publication does not by itself write a permanent workspace file. |
+| Artifact publication | A session-scoped download registration references an existing artifact. Authorized clients can download it until the next question or session close. A client-side downloaded copy is outside the runtime's lifecycle. |
+| Workspace outputs and checkpoints | Explicit agent/one-shot/flow output files are persistent unless deleted or replaced. Ordinary Flow checkpoints reuse declared output files; compact completion markers are separate files under `.cli-agent/flow-checkpoints/`. Compaction can remove selected intermediate outputs. |
+| Application logs | Configurable per-process log files, with rotation and inactive-process cleanup. Default directory is `%LOCALAPPDATA%/cli-agent`, `$XDG_STATE_HOME/cli-agent`, or `~/.cli-agent`, depending on the environment. Prompt, model-message, tool-call and tool-result logging are off by default. |
+| Telemetry | Optional metadata sent to a loopback collector only after administrative authorization and user/project opt-in. Collector retention and forwarding are independent of the runtime. |
+
+The storage and publication mechanisms are documented by
+[session persistence](../src/cli_agent/interfaces/session_persistence.py),
+[context dumps](../src/cli_agent/runtime/context_dumps.py),
+[MCP result artifacts](../src/cli_agent/security/mcp_result_artifacts.py),
+[artifact publication](../src/cli_agent/platform/artifact_publication.py),
+[logging](../src/cli_agent/platform/logging_setup.py) and
+[compact checkpoints](../src/cli_agent/workflows/flow_compact_checkpoints.py).
+
+Memory is not a secure-erasure guarantee: host paging, crash dumps and
+backups are operating-system responsibilities. Local files are not an
+encrypted vault. No blanket retention, cryptographic erasure or
+cross-project OS isolation guarantee is provided.
 
 ## Data flow inventory
 
@@ -181,7 +230,8 @@ cryptographic erasure or cross-project OS isolation guarantee is provided.
 | Flow to checkpoints | Declared JSON or text outputs | Workspace filesystem | Output validation, path checks and checkpoint rules; persistent |
 | Agent to explicit session snapshot | Dialogue, evidence, referenced source payloads | Workspace `.cli-agent/sessions` | Explicit API save; bounded/validated format; not an encrypted vault |
 | Agent to logs/dumps | Diagnostics; optional model and tool content | Local files | Content logging/dumps off by default; OS access and retention remain operator tasks |
-| Agent to artifact store | Intermediate data, explicit publications | Temporary files or memory, explicit output paths | Registered artifacts and bounded transfers; lifecycle and retention vary |
+| Agent to artifact store | MCP result/export data and sandbox output bytes | Workspace `.cli-agent/mcp-data-<id>/` or in-memory binary registry | Registered artifacts and bounded transfers; cleanup can be incomplete |
+| Artifact publication to API/UI client | Registered artifact bytes and download metadata | Session-scoped authorized HTTP download | Publication does not create permanent workspace storage; downloaded copies are managed by the client |
 | Agent to OTLP collector | Operational metadata, names, duration, status, token counts | Optional loopback OTLP/gRPC | Admin grant AND user/project opt-in, separate extra; disabled before exporter initialization; collector forwarding outside runtime control |
 | SDK host application | Prompts, callbacks, traces, tools, returned artifacts | In-process Python | Host application is trusted; its network, storage and custom code are outside managed CLI policy |
 
