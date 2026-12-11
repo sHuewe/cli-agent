@@ -225,11 +225,15 @@ and their environment. See [flow-python-script.md](flow-python-script.md).
 
 Optional OpenTelemetry tracing is disabled by default, uses a separately
 installed extra and only permits loopback collector URLs. It exports
-operational metadata, not prompt text or raw tool inputs/outputs. It can
-currently be enabled in user/project configuration; it is not yet subject
-to a separate administrative enable/deny switch. A collector may forward
-received data independently. See [telemetry.md](telemetry.md). Treat the
-collector and dependencies as separate trust boundaries.
+operational metadata, not prompt text or raw tool inputs/outputs. Both
+machine-wide `[telemetry].enabled = true` and user/project opt-in are
+required. Denied requests do not create an exporter; the runtime continues
+without tracing. CLI, API, browser UI and Flow entry points apply this
+control before exporter initialization. SDK hosts supply their own
+explicit policy (restrictive defaults). Restart running processes when
+revoking the grant. A collector may forward received data independently.
+See [telemetry.md](telemetry.md) and [tests](../tests/test_telemetry.py).
+Treat the collector and dependencies as separate trust boundaries.
 
 ### Dependencies and regression risks
 
@@ -242,7 +246,7 @@ User/project configuration cannot define network allowlists or arbitrary externa
 - Windows: `C:\ProgramData\cli-agent\admin_config.toml`
 - Linux: `/etc/cli-agent/admin_config.toml`
 
-Without this file, model/HTTP MCP access is localhost-only; web, external stdio, external tool autoapprovals and external instruction trust are disabled. On Windows, `scripts/setup-admin-config.ps1` can configure ACLs in an elevated PowerShell. Normal users may read, but not change, policy. Trusted external server profiles are intentionally reviewed and added separately.
+Without this file, model/HTTP MCP access is localhost-only; web, external stdio, external tool autoapprovals, external instruction trust and optional telemetry export are disabled. On Windows, `scripts/setup-admin-config.ps1` can configure ACLs in an elevated PowerShell. Normal users may read, but not change, policy. Trusted external server profiles are intentionally reviewed and added separately.
 
 ## Network
 

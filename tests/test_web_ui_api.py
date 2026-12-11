@@ -464,12 +464,12 @@ def test_paused_approval_sessions_are_actionable_in_sessions_dialog():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("os_access", ["read", "write"])
-@pytest.mark.parametrize("telemetry_enabled", [False, True])
+@pytest.mark.parametrize(("telemetry_enabled", "telemetry_granted"), [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("evidence_enabled, sub_runs_enabled", [(True, True), (True, False), (False, True), (False, False)])
 @pytest.mark.parametrize("skills_mode", ["legacy", "enabled"])
 @pytest.mark.parametrize("evidence_validation_enabled", [False, True])
 async def test_cli_embedded_ui_startup_configuration_and_cleanup(
-    monkeypatch, tmp_path, os_access, telemetry_enabled, evidence_enabled, sub_runs_enabled, skills_mode,
+    monkeypatch, tmp_path, os_access, telemetry_enabled, telemetry_granted, evidence_enabled, sub_runs_enabled, skills_mode,
     evidence_validation_enabled,
 ):
     """Exercise the real --with-web-ui startup path without a networked LLM."""
@@ -595,6 +595,7 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     admin = SimpleNamespace(
         network=object(), model_credentials=(),
         web=SimpleNamespace(providers=()), mcp=object(),
+        telemetry_enabled=telemetry_granted,
     )
     await web_ui_api.run_web_ui_via_api(
         args=args, config=cfg, admin_config=admin,
@@ -620,8 +621,9 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     else:
         assert "skills" not in created[0].kwargs
         assert "initial_skills" not in created[0].kwargs
-    assert created[0].telemetry_config == cfg.telemetry
-    assert telemetry_started == [cfg.telemetry]
+    assert created[0].telemetry_config.enabled is (telemetry_enabled and telemetry_granted)
+    assert telemetry_started == [created[0].telemetry_config]
+    assert cfg.telemetry.enabled is telemetry_enabled
     assert created[0].event_callback == preapprovals[0][1].__self__.on_agent_event
     assert preapprovals[0][0] == ("safe__read",)
     assert model_calls

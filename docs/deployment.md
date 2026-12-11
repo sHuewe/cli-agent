@@ -88,6 +88,9 @@ Use the [data-flow inventory](data-flow.md) and [security control map](security-
 to scope a deployment. Select approved entry points and extensions explicitly;
 local SDK applications, trusted Flow Python scripts, external MCP processes,
 optional sandbox networking and local telemetry require their own review.
+Local telemetry is denied unless administrative `[telemetry].enabled = true`
+and user/project opt-in are both present. Leave the grant disabled in
+restricted deployments unless the collector and its egress are approved.
 
 The security architecture deliberately separates user configuration from machine-wide `admin_config.toml`.
 

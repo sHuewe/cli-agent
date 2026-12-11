@@ -53,7 +53,7 @@ Source code alone cannot satisfy the following requirements. They must be review
 ## Data and logging
 
 - [ ] Verify negotiated TLS versions and certificate validation for the exact deployed transports. Core HTTPX clients enforce TLS 1.2+ and retain the existing CA bundle; optional OTLP/gRPC, external services and subprocesses require separate review. Loopback HTTP remains an explicit exception.
-- [ ] Optional telemetry is omitted or explicitly reviewed; user/project activation and loopback collectors are part of the current trust model. Review collector forwarding and OS-level egress.
+- [ ] Keep administrative `[telemetry].enabled = false` (default) unless local tracing is explicitly approved. Omit the optional extra when unused. Review collector forwarding and OS-level egress if granted; restart existing processes after revocation.
 - [ ] Explicit session snapshots, evidence sources, temporary artifacts, logs, context dumps and Flow checkpoints are subject to project separation, retention and deletion rules.
 - [ ] Review SDK embedding, trusted Flow Python subprocesses, installed Skills and sandbox networking independently if enabled.
 

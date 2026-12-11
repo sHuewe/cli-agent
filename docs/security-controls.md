@@ -22,7 +22,7 @@ reviews are retained unchanged in [security-report-ki](security-report-ki/README
 | AI-01 | Limit prompt-injection impact | [conversation](../src/cli_agent/runtime/agent_conversation.py), [tool dispatch](../src/cli_agent/runtime/agent_tool_calls.py) | Untrusted reference separation plus deterministic authorization; granted tools can still be misused |
 | AI-02 | Support traceability and grounding | [evidence validation](evidence-source-validation.md), [state](../src/cli_agent/state/) | Source-linked findings, optional tool-free validation; not truth or final-answer guarantee |
 | LOG-01 | Minimize diagnostic content | [security logging](security.md#logging), [data lifecycle](data-flow.md#dfd-4--data-storage-and-lifecycle) | Sensitive diagnostic options off by default; OS protection, retention and integrity remain deployment tasks |
-| TEL-01 | Restrict optional tracing | [telemetry](telemetry.md), [implementation](../src/cli_agent/platform/telemetry.py) | Loopback-only metadata exporter, opt-in; current user/project enable switch, collector forwarding requires review |
+| TEL-01 | Restrict optional tracing | [telemetry](telemetry.md), [implementation](../src/cli_agent/platform/telemetry.py) | Loopback metadata exporter; [admin policy](../src/cli_agent/settings/admin_config.py) AND user opt-in required; [regression tests](../tests/test_telemetry.py); collector forwarding requires review |
 | SUP-01 | Reproducible dependency inventory | [CI and releases](ci-release.md), [lockfile](../uv.lock), [Tests workflow](../.github/workflows/tests.yml) | Locked tests, core reference SBOM, checksums; optional components and vulnerability scans require further review |
 
 The repository's [tests](../tests/) and CI artifacts provide automated

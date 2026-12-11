@@ -137,6 +137,7 @@ Exactly these six keys are accepted:
 | `model_credentials` | `list[ModelCredentialRule] \| tuple[ModelCredentialRule, ...]` | Whitelisted credential environment-variable names per model provider/host |
 | `trusted_servers` | `list[TrustedMcpServer] \| tuple[TrustedMcpServer, ...]` | Trusted MCP server definitions |
 | `web_providers` | `list[WebProviderConfig] \| tuple[WebProviderConfig, ...]` | Administrator-defined web provider connections |
+| `telemetry_enabled` | `bool` | Permit local OpenTelemetry export (default `false`); project opt-in is still required |
 
 The dataclasses `ModelCredentialRule`, `TrustedMcpServer` and
 `WebProviderConfig` come from `cli_agent.settings.admin_config`.
@@ -144,6 +145,12 @@ Host lists contain **hostnames only** (for example `"openrouter.ai"`), not
 URLs, schemes or paths. For external model API credentials, a matching
 `ModelCredentialRule(provider="openai", host="...", allowed_api_key_envs=(...))`
 is required in addition to `model_allowed_hosts`.
+
+Local tracing requires a grant from the selected SDK admin policy and an
+explicit `[telemetry].enabled = true` in the loaded project configuration.
+See [telemetry.md](telemetry.md) for the two-layer contract. The SDK's
+trusted application may choose its policy; it is not a mandatory machine-wide
+security boundary.
 
 ### `with_project_config(**overrides)`
 

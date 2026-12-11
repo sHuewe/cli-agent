@@ -740,3 +740,42 @@ def test_run_project_config_startup_path_is_sanitized(
     output = capsys.readouterr().out
     assert "Projekt-Konfiguration:" in output
     assert " (geladen)" in output
+
+
+@pytest.mark.parametrize("grant", [False, True])
+def test_interactive_cli_telemetry_requires_admin_grant(tmp_path, monkeypatch, grant):
+    from cli_agent.platform import telemetry
+    from cli_agent.settings.config import TelemetryConfig
+
+    config = AppConfig(telemetry=TelemetryConfig(enabled=True))
+    policy = AdminConfig(telemetry_enabled=grant)
+    initialized = []
+    observed = []
+
+    class FakeAgent:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            observed.append(self.telemetry_config)
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(cli_module, "load_config", lambda _path: config)
+    monkeypatch.setattr(cli_module, "load_admin_config", lambda: policy)
+    monkeypatch.setattr(cli_module, "configure_logging", lambda _config: None)
+    monkeypatch.setattr(cli_module, "create_model_client", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(cli_module, "WebContextCliAgent", FakeAgent)
+    monkeypatch.setattr(telemetry, "_tracer_for", initialized.append)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "exit")
+    args = SimpleNamespace(
+        config=None, model=None, os_access=None, approve_tool=[],
+        add_web_context=[], debug=False, workspace=tmp_path, prompt=[],
+    )
+    asyncio.run(cli_module.run(args))
+    assert len(observed) == 1
+    assert observed[0].enabled is grant
+    assert bool(initialized) is grant
+    assert config.telemetry.enabled is True

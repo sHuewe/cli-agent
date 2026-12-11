@@ -7735,7 +7735,7 @@ def test_flow_root_trace_obeys_admin_policy(tmp_path, monkeypatch, grant):
         @contextmanager
         def start_as_current_span(self, name, **kwargs):
             seen.append(name)
-            yield None
+            yield SimpleNamespace(set_attribute=lambda *_: None)
 
     initialized = []
     def make_tracer(config):

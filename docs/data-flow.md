@@ -28,7 +28,8 @@ flowchart LR
         R <--> ST[("Session / diagnostic / artifact stores")]
         R <--> MC["Local stdio MCP process"]
         R <--> SB["Optional Docker sandbox"]
-        R -.-> T["Optional loopback OTLP collector"]
+        R --> T["Optional loopback OTLP collector"]
+        P -.->|"Telemetry capability grant"| R
     end
     R <-->|"Model request / response"| L["Approved LLM endpoint"]
     R <-->|"JSON-RPC over HTTP(S)"| M["Approved HTTP MCP host"]
@@ -181,7 +182,7 @@ cryptographic erasure or cross-project OS isolation guarantee is provided.
 | Agent to explicit session snapshot | Dialogue, evidence, referenced source payloads | Workspace `.cli-agent/sessions` | Explicit API save; bounded/validated format; not an encrypted vault |
 | Agent to logs/dumps | Diagnostics; optional model and tool content | Local files | Content logging/dumps off by default; OS access and retention remain operator tasks |
 | Agent to artifact store | Intermediate data, explicit publications | Temporary files or memory, explicit output paths | Registered artifacts and bounded transfers; lifecycle and retention vary |
-| Agent to OTLP collector | Operational metadata, names, duration, status, token counts | Optional loopback OTLP/gRPC | User/project opt-in, separate extra; collector forwarding outside runtime control |
+| Agent to OTLP collector | Operational metadata, names, duration, status, token counts | Optional loopback OTLP/gRPC | Admin grant AND user/project opt-in, separate extra; disabled before exporter initialization; collector forwarding outside runtime control |
 | SDK host application | Prompts, callbacks, traces, tools, returned artifacts | In-process Python | Host application is trusted; its network, storage and custom code are outside managed CLI policy |
 
 ## Deployment review

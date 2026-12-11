@@ -1,6 +1,6 @@
 # OpenTelemetry and Jaeger
 
-Tracing is **opt-in** and does not modify the agent's event stream, prompts or
+Tracing requires **both administrative authorization and user/project opt-in** and does not modify the agent's event stream, prompts or
 tool approval behavior. The OTLP gRPC exporter sends metadata-only traces to a local
 collector (Jaeger, Tempo, or an OpenTelemetry Collector).
 
@@ -10,7 +10,22 @@ Install the extra:
 pip install 'cli-agent[telemetry]'
 ```
 
-Enable it in the user `config.toml` (or trusted workspace project configuration):
+## Administrative authorization
+
+In the protected machine-wide `admin_config.toml`, an administrator must
+explicitly grant the capability:
+
+```toml
+[telemetry]
+enabled = true
+```
+
+The default is false, including when the file or section is absent. The
+Windows setup script generates a disabled policy. Unknown telemetry policy
+options or non-Boolean values are rejected. This grant alone does not
+initialize an exporter.
+
+Then enable tracing in the user `config.toml` (or workspace project configuration):
 
 ```toml
 [telemetry]
@@ -19,6 +34,28 @@ service_name = "cli-agent"
 otlp_endpoint = "http://127.0.0.1:4317"
 sample_rate = 1.0
 ```
+
+| Admin grant | User/project request | Effective export |
+| --- | --- | --- |
+| Missing / false | Any | Disabled |
+| True | Missing / false | Disabled |
+| True | True | Enabled (local collector only) |
+
+A denied user request produces a warning and continues without tracing;
+the optional SDK is not imported or initialized on that path. The
+effective configuration is selected before exporter creation for CLI
+(interactive and one-shot), local API/browser UI, Flow Runner (including
+its outer scope and individual agent steps), and SDK agent preparation.
+Policy is evaluated at startup/agent creation, not continuously monitored;
+restart existing CLI/API/Flow/SDK processes after revoking authorization.
+
+The Python SDK is a trusted host application interface rather than a
+mandatory machine-wide policy boundary. Its default policy denies tracing.
+It can explicitly load the machine-wide policy with
+`with_admin_config()` or select a trusted application policy with
+`with_admin_config(telemetry_enabled=True)`. The project configuration must
+still request tracing. This does not control arbitrary Python code or
+third-party exporters in the host process.
 
 Run Jaeger locally with its OTLP gRPC receiver (4317) and UI (16686). For
 example, with a local Docker daemon:
@@ -39,15 +76,16 @@ iterations have their own spans, and exceptions are marked as failures.
 
 ## Data protection
 
-Tracing is disabled unless explicitly enabled. No prompt text, model messages,
+Tracing is disabled unless explicitly authorized and requested. No prompt text, model messages,
 tool arguments, tool results, user file paths, credentials, or raw exception
 messages are exported. Service, model, phase, tool/server names, step IDs,
 iteration counts, durations, status and provider-reported token usage may be
 included. Treat service/step/tool names as operational metadata.
 
 The configured endpoint must be a loopback HTTP(S) URL; user/project settings
-cannot redirect telemetry to an external host. Do not publicly expose the
-collector UI or ingestion port. The exporter uses bounded batch queues and
+cannot configure a remote collector URL. Collector forwarding, process-level
+network configuration and third-party communication remain outside this
+application control. Do not publicly expose the collector UI or ingestion port. The exporter uses bounded batch queues and
 does not affect tool authorization or model-visible messages.
 
 cli-agent creates its own local OpenTelemetry tracer providers, keyed by

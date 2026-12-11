@@ -29,6 +29,8 @@ dump_llm_context = false
 
 # Optional local OpenTelemetry/Jaeger tracing. Install cli-agent[telemetry].
 # Only local loopback collector endpoints are permitted.
+# Requires an explicit [telemetry] enabled = true grant in admin_config.toml.
+# Without that grant, this request is ignored and no exporter starts.
 # [telemetry]
 # enabled = true
 # service_name = "cli-agent"
