@@ -121,7 +121,7 @@ create a GitHub Release or publish on tag creation.
 
 The workflow may be started manually through `workflow_dispatch`, with a boolean `publish` parameter defaulting to `false`.
 
-The publish job executes only when `publish = true`, the workflow was explicitly started from the `main` branch, and test/package jobs passed. A manual run from a feature branch or tag cannot publish production packages.
+The publish job executes only when `publish = true`, the workflow was explicitly started from the `main` branch, and test/package and dependency-audit jobs passed. A manual run from a feature branch or tag cannot publish production packages.
 
 Publishing additionally uses the GitHub Environment `package-publish`. For production it should be protected in repository settings, e.g. with required reviewers and restrictions to `main`.
 
@@ -157,8 +157,9 @@ The Tests workflow reproducibly builds candidates from a specific commit,
 and provides a manual, main-only publishing job. Permanent GitHub Release
 assets exist, but automatic tag-based release creation, PyPI Trusted
 Publishing and artifact signing are not implemented by this workflow.
-Automated Python dependency vulnerability scans are included as described above. Do not equate checksums with authenticity
-or lockfile consistency with a vulnerability assessment.
+Automated Python dependency vulnerability scans are included as described above.
+Do not equate checksums with authenticity or lockfile consistency with a
+vulnerability assessment.
 
 The package job's SBOM covers its Windows/Python 3.11 core reference
 environment; optional Web UI, RAG and telemetry dependencies and external
