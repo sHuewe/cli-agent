@@ -91,6 +91,7 @@ async def run_web_ui_via_api(
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
             planning_enabled=config.agent.planning_enabled,
             max_planning_tool_calls=config.agent.max_planning_tool_calls,
+            max_additional_knowledge_calls=config.agent.max_additional_knowledge_calls,
             system_prompt=system_prompt,
             evidence_enabled=config.agent.evidence_enabled,
             evidence_validation_enabled=config.agent.evidence_validation_enabled,

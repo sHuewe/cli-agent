@@ -188,3 +188,10 @@ The default OKF tool budget is 25 calls per Knowledge invocation. The default
 additional Knowledge limit is five per user request (initial retrieval plus
 up to five focused follow-ups). Explicit overrides remain supported; the
 main-loop tool budget and Chroma-specific limits are unchanged.
+
+Configure the additional Knowledge limit under `[agent]` in user `config.toml`
+or workspace `.cli-agent/project.toml`, e.g. `max_additional_knowledge_calls = 10`.
+The default is five; zero disables additional retrievals. With planning enabled,
+this is the shared total budget for Planning and Main. With planning disabled,
+the automatic initial Knowledge invocation remains separate. An explicit SDK
+`max_additional_knowledge_calls` override takes precedence over loaded config.

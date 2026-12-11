@@ -765,6 +765,7 @@ async def run(args: argparse.Namespace) -> None:
         mcp_tool_timeout=config.agent.mcp_tool_timeout,
         planning_enabled=config.agent.planning_enabled,
         max_planning_tool_calls=config.agent.max_planning_tool_calls,
+        max_additional_knowledge_calls=config.agent.max_additional_knowledge_calls,
         system_prompt=project_system_prompt,
         evidence_enabled=config.agent.evidence_enabled,
         **({"evidence_validation_enabled": True} if config.agent.evidence_validation_enabled else {}),

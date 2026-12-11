@@ -1326,3 +1326,35 @@ def test_sdk_planning_project_options_reach_runtime(tmp_path):
     assert captured["max_planning_tool_calls"] == 3
     with pytest.raises(ValueError, match="agent.planning_enabled"):
         AgentBuilder().with_project_config(planning_enabled="true")
+
+
+@pytest.mark.parametrize("override,expected", [(None, 10), (0, 0), (3, 3)])
+def test_sdk_additional_knowledge_limit_uses_config_unless_overridden(tmp_path, override, expected):
+    from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, prepare_agent
+    from cli_agent.settings.admin_config import AdminConfig
+
+    path = tmp_path / "config.toml"
+    path.write_text("[agent]\nmax_additional_knowledge_calls = 10\n", encoding="utf-8")
+    built = AgentBuilder().with_project_config(
+        path=path, workspace=tmp_path, max_additional_knowledge_calls=override,
+    ).build()
+    assert built._config.agent.max_additional_knowledge_calls == 10
+    captured = {}
+
+    class FakeAgent:
+        def __init__(self, _workspace, _client, _servers, **kwargs):
+            captured.update(kwargs)
+
+    deps = ExecutionDependencies(
+        configure_logging=lambda *_: None,
+        create_model_client=lambda *_a, **_k: object(),
+        agent_type=FakeAgent,
+    )
+    prepare_agent(
+        OneShotRunOptions(
+            workspace=tmp_path, prompt="test", config_file=path,
+            max_additional_knowledge_calls=built._options.get("max_additional_knowledge_calls"),
+        ),
+        dependencies=deps, project_config=built._config, admin_config=AdminConfig(),
+    )
+    assert captured["max_additional_knowledge_calls"] == expected

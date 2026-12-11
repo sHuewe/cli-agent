@@ -143,6 +143,7 @@ initial Knowledge run. SDK callers can also set
 [agent]
 planning_enabled = true
 max_planning_tool_calls = 10
+max_additional_knowledge_calls = 5
 ```
 
 When disabled (the default), the existing initial Knowledge invocation receives
@@ -175,3 +176,12 @@ SDK: `with_project_config(planning_enabled=True, max_planning_tool_calls=10)`.
 The SDK reports model events with phase `planning` and Knowledge trace origin
  `planning`; the authenticated Web UI exposes the latest preparation model
  context separately. Context dumps use `planning_*.json`.
+
+The `[agent].max_additional_knowledge_calls` setting is also available in the
+user `config.toml` and the workspace `.cli-agent/project.toml`. The project
+overrides the user value under the normal configuration merge. It accepts a
+nonnegative integer, default `5`. An explicit SDK run override takes precedence
+over the loaded configuration; omitted or `None` uses its value. SDK configurations
+remain explicitly selected (no implicit workspace overlay). Zero disables
+additional Knowledge calls; with planning enabled it disables all Knowledge
+retrievals, since the broad initial retrieval is replaced by the planner.
