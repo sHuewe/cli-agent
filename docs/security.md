@@ -246,12 +246,24 @@ Without this file, model/HTTP MCP access is localhost-only; web, external stdio,
 
 ## Network
 
-Non-loopback HTTP destinations require HTTPS. The policy does not yet
-establish a single explicitly configured TLS minimum across every supported
-transport. Verify TLS versions and certificate handling for the actual
-model, MCP, web, embedding and optional service transports. The application
-allowlists do not replace OS/network egress controls and do not constrain
-arbitrary third-party Python code or external processes.
+Non-loopback HTTP destinations require HTTPS. All core HTTPX transports
+(OpenAI-compatible and Ollama model clients, HTTP MCP, web/Confluence
+retrieval and embedding providers) use
+[`create_tls_context()`](../src/cli_agent/security/tls.py), which explicitly
+requires TLS 1.2 or newer and retains certificate and hostname verification.
+The existing certifi CA bundle and `trust_env=False` semantics are retained;
+TLS 1.3 remains available. No user setting can lower this floor. Plain HTTP
+on approved loopback hosts (`localhost`, `127.0.0.1`, `::1`) is unchanged.
+The optional loopback OTLP/gRPC exporter uses a separate TLS implementation,
+not this HTTPX context. Local API/UI HTTP, external subprocesses, SDK host
+code, third-party libraries and container networking are not covered by
+this transport guarantee. The application allowlists do not replace OS
+and network egress controls.
+
+[Transport tests](../tests/test_tls.py) exercise real in-memory TLS
+handshakes, legacy-protocol rejection, certificate/hostname verification
+and supported protocol negotiation. [Network policy tests](../tests/test_network_policy.py)
+cover the unchanged loopback exception.
 
 URLs use exact admin-allowlisted hosts. Remote hosts require HTTPS; HTTP is permitted only for local hosts. HTTP clients do not follow redirects automatically (web redirects are revalidated) and use `trust_env=False`.
 

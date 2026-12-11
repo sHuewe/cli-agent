@@ -30,6 +30,7 @@ from cli_agent.security.mcp_limits import (
 )
 from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata
 from cli_agent.security.network_policy import validate_http_url
+from cli_agent.security.tls import create_tls_context
 from cli_agent.platform.workspace_access import (
     WORKSPACE_ACCESS_ENV,
     WORKSPACE_DIRECTORY_ENV,
@@ -550,6 +551,7 @@ class McpLifecycleMixin:
                     headers=headers,
                     follow_redirects=False,
                     trust_env=False,
+                    verify=create_tls_context(),
                 )
             )
             connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection

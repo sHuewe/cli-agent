@@ -21,6 +21,7 @@ from cli_agent.models.model_http import (
     is_retryable_provider_error,
 )
 from cli_agent.security.network_policy import LOCAL_HOSTS, validate_http_url
+from cli_agent.security.tls import create_tls_context
 
 
 MAX_HTTP_ERROR_DETAIL_CHARS = 4_000
@@ -259,6 +260,7 @@ class OpenAIClient:
                 timeout=self.timeout,
                 follow_redirects=False,
                 trust_env=False,
+                verify=create_tls_context(),
             ) as client:
                 async with client.stream(
                     "POST",

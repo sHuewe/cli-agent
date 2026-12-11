@@ -35,9 +35,11 @@ flowchart LR
     R <-->|"Reference retrieval"| H["Approved web / embedding services"]
 ```
 
-Model, HTTP MCP and web host policies are distinct. Embedding, third-party
-components, local IPC and optional telemetry require their own transport
-review. The SDK's host application selects its policy; it is not constrained
+Model, HTTP MCP and web host policies are distinct. Core HTTPX model,
+HTTP MCP, web/Confluence and embedding requests use a shared TLS 1.2+
+context with certificate and hostname verification when using HTTPS.
+Approved loopback HTTP remains unchanged. Third-party components, local
+IPC and optional OTLP/gRPC telemetry require their own transport review. The SDK's host application selects its policy; it is not constrained
 by the managed entry-point policy simply because it uses the same runtime.
 A remote service may itself retain or forward data outside the runtime's
 control.
@@ -164,7 +166,7 @@ cryptographic erasure or cross-project OS isolation guarantee is provided.
 | Flow | Data | Transport / storage | Enforcement and limitations |
 | --- | --- | --- | --- |
 | User / UI / API to agent | Prompts, answers, approval decisions, session operations | CLI in process; local HTTP/streaming API | Loopback API security and session lifecycle; host access controls |
-| Agent to LLM | System instructions, dialogue, selected context, tool definitions/results, model metadata | HTTP(S) | Model host allowlist; non-loopback HTTPS; endpoint retention and exact TLS properties deployment-dependent |
+| Agent to LLM | System instructions, dialogue, selected context, tool definitions/results, model metadata | HTTP(S) | Model host allowlist; non-loopback HTTPS with TLS 1.2+; endpoint retention deployment-dependent |
 | Agent to validation model | Finding, cited snapshots, active Skill instructions | Same configured model transport | Optional, tool-free, bounded; may expose sensitive source text |
 | Agent to HTTP MCP | Tool metadata, arguments, results | Streamable HTTP / JSON-RPC | Host allowlist, identity-bound privileged profiles and approvals; MCP server's own permissions independent |
 | Agent to stdio MCP | Tool metadata, arguments, results | Child-process stdio / JSON-RPC | Admin launch profile and environment; not a process sandbox |

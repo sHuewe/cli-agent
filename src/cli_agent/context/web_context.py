@@ -14,6 +14,7 @@ from trafilatura import bare_extraction
 
 from cli_agent.settings.admin_config import WebProviderConfig
 from cli_agent.security.network_policy import validate_http_url
+from cli_agent.security.tls import create_tls_context
 
 MAX_WEB_RESPONSE_BYTES = 5_000_000
 MAX_WEB_CONTEXT_CHARS = 500_000
@@ -288,6 +289,7 @@ async def _confluence_get_json(
         follow_redirects=False,
         timeout=timeout,
         trust_env=False,
+        verify=create_tls_context(),
     ) as client:
         async with client.stream(
             "GET",
@@ -433,6 +435,7 @@ async def fetch_web_context(
         max_redirects=MAX_WEB_REDIRECTS,
         timeout=timeout,
         trust_env=False,
+        verify=create_tls_context(),
     ) as client:
         current_url = requested_url
         for redirect_count in range(MAX_WEB_REDIRECTS + 1):
