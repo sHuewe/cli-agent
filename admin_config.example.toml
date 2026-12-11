@@ -7,6 +7,11 @@ model_allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 mcp_allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 web_allowed_hosts = []
 
+# Capability grant only; users must separately opt in to local tracing.
+# Missing or false denies export even when user/project telemetry is enabled.
+[telemetry]
+enabled = false
+
 # Authenticated web providers are configured exclusively in this machine-wide
 # policy. The secret itself is never stored here: token_env names the process
 # environment variable that contains the user's Confluence Personal Access Token.

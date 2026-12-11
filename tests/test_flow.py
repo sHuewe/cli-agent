@@ -7711,3 +7711,49 @@ def test_flow_telemetry_respects_workspace_override_for_explicit_config(
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
     assert traced == [("configure", False), ("scope", False)]
+
+
+@pytest.mark.parametrize("grant", [False, True])
+def test_flow_root_trace_obeys_admin_policy(tmp_path, monkeypatch, grant):
+    from cli_agent.settings.admin_config import AdminConfig
+    from cli_agent.platform import telemetry
+    from cli_agent.platform.execution import ExecutionDependencies
+    from contextlib import contextmanager
+
+    _write_config(tmp_path / "config.toml")
+    with (tmp_path / "config.toml").open("a", encoding="utf-8") as handle:
+        handle.write("\n[telemetry]\nenabled = true\n")
+    (tmp_path / "prompt.md").write_text("test", encoding="utf-8")
+    (tmp_path / "flow.toml").write_text(
+        'version = 1\nconfig = "config.toml"\n'
+        '[[steps]]\nid = "one"\nprompt_file = "prompt.md"\n',
+        encoding="utf-8",
+    )
+    seen = []
+
+    class Tracer:
+        @contextmanager
+        def start_as_current_span(self, name, **kwargs):
+            seen.append(name)
+            yield None
+
+    initialized = []
+    def make_tracer(config):
+        initialized.append(config)
+        return Tracer()
+
+    monkeypatch.setattr(telemetry, "_tracer_for", make_tracer)
+
+    async def fake_run_once(options, *, dependencies=None):
+        return SimpleNamespace(answer="done", web_context_statuses=())
+
+    monkeypatch.setattr(flow_module, "run_once", fake_run_once)
+    definition = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
+    asyncio.run(run_flow(
+        definition, workspace=tmp_path,
+        dependencies=ExecutionDependencies(
+            load_admin_config=lambda: AdminConfig(telemetry_enabled=grant),
+        ),
+    ))
+    assert bool(initialized) is grant
+    assert bool(seen) is grant

@@ -58,7 +58,7 @@ from cli_agent.platform.logging_setup import configure_logging
 from cli_agent.models.model import ModelRetryPolicy
 from cli_agent.platform.telemetry import (
     trace_flow_step, trace_flow_operation, trace_flow_invocation,
-    configure_telemetry, telemetry_scope,
+    configure_telemetry, effective_telemetry, telemetry_scope,
 )
 from cli_agent.settings.config import TelemetryConfig
 from cli_agent.settings.project_config import MAX_SYSTEM_PROMPT_BYTES
@@ -7466,6 +7466,8 @@ async def run_flow(
             else deps.load_config(selected_path)
         )
         flow_telemetry = getattr(selected_config, "telemetry", TelemetryConfig())
+        if flow_telemetry.enabled:
+            flow_telemetry = effective_telemetry(flow_telemetry, deps.load_admin_config())
         configure_telemetry(flow_telemetry)
     cache = {_filesystem_path_key(flow.source): flow}
     validation_budget = _SubflowTraversalBudget()

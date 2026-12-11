@@ -749,8 +749,9 @@ async def run(args: argparse.Namespace) -> None:
         return
 
     configure_logging(config.logging)
-    from cli_agent.platform.telemetry import configure_telemetry
-    configure_telemetry(config.telemetry)
+    from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
+    telemetry_config = effective_telemetry(config.telemetry, admin_config)
+    configure_telemetry(telemetry_config)
     model_client = create_model_client(
         config.model,
         network=admin_config.network,
@@ -787,7 +788,7 @@ async def run(args: argparse.Namespace) -> None:
         **({"skills": config.skills, "initial_skills": tuple(getattr(args, "skill", ()) or ())}
            if config.skills.enabled or getattr(args, "skill", ()) else {}),
     )
-    agent.telemetry_config = config.telemetry
+    agent.telemetry_config = telemetry_config
 
     async with agent:
         for url in getattr(args, "add_web_context", ()):

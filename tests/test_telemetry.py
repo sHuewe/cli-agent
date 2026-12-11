@@ -248,3 +248,40 @@ def test_flow_tracing_does_not_export_dynamic_namespaces_or_item_ids(monkeypatch
     assert "ABC123" not in repr(recorded)
     assert ("step_id", "static-step") in recorded
     assert ("flow_name", "nested.toml") in recorded
+
+
+@pytest.mark.parametrize("grant", [False, True])
+@pytest.mark.parametrize("requested", [False, True])
+def test_administrative_telemetry_intersection(monkeypatch, grant, requested):
+    from cli_agent.settings.admin_config import AdminConfig
+
+    requested_config = TelemetryConfig(enabled=requested)
+    effective = telemetry.effective_telemetry(
+        requested_config, AdminConfig(telemetry_enabled=grant),
+    )
+    tracer = _FakeTracer()
+    initialized = []
+
+    def make_tracer(config):
+        initialized.append(config)
+        return tracer
+
+    monkeypatch.setattr(telemetry, "_tracer_for", make_tracer)
+    telemetry.configure_telemetry(effective)
+    with telemetry.telemetry_scope(effective):
+        with telemetry.span("test") as current:
+            assert (current is not None) is (grant and requested)
+    assert bool(initialized) is (grant and requested)
+    assert bool(tracer.events) is (grant and requested)
+    assert effective.enabled is (grant and requested)
+    assert requested_config.enabled is requested
+
+
+def test_absent_or_malformed_programmatic_grant_denies():
+    from types import SimpleNamespace
+
+    for policy in (object(), SimpleNamespace(telemetry_enabled=1),
+                   SimpleNamespace(telemetry_enabled="true")):
+        assert not telemetry.effective_telemetry(
+            TelemetryConfig(enabled=True), policy,
+        ).enabled

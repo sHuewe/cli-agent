@@ -1358,3 +1358,12 @@ def test_sdk_additional_knowledge_limit_uses_config_unless_overridden(tmp_path, 
         dependencies=deps, project_config=built._config, admin_config=AdminConfig(),
     )
     assert captured["max_additional_knowledge_calls"] == expected
+
+
+def test_sdk_telemetry_admin_override_is_explicit_and_boolean():
+    assert not AgentBuilder().build()._policy.telemetry_enabled
+    assert AgentBuilder().with_admin_config(telemetry_enabled=True).build()._policy.telemetry_enabled
+    with pytest.raises(ValueError, match="telemetry_enabled"):
+        AgentBuilder().with_admin_config(telemetry_enabled=1)
+    with pytest.raises(TypeError):
+        AgentBuilder().with_project_config(telemetry_enabled=True)

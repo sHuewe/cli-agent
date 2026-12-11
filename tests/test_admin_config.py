@@ -19,6 +19,7 @@ def test_admin_config_defaults_are_restrictive(tmp_path: Path) -> None:
     assert config.network.web_allowed_hosts == ()
     assert config.model_credentials == ()
     assert config.mcp.trusted_servers == ()
+    assert config.telemetry_enabled is False
 
 
 def test_windows_admin_config_path_ignores_programdata_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,4 +418,29 @@ command = {json.dumps(executable)}
     )
 
     with pytest.raises(ValueError, match="CLI_AGENT_WORKSPACE_DIRECTORY"):
+        load_admin_config(path)
+
+
+@pytest.mark.parametrize(("body", "enabled"), [
+    ("", False),
+    ("[telemetry]\n", False),
+    ("[telemetry]\nenabled = false\n", False),
+    ("[telemetry]\nenabled = true\n", True),
+])
+def test_admin_telemetry_grant(tmp_path, body, enabled):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    assert load_admin_config(path).telemetry_enabled is enabled
+
+
+@pytest.mark.parametrize("body", [
+    "telemetry = true",
+    '[telemetry]\nenabled = "true"',
+    "[telemetry]\nenabled = 1",
+    "[telemetry]\nunknown = true",
+])
+def test_invalid_admin_telemetry_fails_closed(tmp_path, body):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match="telemetry"):
         load_admin_config(path)
