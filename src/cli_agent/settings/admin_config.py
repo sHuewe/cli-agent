@@ -136,6 +136,7 @@ class AdminConfig:
     telemetry_enabled: bool = False
     security_audit_enabled: bool = False
     security_audit_revision: str = "unspecified"
+    minimum_output_ai_label: str = "none"
 
 
 def default_admin_config_file() -> Path:
@@ -471,6 +472,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     if len(names) != len(set(names)):
         raise ValueError("[[mcp.trusted_servers]].name darf nicht doppelt vorkommen.")
 
+    from cli_agent.settings.output_labels import parse_output_policy
     audit_enabled, audit_revision = _parse_security_audit_policy(values.get("security_audit", {}))
     return AdminConfig(
         network=network,
@@ -481,4 +483,5 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         telemetry_enabled=_parse_telemetry_policy(values.get("telemetry", {})),
         security_audit_enabled=audit_enabled,
         security_audit_revision=audit_revision,
+        minimum_output_ai_label=parse_output_policy(values.get("output", {}), "minimum_ai_label"),
     )

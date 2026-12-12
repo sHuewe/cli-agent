@@ -72,7 +72,8 @@ async def run_web_ui_via_api(
             McpServerConfig(name="os", config={"allow_write_files": True}),
             protected_paths=(config_file, *exclusions),
             mutation_protected_paths=tuple(
-                item.source_path for item in file_contexts
+                [item.source_path for item in file_contexts]
+                + list(getattr(output_target, "label_protected_paths", ()))
             ),
         )
         if args.os_access == "write" else None

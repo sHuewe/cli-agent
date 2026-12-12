@@ -103,6 +103,7 @@ class OneShotRunOptions:
     skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
+    ai_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,7 @@ class ConversationRunOptions:
     skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
+    ai_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -608,6 +610,33 @@ def prepare_agent(
                 config, okf=replace(config.okf, repository=str(workspace / repository)),
             )
     config = apply_model_override(config, model=options.model)
+    if options.prepared_file_contexts or options.prepared_output_target is not None:
+        if options.context_files or options.output is not None:
+            raise ValueError(
+                "Prepared file options must not be provided together with "
+                "context_files/output."
+            )
+        file_contexts = options.prepared_file_contexts
+        output_target = options.prepared_output_target
+    else:
+        file_contexts, _, output_target = prepare_file_options(
+            workspace,
+            context_files=options.context_files,
+            prompt_file=None,
+            output=options.output,
+            overwrite_output=options.overwrite_output,
+        )
+
+    if output_target is not None:
+        from cli_agent.settings.output_labels import effective_mode
+        mode = effective_mode(getattr(config, "output_ai_label", "none"),
+                              getattr(policy, "minimum_output_ai_label", "none"), options.ai_label)
+        output_target.configure_ai_label(workspace, mode=mode, model=config.model.model,
+            provider=config.model.provider, response_format=response_format,
+            protected_paths=(*options.mutation_protected_paths, *(item.source_path for item in file_contexts)))
+        if output_target.label_protected_paths:
+            options = replace(options, mutation_protected_paths=tuple(dict.fromkeys(
+                (*options.mutation_protected_paths, *output_target.label_protected_paths))))
     config = apply_workspace_access_override(
         config,
         workspace_access=options.workspace_access,
@@ -661,22 +690,6 @@ def prepare_agent(
             servers.append(server)
         config = replace(config, mcp_servers=tuple(servers))
 
-    if options.prepared_file_contexts or options.prepared_output_target is not None:
-        if options.context_files or options.output is not None:
-            raise ValueError(
-                "Prepared file options must not be provided together with "
-                "context_files/output."
-            )
-        file_contexts = options.prepared_file_contexts
-        output_target = options.prepared_output_target
-    else:
-        file_contexts, _, output_target = prepare_file_options(
-            workspace,
-            context_files=options.context_files,
-            prompt_file=None,
-            output=options.output,
-            overwrite_output=options.overwrite_output,
-        )
 
     deps.configure_logging(config.logging)
     config = replace(config, telemetry=effective_telemetry(config.telemetry, policy))
