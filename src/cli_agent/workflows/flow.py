@@ -5063,18 +5063,21 @@ def validate_flow(
                           admin_config_loader=admin_config_loader, _cache=cache,
                           delete_invalid_checkpoints=delete_invalid_checkpoints)
             reserved = _collect_reserved_flow_input_paths(flow, workspace=resolved_workspace, cache=cache)
-            _capture_run_start_snapshots(workspace=resolved_workspace, root_flow=flow, cache=cache,
-                                         reserved_inputs=reserved, flow_input=inputs,
-                                         compact_markers=compact_checkpoints.snapshot_markers(resolved_workspace)
-                                         if any(not entry.retain_intermediate for entry in cache.values()) else None,
-                                         delete_invalid_checkpoints=delete_invalid_checkpoints)
+            compact_markers = (
+                compact_checkpoints.snapshot_markers(resolved_workspace)
+                if any(not entry.retain_intermediate for entry in cache.values()) else None
+            )
+            snapshots, _ = _capture_run_start_snapshots(
+                workspace=resolved_workspace, root_flow=flow, cache=cache,
+                reserved_inputs=reserved, flow_input=inputs,
+                compact_markers=compact_markers,
+                delete_invalid_checkpoints=delete_invalid_checkpoints,
+            )
             _preflight_concrete_invocation_outputs(
                 flow, workspace=resolved_workspace, flow_input=inputs,
                 cache=cache, reserved_inputs=reserved, claimed_outputs={},
                 namespace="", budget=_SubflowTraversalBudget(),
-                compact_markers=compact_checkpoints.snapshot_markers(resolved_workspace)
-                if any(not entry.retain_intermediate for entry in cache.values()) else None,
-                delete_invalid_checkpoints=delete_invalid_checkpoints,
+                run_start_snapshots=snapshots, compact_markers=compact_markers,
             )
         finally:
             invocation.current_identity.reset(token)
