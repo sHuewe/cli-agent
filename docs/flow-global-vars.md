@@ -46,7 +46,7 @@ The `english` step receives `en` for `{{var:language}}`; other steps still use `
 
 ## Root invocation inputs
 
-Reusable flows should declare `inputs = [...]` and reference `${input.name}` in permitted dynamic fields, or in `[steps.vars]` for prompt substitution. `--input-file` reads a TOML/JSON object within the workspace; repeated `--input name=value` provides string overrides. This is separate from static `[vars]`; neither input source changes the declared capabilities, flow root or workspace. See [reusable flows](flow.md#reusable-flow-definitions).
+Reusable flows should declare `inputs = [...]` and reference `${input.name}` in permitted dynamic fields, or in `[steps.vars]` for prompt substitution. `--input-file` reads a TOML/JSON object within the workspace; repeated `--input name=value` provides string overrides and `--input-json name=JSON` supplies typed overrides. Optional `[input_defaults]` applies to root calls; file entries override defaults and CLI entries override both. This is separate from static `[vars]`; no input source changes the declared capabilities, flow root or workspace. See [reusable flows](flow.md#reusable-flow-definitions).
 
 ## Static values
 

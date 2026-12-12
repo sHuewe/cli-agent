@@ -1,35 +1,32 @@
-"""Root inputs and ordinary checkpoint provenance for reusable flows."""
+"""Root input resolution and compact checkpoint invocation identity."""
 from __future__ import annotations
 
 import contextvars
 import copy
 import hashlib
 import json
-import os
-import stat
-import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
 
-from cli_agent.context.file_context import read_existing_output_text
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
 from cli_agent.workflows.flow_compact_checkpoints import _typed_identity_value
 
 MAX_INPUT_BYTES = 1_000_000
 MAX_INPUT_DEPTH = 32
 MAX_INPUT_NODES = 100_000
-MAX_OUTPUT_BYTES = 100_000_000
-DIRECTORY = ".cli-agent/flow-input-checkpoints"
 current_identity: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "flow_root_invocation_identity", default=None,
 )
 
 
-def validate_inputs(names: tuple[str, ...], values: dict[str, Any] | None) -> dict[str, Any]:
+def validate_inputs(
+    names: tuple[str, ...], values: dict[str, Any] | None,
+    *, defaults: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     values = {} if values is None else values
     if not isinstance(values, dict) or not all(type(key) is str for key in values):
         raise ValueError("Root flow inputs must be an object with string keys.")
+    values = {**(defaults or {}), **values}
     missing, unknown = set(names) - set(values), set(values) - set(names)
     if missing or unknown:
         raise ValueError(
@@ -60,7 +57,32 @@ def validate_inputs(names: tuple[str, ...], values: dict[str, Any] | None) -> di
     return copy.deepcopy(values)
 
 
-def load_inputs(path: Path | None, overrides: list[str]) -> dict[str, Any]:
+def validate_defaults(names: tuple[str, ...], defaults: Any) -> dict[str, Any]:
+    """Validate a partial set of literal defaults at definition load time."""
+    if not isinstance(defaults, dict) or not all(type(key) is str for key in defaults):
+        raise ValueError("input_defaults must be a table with string keys.")
+    unknown = set(defaults) - set(names)
+    if unknown:
+        raise ValueError("Unknown input_defaults: " + ", ".join(sorted(unknown)))
+    return validate_inputs(tuple(defaults), defaults)
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate input key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> Any:
+    raise ValueError(f"Invalid JSON input constant: {value}")
+
+
+def load_inputs(
+    path: Path | None, overrides: list[str], json_overrides: list[str] | None = None,
+) -> dict[str, Any]:
     values: dict[str, Any] = {}
     if path is not None:
         if not path.is_file():
@@ -69,28 +91,27 @@ def load_inputs(path: Path | None, overrides: list[str]) -> dict[str, Any]:
             raw = handle.read(MAX_INPUT_BYTES + 1)
         if len(raw) > MAX_INPUT_BYTES:
             raise ValueError("Flow input file exceeds size limit.")
-        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-            result: dict[str, Any] = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError(f"Duplicate input key: {key}")
-                result[key] = value
-            return result
         if path.suffix.lower() == ".toml":
             values = tomllib.loads(raw.decode("utf-8"))
         elif path.suffix.lower() == ".json":
-            values = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+            values = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_reject_constant)
         else:
             raise ValueError("Flow input file must be TOML or JSON.")
         if not isinstance(values, dict):
             raise ValueError("Flow input file must contain an object.")
     seen: set[str] = set()
-    for entry in overrides:
-        name, sep, value = entry.partition("=")
-        if not sep or not name or name in seen:
-            raise ValueError("Each --input must be a unique NAME=VALUE.")
-        seen.add(name)
-        values[name] = value
+    for typed, entries in ((False, overrides), (True, json_overrides or [])):
+        for entry in entries:
+            name, sep, value = entry.partition("=")
+            if not sep or not name or name in seen:
+                raise ValueError("Each --input/--input-json must be a unique NAME=VALUE.")
+            seen.add(name)
+            if typed:
+                if len(value.encode("utf-8")) > MAX_INPUT_BYTES:
+                    raise ValueError("JSON input exceeds size limit.")
+                values[name] = json.loads(value, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+            else:
+                values[name] = value
     return values
 
 
@@ -99,67 +120,3 @@ def identity(source: Path, root: Path | None, workspace: Path, inputs: dict[str,
         return None
     payload = [str(root or workspace), str(source), _typed_identity_value(inputs)]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
-
-
-def _marker(workspace: Path, output: Path, *, create: bool) -> Path:
-    relative = output.relative_to(workspace).as_posix()
-    # Windows path aliases must address the same marker.
-    key = hashlib.sha256(os.path.normcase(relative).encode("utf-8")).hexdigest()
-    current = workspace
-    for part in Path(DIRECTORY).parts:
-        current /= part
-        if path_entry_is_symlink_or_reparse(current):
-            raise ValueError("Unsafe flow input checkpoint directory.")
-        if create:
-            current.mkdir(exist_ok=True)
-        if current.exists() and not current.is_dir():
-            raise ValueError("Invalid flow input checkpoint directory.")
-    path = current / (key + ".json")
-    if path_entry_is_symlink_or_reparse(path):
-        raise ValueError("Unsafe flow input checkpoint marker.")
-    return path
-
-
-def verify_output(workspace: Path, output: Path, fingerprint: bytes) -> None:
-    expected = current_identity.get()
-    if expected is None:
-        return
-    path = _marker(workspace, output, create=False)
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("Invalid marker type.")
-            raw = handle.read(1025)
-        if len(raw) > 1024:
-            raise ValueError("Oversized marker.")
-        marker = json.loads(raw)
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Unbound JSON checkpoint {output}; remove it or use a new output path.") from exc
-    if marker != {"identity": expected, "sha256": fingerprint.hex()}:
-        raise ValueError(f"JSON checkpoint {output} belongs to a different flow invocation or has changed; remove it or use a new output path.")
-
-
-def record_output(workspace: Path, output: Path | None, is_json: bool, answer: str) -> None:
-    expected = current_identity.get()
-    if expected is None or output is None or not is_json:
-        return
-    text = read_existing_output_text(workspace, output, max_bytes=MAX_OUTPUT_BYTES)
-    canonical = answer.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    if text != canonical:
-        raise ValueError("JSON output changed before checkpoint binding.")
-    payload = {"identity": expected, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
-    path = _marker(workspace, output, create=True)
-    fd, temporary = tempfile.mkstemp(prefix=".binding-", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if _marker(workspace, output, create=False) != path:
-            raise ValueError("Flow input checkpoint marker changed.")
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)

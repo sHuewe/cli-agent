@@ -84,6 +84,7 @@ class FlowDefinition:
     flow_root: Path | None = None
     invocation_input_file: Path | None = None
     workspace_root: Path | None = None
+    input_defaults: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

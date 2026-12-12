@@ -53,13 +53,18 @@ async def test_external_subflow_script_and_resume(tmp_path, compact):
     assert json.loads((workspace / "state/result.json").read_text()) == inputs
     assert not (root / "state").exists()
     assert not (root / ".cli-agent").exists()
-    assert list((workspace / ".cli-agent/flow-input-checkpoints").glob("*.json"))
+    assert not (workspace / ".cli-agent/flow-input-checkpoints").exists()
     if compact:
         assert list((workspace / ".cli-agent/flow-checkpoints").glob("*.json"))
-    with pytest.raises(ValueError, match="different flow invocation"):
+    else:
+        # Ordinary checkpoints intentionally retain their historical path-based semantics.
         await run_flow(flow, workspace=workspace, flow_input={**inputs, "value": 8})
+        assert (workspace / "calls").read_text() == "x"
+        assert json.loads((workspace / "state/result.json").read_text()) == inputs
     await run_flow(flow, workspace=workspace, flow_input={"folder": "other", "value": 8})
     assert (workspace / "calls").read_text() == "xx"
+    if compact:
+        assert len(list((workspace / ".cli-agent/flow-checkpoints").glob("*.json"))) == 2
 
 
 @pytest.mark.asyncio
@@ -141,3 +146,79 @@ def test_cli_input_file(tmp_path, monkeypatch):
     ])
     flow_module.main()
     assert json.loads((workspace / "state/result.json").read_text())["value"] == "override"
+
+
+@pytest.mark.asyncio
+async def test_external_root_reuses_unbound_existing_checkpoint(tmp_path):
+    root, workspace = setup(tmp_path)
+    output = workspace / "state/result.json"
+    output.parent.mkdir()
+    output.write_text('{"legacy":true}', encoding="utf-8")
+    flow = load_flow(Path("main.toml"), workspace=workspace, flow_root=root)
+    await run_flow(flow, workspace=workspace, flow_input={"folder": "state", "value": 7})
+    assert not (workspace / "calls").exists()
+    assert json.loads(output.read_text()) == {"legacy": True}
+    assert not (workspace / ".cli-agent/flow-input-checkpoints").exists()
+
+
+@pytest.mark.asyncio
+async def test_root_defaults_and_sdk_overrides(tmp_path):
+    root, workspace = setup(tmp_path)
+    path = root / "main.toml"
+    path.write_text(path.read_text().replace(
+        '[[steps]]', '[input_defaults]\nfolder = "state"\nvalue = { count = 3, enabled = true }\n[[steps]]', 1
+    ), encoding="utf-8")
+    flow = load_flow(Path("main.toml"), workspace=workspace, flow_root=root)
+    validate_flow(flow, workspace=workspace, flow_input={})
+    await run_flow(flow, workspace=workspace)
+    assert json.loads((workspace / "state/result.json").read_text()) == {
+        "folder": "state", "value": {"count": 3, "enabled": True},
+    }
+    await run_flow(flow, workspace=workspace, flow_input={"folder": "other", "value": None})
+    assert json.loads((workspace / "other/result.json").read_text()) == {"folder": "other", "value": None}
+    assert flow.input_defaults["value"] == {"count": 3, "enabled": True}
+
+
+@pytest.mark.parametrize("default_text", [
+    'unknown = 1',
+    'value = nan',
+    'value = 2026-01-01',
+])
+def test_invalid_root_defaults(tmp_path, default_text):
+    root, workspace = setup(tmp_path)
+    path = root / "main.toml"
+    path.write_text(path.read_text().replace(
+        '[[steps]]', '[input_defaults]\n' + default_text + '\n[[steps]]', 1
+    ), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_flow(Path("main.toml"), workspace=workspace, flow_root=root)
+
+
+def test_typed_cli_inputs_and_precedence(tmp_path):
+    path = tmp_path / "input.toml"
+    path.write_text('value = 7\nfolder = "file"\n', encoding="utf-8")
+    defaults = {"value": 0, "folder": "default", "other": True}
+    supplied = load_inputs(path, ["folder=cli"], ['value={"array":[1,true,null],"text":"a=b"}'])
+    assert validate_inputs(tuple(defaults), supplied, defaults=defaults) == {
+        "value": {"array": [1, True, None], "text": "a=b"},
+        "folder": "cli", "other": True,
+    }
+    assert load_inputs(None, ["x=true"], ["y=true", "z=12"]) == {"x": "true", "y": True, "z": 12}
+    with pytest.raises(ValueError, match="unique"):
+        load_inputs(None, ["x=1"], ["x=2"])
+    with pytest.raises(ValueError, match="unique"):
+        load_inputs(None, [], ["x=1", "x=2"])
+    for entry in ["x=oops", "x=NaN", 'x={"a":1,"a":2}']:
+        with pytest.raises(ValueError):
+            load_inputs(None, [], [entry])
+
+
+def test_cli_json_without_input_file(tmp_path, monkeypatch):
+    root, workspace = setup(tmp_path)
+    monkeypatch.setattr(flow_module.sys, "argv", [
+        "cli-agent-flow", "run", "main.toml", "--workspace", str(workspace),
+        "--flow-root", str(root), "--input", "folder=state",
+        "--input-json", 'value=[1,true,{"name":"test"}]',
+    ])
+    flow_module.main()
+    assert json.loads((workspace / "state/result.json").read_text())["value"] == [1, True, {"name": "test"}]

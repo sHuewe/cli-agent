@@ -1234,6 +1234,7 @@ def _parse_flow_root(values: dict[str, Any]) -> tuple[Any, ...]:
         "vars",
         "retry",
         "inputs",
+        "input_defaults",
         "result",
         "result_fallback",
         "system_prompt_file",
@@ -1465,6 +1466,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
         checkpoint_preserve_steps,
         max_foreach_items,
     ) = _parse_flow_root(values)
+    input_defaults = invocation.validate_defaults(inputs, values.get("input_defaults", {}))
     flow_system_prompt = _load_flow_system_prompt(values, workspace=resource_root, label="flow")
 
     steps: list[FlowStep] = []
@@ -2781,6 +2783,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
         system_prompt=flow_system_prompt,
         flow_root=flow_root,
         workspace_root=workspace,
+        input_defaults=input_defaults,
     )
 
 
@@ -3383,7 +3386,6 @@ def _existing_json_output(
         output,
         max_bytes=MAX_STRUCTURED_OUTPUT_BYTES,
     )
-    invocation.verify_output(workspace, output, _checkpoint_fingerprint(text))
     _parse_structured_output(text, step_id=step.step_id)
     if validate_output_schema and step.output_schema is not None:
         from cli_agent.models.json_contract import json_contract_error
@@ -5054,7 +5056,7 @@ def validate_flow(
     if flow_input is not None:
         # Concrete validation is only for the public entry invocation. Recursive
         # interface checks remain structural until their inputs are resolvable.
-        inputs = invocation.validate_inputs(flow.inputs, flow_input)
+        inputs = invocation.validate_inputs(flow.inputs, flow_input, defaults=flow.input_defaults)
         resolved_workspace = workspace.expanduser().resolve()
         token = invocation.current_identity.set(invocation.identity(flow.source, flow.flow_root, resolved_workspace, inputs))
         try:
@@ -7360,7 +7362,6 @@ async def _run_flow_internal(
                     step, workspace=workspace, flow_input=flow_input,
                     output=output, context=context,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7370,7 +7371,6 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id, output=output,
                     context=context, outputs=outputs,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, step.response_format == "json", iteration_id)
                 continue
 
@@ -7380,7 +7380,6 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id, output=output,
                     context=context,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7391,7 +7390,6 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id,
                     output=output, context=context,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7408,7 +7406,6 @@ async def _run_flow_internal(
                 case_colliding_step_ids=case_colliding_step_ids,
                 system_prompt_layers=step_system_prompt_layers,
             )
-            invocation.record_output(workspace, output, step.response_format == "json", answer)
             record_iteration_answer(
                 answer, step.response_format == "json", iteration_id,
             )
@@ -7533,7 +7530,7 @@ async def run_flow(
     workspace = workspace.expanduser().resolve()
     if flow.workspace_root is not None and flow.workspace_root != workspace:
         raise ValueError("Flow was loaded for a different fixed workspace.")
-    inputs = invocation.validate_inputs(flow.inputs, flow_input)
+    inputs = invocation.validate_inputs(flow.inputs, flow_input, defaults=flow.input_defaults)
     identity = invocation.identity(flow.source, flow.flow_root, workspace, inputs)
     token = invocation.current_identity.set(identity)
     try:
@@ -7699,6 +7696,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--flow-root", type=Path, help="Fixed root for flow definitions, prompts, schemas and scripts (default: workspace).")
         sub.add_argument("--input-file", type=Path, help="Workspace-relative TOML or JSON object with root flow inputs.")
         sub.add_argument("--input", action="append", default=[], metavar="NAME=VALUE", help="Root input string; repeatable, overrides input-file values.")
+        sub.add_argument("--input-json", action="append", default=[], metavar="NAME=JSON", help="Root input JSON value; repeatable, overrides input-file values.")
         sub.add_argument(
             "--debug",
             action="store_true",
@@ -7810,9 +7808,9 @@ def main() -> None:
         if getattr(args, "input_file", None) is not None:
             input_path = _flow_resource_path(workspace, args.input_file, purpose="Flow input file")
             flow = replace(flow, invocation_input_file=input_path)
-        supplied_inputs = invocation.load_inputs(input_path, getattr(args, "input", []))
+        supplied_inputs = invocation.load_inputs(input_path, getattr(args, "input", []), getattr(args, "input_json", []))
         if supplied_inputs or getattr(flow, "inputs", ()) or input_path is not None:
-            supplied_inputs = invocation.validate_inputs(flow.inputs, supplied_inputs)
+            supplied_inputs = invocation.validate_inputs(flow.inputs, supplied_inputs, defaults=getattr(flow, "input_defaults", {}))
         _set_flow_diagnostic(phase="configure-logging", flow=flow.source)
         config_source = (
             _initial_flow_logging_config(flow, workspace=workspace)
