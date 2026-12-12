@@ -7,6 +7,12 @@ collection is created and populated externally; cli-agent does **not** ingest,
 split, embed, modify or delete document chunks. Only query embeddings are
 computed at retrieval time.
 
+**Security scope:** The Chroma integration is outside the v1.1 core security
+baseline because its dependency tree has unresolved vulnerability findings.
+It remains available for compatibility and requires separate assessment
+before use in restricted deployments. SQLite/OKF retrieval does not require
+the extra. See the [dependency audit policy](ci-release.md#dependency-vulnerability-assessment).
+
 Install the optional `rag` extra in the **same Python environment as cli-agent**. For a complete local CLI/API installation with the Web UI and ChromaDB:
 
 ```shell

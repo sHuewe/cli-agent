@@ -22,6 +22,12 @@ outside the core distribution.
 > while the remaining technical guides are translated. Historical security
 > reviews are retained unchanged as audit records.
 
+
+**Security scope:** The optional `rag` extra (ChromaDB) is outside the v1.1
+core security baseline due to unresolved dependency findings. It requires a
+separate assessment before restricted deployment. Built-in SQLite/OKF
+retrieval does not require it. See the [dependency audit policy](docs/ci-release.md#dependency-vulnerability-assessment).
+
 ## Overview
 
 ```text

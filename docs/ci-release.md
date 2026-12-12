@@ -51,8 +51,9 @@ The build backend `hatchling` is pinned to an exact version in `pyproject.toml`.
 ## Dependency vulnerability assessment
 
 The `dependency-audit` matrix audits the locked Python 3.11 dependencies
-on Windows and Linux for four profiles: core, core + web, core + rag,
-and core + telemetry. Each job installs only the selected dependencies
+on Windows and Linux for the release-gated profiles: core, core + web,
+and core + telemetry. A separate [Optional Chroma RAG dependency audit](../.github/workflows/optional-rag-audit.yml)
+checks core + rag on the same reference platforms. Each job installs only the selected dependencies
 from `uv.lock`, without installing the project or its dev extra.
 `pip-audit==2.10.1` runs in a separate uv tool environment against the
 profile's site-packages, not its own dependencies. No scanner dependency
@@ -61,9 +62,21 @@ or advisory queries are added to the installed agent.
 A finding or strict scanner failure fails the job. No vulnerabilities
 are ignored automatically. JSON inventory and scanner output, when
 available, are uploaded even on failure. Preserve those reports with
-the release evidence. Manual package publishing requires all audit
-jobs to succeed; package/SBOM builds remain available for investigation.
-Review and resolve findings before releasing; use
+the release evidence. Manual package publishing requires all core,
+web and telemetry audit jobs to succeed; package/SBOM builds remain
+available for investigation. The optional Chroma RAG workflow remains
+strict and reports failures independently, but is not a dependency of
+core package publishing. Do not configure its checks as required checks
+for the core release profile. This is a scope distinction, not a CVE waiver.
+
+The `rag` extra remains available for compatibility but is excluded from
+the v1.1 core security baseline because its ChromaDB dependency tree has
+unresolved vulnerability findings. A passing core audit does not approve
+installation or use of `rag`. Do not deploy that extra in restricted
+profiles without a separate assessment and explicit approval. The existing
+SQLite/OKF retrieval is part of core and does not require `rag`. Review the
+actual installed environment, including combined extras, before deployment.
+Use
 [SECURITY.md](../SECURITY.md) for the disclosure and remediation policy.
 
 This is a time-specific check for known Python package vulnerabilities,

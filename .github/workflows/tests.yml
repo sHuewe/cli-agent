@@ -144,7 +144,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        profile: [core, web, rag, telemetry]
+        profile: [core, web, telemetry]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

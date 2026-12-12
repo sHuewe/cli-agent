@@ -241,3 +241,15 @@ Local installation from a Git checkout or via `pipx` is appropriate for developm
 It is **not equivalent** to an approved enterprise deployment. Managed rollout adds reproducible packaging, organization policy, software distribution and an approval process to upstream release artifacts.
 
 See [company-deployment-checklist.md](company-deployment-checklist.md) for operating approvals and [security.md](security.md) for agent security boundaries.
+
+## Core security baseline and optional Chroma integration
+
+The v1.1 core security baseline covers the base package and the separately
+scanned `web` and `telemetry` reference profiles. The `rag` extra installs
+ChromaDB and its own dependency tree and is outside this baseline. It has
+unresolved dependency vulnerability findings and requires separate assessment
+before deployment. Do not install `rag` or use `backend = "chroma"` in a
+core-only approved deployment. Verify the actual installed inventory;
+configuration alone is not evidence that an optional dependency is absent.
+SQLite/OKF retrieval remains available without the extra. No SDK or backend
+compatibility changes are made by this scope decision.
