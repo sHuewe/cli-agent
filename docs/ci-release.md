@@ -63,7 +63,7 @@ A finding or strict scanner failure fails the core release-gated jobs.
 No vulnerabilities are ignored automatically. JSON inventory and scanner output, when
 available, are uploaded even on failure. Preserve those reports with
 the release evidence. Manual package publishing requires all core,
-web and telemetry audit jobs to succeed; package/SBOM builds remain
+web and telemetry audit jobs to succeed, plus the consolidated evidence and provenance gates; package/SBOM builds remain
 available for investigation. The optional Chroma RAG workflow runs the
 same strict scanner but treats a completed scan with findings as advisory.
 The report validator requires the complete package/version inventory, no
@@ -139,7 +139,7 @@ create a GitHub Release or publish on tag creation.
 
 The workflow may be started manually through `workflow_dispatch`, with a boolean `publish` parameter defaulting to `false`.
 
-The publish job executes only when `publish = true`, the workflow was explicitly started from the `main` branch, and test/package and dependency-audit jobs passed. A manual run from a feature branch or tag cannot publish production packages.
+The publish job executes only when `publish = true`, the workflow was explicitly started from the `main` branch, and test/package, dependency-audit, consolidated security evidence and provenance jobs passed. A manual run from a feature branch or tag cannot publish production packages.
 
 Publishing additionally uses the GitHub Environment `package-publish`. For production it should be protected in repository settings, e.g. with required reviewers and restrictions to `main`.
 
@@ -173,8 +173,10 @@ Normal pushes and pull requests do not publish packages.
 
 The Tests workflow reproducibly builds candidates from a specific commit,
 and provides a manual, main-only publishing job. Permanent GitHub Release
-assets exist, but automatic tag-based release creation, PyPI Trusted
-Publishing and artifact signing are not implemented by this workflow.
+assets exist, but automatic tag-based release creation and PyPI Trusted
+Publishing are not implemented by this workflow. Main-branch build provenance
+attestations are generated for the package artifacts; these are not detached
+package signatures.
 Automated Python dependency vulnerability scans are included as described above.
 Do not equate checksums with authenticity or lockfile consistency with a
 vulnerability assessment.

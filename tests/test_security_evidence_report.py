@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -21,13 +22,29 @@ def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path):
     for name in module.expected_files(sha):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"results":[]}', encoding="utf-8")
+        content = {"results": [], "errors": []}
+        if name.endswith("/coverage.json"):
+            content = {"totals": {"num_statements": 10, "covered_lines": 9,
+                                  "num_branches": 4, "covered_branches": 3,
+                                  "percent_covered": 85.7}}
+        elif name.endswith("/pip-audit.json"):
+            content = {"dependencies": [{"name": "synthetic", "vulns": []}]}
+        if name.endswith(".xml"):
+            path.write_text('<testsuites><testsuite tests="4" failures="0" errors="0" skipped="1"/></testsuites>', encoding="utf-8")
+        else:
+            path.write_text(json.dumps(content), encoding="utf-8")
     package = tmp_path / f"cli-agent-package-{sha}"
     for name in ("test.whl", "test.tar.gz"):
         (package / name).write_bytes(b"synthetic")
     report = module.build_report(tmp_path, sha, needs, "1.1.0")
     assert report["complete"] and report["bandit_advisory_findings"] == 0
     assert all(len(entry["sha256"]) == 64 for entry in report["artifacts"])
+    assert report["summaries"]["adversarial"]["ubuntu-latest"]["tests"] == 4
+    junit = tmp_path / f"adversarial-security-ubuntu-latest-{sha}/adversarial.xml"
+    junit.write_text("<invalid/>", encoding="utf-8")
+    invalid = module.build_report(tmp_path, sha, needs, "1.1.0")
+    assert not invalid["complete"] and invalid["invalid_or_failed_evidence"]
+    junit.write_text('<testsuite tests="1" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
     needs["secret-security"]["result"] = "failure"
     assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
 

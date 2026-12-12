@@ -44,8 +44,11 @@ The dedicated Windows/Linux CI job runs existing and new boundary tests:
 synthetic compromised-model requests, denied approvals, schema/allowlist
 rejections, unknown tools, host and TLS policy, workspace traversal, MCP
 identity collisions, external Flow Root/input constraints and sandbox grants.
-The named simulated injection sources exercise identical authorization
-boundaries; they are not actual end-to-end injection attempts. No real LLM,
+The full agent-loop scenarios inject synthetic malicious file/web context,
+OKF retrieval content, MCP instructions and MCP results, then deliberately
+simulate a model following the instruction. They assert that the unauthorized
+external tool remains blocked and the synthetic data stay out of the audit
+stream. Retrieval and model/transport responses are stubbed; no real LLM,
 production endpoint, confidential document or credential is needed.
 The resulting JUnit XML is retained as audit evidence. Actual model-driven
 red teaming and independent penetration tests require separate execution and

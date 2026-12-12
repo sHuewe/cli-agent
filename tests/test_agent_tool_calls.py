@@ -497,9 +497,8 @@ def test_skill_activation_is_denied_outside_main_scope(phase):
     assert "failed" in messages[-1]["content"]
 
 
-@pytest.mark.parametrize("source", ["document", "web", "okf", "mcp_instructions", "mcp_result"])
-def test_adversarial_simulated_compromised_model_cannot_dispatch_unapproved_tool(source, capsys):
-    """The source labels describe the threat scenario, not an actual LLM run."""
+def test_adversarial_simulated_compromised_model_cannot_dispatch_unapproved_tool(capsys):
+    """Verify the dispatch boundary independently of context handling."""
     from cli_agent.security.audit import SecurityAudit
 
     agent = ToolAgent(approval=False)
@@ -507,7 +506,7 @@ def test_adversarial_simulated_compromised_model_cannot_dispatch_unapproved_tool
     session = FakeSession()
     config = McpServerConfig(name="external", command="unused")
     routes = {"external__run": (session, "run", config)}
-    payload = {"data": f"SYNTHETIC_SECRET_FROM_{source}"}
+    payload = {"data": "SYNTHETIC_SECRET"}
     _, _, transient = _run(
         agent=agent, routes=routes,
         tool_calls=[_tool_call("external__run", payload)],

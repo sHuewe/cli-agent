@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REQUIRED_JOBS = (
@@ -49,10 +50,63 @@ def build_report(root: Path, sha: str, needs: dict, version: str) -> dict:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             manifest.append({"path": path.relative_to(root).as_posix(), "sha256": digest,
                              "bytes": path.stat().st_size})
-    bandit_file = root / f"static-security-{sha}/bandit.json"
-    bandit_findings = None
-    if bandit_file.is_file():
-        bandit_findings = len(json.loads(bandit_file.read_text(encoding="utf-8"))["results"])
+    invalid = []
+    summaries = {}
+
+    def read(path, extract):
+        file = root / path
+        if not file.is_file():
+            return None
+        try:
+            return extract(file)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError):
+            invalid.append(path)
+            return None
+
+    def coverage(path):
+        totals = json.loads(path.read_text(encoding="utf-8"))["totals"]
+        return {key: totals[key] for key in ("num_statements", "covered_lines",
+                "num_branches", "covered_branches", "percent_covered")}
+
+    def junit(path):
+        document = ET.parse(path).getroot()
+        suites = [document] if document.tag == "testsuite" else document.findall("testsuite")
+        if not suites:
+            raise ValueError("Missing testsuites")
+        result = {key: sum(int(suite.attrib.get(key, "0")) for suite in suites)
+                  for key in ("tests", "failures", "errors", "skipped")}
+        if result["tests"] <= result["skipped"] or result["failures"] or result["errors"]:
+            raise ValueError("Required security regression tests did not pass")
+        return result
+
+    def dependencies(path):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        entries = report["dependencies"]
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("Empty dependency report")
+        return {"packages": len(entries),
+                "vulnerabilities": sum(len(entry["vulns"]) for entry in entries)}
+
+    def bandit(path):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report["errors"] or not isinstance(report["results"], list):
+            raise ValueError("Incomplete static analysis")
+        return len(report["results"])
+
+    summaries["combined_coverage"] = read(f"audit-coverage-combined-{sha}/coverage.json", coverage)
+    summaries["adversarial"] = {}
+    summaries["dependency_audit"] = {}
+    for os_name in ("ubuntu-latest", "windows-latest"):
+        summaries["adversarial"][os_name] = read(
+            f"adversarial-security-{os_name}-{sha}/adversarial.xml", junit)
+        for profile in ("core", "web", "telemetry"):
+            key = f"{os_name}/{profile}"
+            path = f"dependency-audit-{os_name}-{profile}-{sha}/pip-audit.json"
+            summary = read(path, dependencies)
+            summaries["dependency_audit"][key] = summary
+            if summary is not None and summary["vulnerabilities"]:
+                invalid.append(path)
+    bandit_findings = read(f"static-security-{sha}/bandit.json", bandit)
     return {
         "schema": "cli-agent.security-evidence.v1",
         "commit": sha,
@@ -62,8 +116,10 @@ def build_report(root: Path, sha: str, needs: dict, version: str) -> dict:
         "event": os.environ.get("GITHUB_EVENT_NAME"),
         "jobs": jobs,
         "missing": missing,
+        "invalid_or_failed_evidence": invalid,
+        "summaries": summaries,
         "bandit_advisory_findings": bandit_findings,
-        "complete": not missing and all(value == "success" for value in jobs.values()),
+        "complete": not missing and not invalid and all(value == "success" for value in jobs.values()),
         "artifacts": manifest,
     }
 
@@ -81,7 +137,15 @@ def render(report: dict) -> str:
         f"Bandit advisory findings: {report['bandit_advisory_findings']} (null = unavailable; findings require triage).",
         "", "## Missing evidence", "",
         *([f"- {path}" for path in report["missing"]] or ["None."]), "",
-        "## Scope and limitations", "",
+        "## Invalid or failed evidence", "",
+        *([f"- {path}" for path in report["invalid_or_failed_evidence"]] or ["None."]), "",
+        "## Verification summary", "",
+        "Combined line/branch coverage: " + json.dumps(report["summaries"]["combined_coverage"]),
+        "", "| Platform | Adversarial regression test results |", "| --- | --- |",
+        *[f"| {name} | {json.dumps(value)} |" for name, value in report["summaries"]["adversarial"].items()],
+        "", "| Profile | Dependency audit results |", "| --- | --- |",
+        *[f"| {name} | {json.dumps(value)} |" for name, value in report["summaries"]["dependency_audit"].items()],
+        "", "## Scope and limitations", "",
         "- CI results for this revision, not an independent penetration test or deployment approval.",
         "- Core/web/telemetry locked reference profiles only. Optional Chroma RAG is assessed in a separate advisory workflow; its findings are not waived.",
         "- Security tests simulate hostile model/tool behavior; they do not prove semantic immunity to prompt injection.",
