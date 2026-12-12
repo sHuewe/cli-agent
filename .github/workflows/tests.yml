@@ -341,7 +341,7 @@ jobs:
       - name: Run deterministic attack and security-boundary scenarios
         run: >-
           uv run --frozen --extra dev --extra telemetry python -m pytest
-          tests/test_security_audit.py tests/test_agent_tool_calls.py
+          tests/test_security_audit.py tests/test_agent_tool_calls.py tests/test_output_labels.py
           tests/test_agent.py tests/test_agent_conversation.py tests/test_web_context.py
           tests/test_network_policy.py tests/test_os_operations.py
           tests/test_agent_mcp.py tests/test_flow_external_root.py
@@ -352,7 +352,7 @@ jobs:
           PYTHONOPTIMIZE: '1'
         run: >-
           uv run --frozen --extra dev --extra telemetry python -O -m pytest
-          tests/test_optimized_security.py tests/test_security_audit.py
+          tests/test_optimized_security.py tests/test_security_audit.py tests/test_output_labels.py
           tests/test_agent_tool_calls.py tests/test_network_policy.py
           tests/test_os_operations.py tests/test_agent_mcp.py
           tests/test_flow_external_root.py tests/test_sandbox_tools.py

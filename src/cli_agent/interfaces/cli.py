@@ -608,6 +608,8 @@ async def run(args: argparse.Namespace) -> None:
         output=getattr(args, "output", None),
         overwrite_output=bool(getattr(args, "overwrite_output", False)),
     )
+    if output_target is None and getattr(args, "ai_label", None) is not None:
+        raise ValueError("--ai-label requires --output.")
     if output_target is not None:
         from cli_agent.settings.output_labels import effective_mode
         mode = effective_mode(getattr(config, "output_ai_label", "none"),

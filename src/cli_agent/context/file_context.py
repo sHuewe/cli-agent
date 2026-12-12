@@ -71,9 +71,10 @@ class OutputTarget:
             raise ValueError("The .ai-meta.json suffix is reserved for AI output metadata.")
         model, provider = validate_identity(model), validate_identity(provider)
         companion = sidecar_path(self.path)
-        protected = {os.path.normcase(str(p.resolve())) for p in protected_paths}
-        if os.path.normcase(str(companion.resolve())) in protected:
-            raise ValueError("AI output or metadata conflicts with a protected input.")
+        for protected in protected_paths:
+            if (os.path.normcase(str(companion.resolve())) == os.path.normcase(str(protected.resolve()))
+                    or (companion.exists() and protected.exists() and companion.samefile(protected))):
+                raise ValueError("AI output metadata conflicts with a protected input.")
         self._sidecar = prepare_ai_sidecar(workspace, self.path, overwrite=self.allow_initial_overwrite or self._written)
         self._label = (mode, model, provider, response_format)
         self._label_workspace = workspace
@@ -456,14 +457,15 @@ def matching_ai_sidecar(workspace: Path, output: Path) -> Path | None:
     companion = sidecar_path(output)
     if not companion.exists() and not path_entry_is_symlink_or_reparse(companion):
         return None
-    target = prepare_output_target(workspace, companion, overwrite=True)
-    primary = prepare_output_target(workspace, output, overwrite=True)
-    if not primary.path.is_file():
-        return None
-    if target.path.stat().st_size > 16_384 or primary.path.stat().st_size > MAX_LLM_INPUT_FILE_BYTES:
-        return None
     try:
-        raw = target.path.read_bytes()
+        target = prepare_output_target(workspace, companion, overwrite=True)
+        primary = prepare_output_target(workspace, output, overwrite=True)
+        if not primary.path.is_file():
+            return None
+        if target.path.stat().st_size > 16_384 or primary.path.stat().st_size > MAX_LLM_INPUT_FILE_BYTES:
+            return None
+        with target.path.open("rb") as stream:
+            raw = stream.read(16_385)
         if len(raw) > 16_384:
             return None
         record = json.loads(raw)
@@ -471,9 +473,15 @@ def matching_ai_sidecar(workspace: Path, output: Path) -> Path | None:
                 or record.get("schema_version") != 1 or record.get("ai_generated") is not True
                 or record.get("generator") != "cli-agent"):
             return None
+        digest = hashlib.sha256()
+        total = 0
         with primary.path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        return target.path if digest == record.get("content_sha256") else None
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                total += len(block)
+                if total > MAX_LLM_INPUT_FILE_BYTES:
+                    return None
+                digest.update(block)
+        return target.path if digest.hexdigest() == record.get("content_sha256") else None
     except (OSError, ValueError, UnicodeError):
         return None
 

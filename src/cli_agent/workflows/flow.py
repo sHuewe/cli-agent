@@ -3270,17 +3270,32 @@ def _claim_output(
 
 def _check_ai_companion(step: FlowStep, *, workspace: Path, output: Path,
                         reserved_inputs: dict[str, Path], mode: str | None = None) -> None:
-    """Reserve the potential metadata namespace before any model can write it."""
+    """Validate metadata collisions before executing a labeled model step."""
+    selected = step.ai_label if mode is None else mode
     if step.prompt_file is None:
         return
     companion = sidecar_path(output)
-    if _filesystem_path_key(companion) in reserved_inputs:
+    if _filesystem_path_key(companion) in reserved_inputs and (
+            selected in {"inline", "sidecar"} or matching_ai_sidecar(workspace, output) is not None):
         raise ValueError(f"AI output metadata for step {step.step_id!r} conflicts with a reserved flow input.")
-    selected = step.ai_label if mode is None else mode
-    # Never re-label a reused checkpoint. For fresh explicitly labeled
-    # outputs, preflight the companion with the same overwrite checks.
-    if selected in {"inline", "sidecar"} and (step.response_format != "json" or step.overwrite_output or not output.exists()):
+    if selected not in {"inline", "sidecar"}:
+        return
+    # Never re-label a reused checkpoint. For fresh labeled outputs,
+    # preflight the companion with the same overwrite checks.
+    if step.response_format != "json" or step.overwrite_output or not output.exists():
         prepare_ai_sidecar(workspace, output, overwrite=step.overwrite_output, allow_missing_parent=True)
+
+
+def _effective_step_label(step: FlowStep, *, flow: FlowDefinition, workspace: Path,
+                          config_loader: Callable[[Path | None], AppConfig],
+                          admin_config_loader: Callable[[], AdminConfig]) -> str:
+    if step.prompt_file is None or step.output is None:
+        return "none"
+    from cli_agent.settings.project_config import read_project_overrides
+    path = _resolve_config(step, flow_dir=flow.source.parent) if step.config is not None else None
+    config = load_config(path, workspace=workspace) if read_project_overrides(workspace) else config_loader(path)
+    return effective_mode(getattr(config, "output_ai_label", "none"),
+                          getattr(admin_config_loader(), "minimum_output_ai_label", "none"), step.ai_label)
 
 
 def _claim_compact_preserved_outputs(
@@ -3389,6 +3404,12 @@ def _delete_invalid_checkpoint(
         workspace, output, max_bytes=MAX_STRUCTURED_OUTPUT_BYTES,
     )) != expected_fingerprint:
         raise ValueError(f"JSON checkpoint changed before deletion: {output}")
+    # A model checkpoint may carry a verified companion. Do not silently
+    # delete unknown or stale metadata. Explicit regeneration must not leave
+    # a matching old label that blocks the next output write.
+    companion = matching_ai_sidecar(workspace, output) if step.prompt_file is not None else None
+    if companion is not None:
+        companion.unlink()
     output.unlink()
     print(sanitize_terminal_text(
         f"Flow step {step.step_id}: deleted {reason}-invalid JSON checkpoint: {output}",
@@ -5143,6 +5164,7 @@ def validate_flow(
                 cache=cache, reserved_inputs=reserved, claimed_outputs={},
                 namespace="", budget=_SubflowTraversalBudget(),
                 run_start_snapshots=snapshots, compact_markers=compact_markers,
+                config_loader=config_loader, admin_config_loader=admin_config_loader,
             )
         finally:
             invocation.current_identity.reset(token)
@@ -5500,6 +5522,8 @@ def _preflight_concrete_invocation_outputs(
     budget: _SubflowTraversalBudget,
     call_stack: tuple[str, ...] = (),
     compact_markers: dict[str, bytes] | None = None,
+    config_loader: Callable[[Path | None], AppConfig] = load_config,
+    admin_config_loader: Callable[[], AdminConfig] = load_admin_config,
 ) -> None:
     """Preflight outputs that are concrete before an invocation starts.
 
@@ -5671,6 +5695,7 @@ def _preflight_concrete_invocation_outputs(
                     budget=budget,
                     call_stack=next_stack,
                     compact_markers=compact_markers,
+                    config_loader=config_loader, admin_config_loader=admin_config_loader,
                 )
             continue
 
@@ -5754,6 +5779,8 @@ def _preflight_concrete_invocation_outputs(
                     )
                 seen_output_keys.add(key)
 
+        label_mode = _effective_step_label(step, flow=flow, workspace=workspace,
+                                           config_loader=config_loader, admin_config_loader=admin_config_loader)
         for output, iteration_id in outputs_to_claim:
             if not (output is not None):
                 raise AssertionError("Runtime invariant failed: output is not None")
@@ -5770,7 +5797,7 @@ def _preflight_concrete_invocation_outputs(
                     "with a reserved flow input: "
                     f"{reserved_input}"
                 )
-            _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs)
+            _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs, mode=label_mode)
             _check_concrete_output_target(step, workspace=workspace, output=output)
             _claim_output(
                 claimed_outputs,
@@ -6721,6 +6748,8 @@ def _preflight_subflow_batch(
             budget=context.preflight_budget,
             call_stack=next_stack,
             compact_markers=context.run_start_compact_markers,
+            config_loader=context.dependencies.load_config,
+            admin_config_loader=context.dependencies.load_admin_config,
         )
 
 
@@ -6748,6 +6777,8 @@ def _preflight_foreach_output_batch(
         phase="preflight-outputs", flow=flow.source,
         namespace=namespace, step=step.step_id,
     )
+    label_mode = _effective_step_label(step, flow=flow, workspace=workspace,
+        config_loader=context.dependencies.load_config, admin_config_loader=context.dependencies.load_admin_config)
     preflight_outputs = []
     for item, iteration_id in zip(items, iteration_ids):
         _set_flow_diagnostic(
@@ -6799,7 +6830,7 @@ def _preflight_foreach_output_batch(
                 "with a reserved flow input: "
                 f"{reserved_input}"
             )
-        _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs)
+        _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs, mode=label_mode)
         key = _filesystem_path_key(output)
         previous_owner = claimed_outputs.get(key)
         if previous_owner is not None and not step.overwrite_output:
@@ -7041,8 +7072,10 @@ def _prepare_iteration_checkpoint(
                 "with a reserved flow input: "
                 f"{reserved_input}"
             )
-        _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs)
         if preflight_outputs is None:
+            label_mode = _effective_step_label(step, flow=flow, workspace=workspace,
+                config_loader=context.dependencies.load_config, admin_config_loader=context.dependencies.load_admin_config)
+            _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs, mode=label_mode)
             _claim_output(
                 claimed_outputs,
                 path=output,
@@ -7591,6 +7624,9 @@ async def _run_flow_internal(
                 primary = path.with_name(path.name[:-len(".ai-meta.json")])
                 primary_entry = owned.get(_filesystem_path_key(primary))
                 if primary_entry is not None:
+                    if matching_ai_sidecar(workspace, primary) != path:
+                        del owned[key]
+                        continue
                     owned[key] = (path, primary_entry[1] or retain, is_json, allow_replace)
         preserve: list[dict[str, Any]] = []
         intermediate: list[tuple[Path, str]] = []
@@ -7642,6 +7678,10 @@ async def _run_flow_internal(
         # cleanup, and must participate in the parent's completion validation.
         artifacts: dict[str, tuple[Path, bool, bool]] = {}
         for key, (path, is_json, allow_replace) in last_written_artifacts.items():
+            if is_sidecar(path):
+                primary = path.with_name(path.name[:-len(".ai-meta.json")])
+                if matching_ai_sidecar(workspace, primary) != path:
+                    continue
             if path.is_file():
                 checked = _workspace_path(
                     workspace, path, purpose="Child output", must_exist=True,
