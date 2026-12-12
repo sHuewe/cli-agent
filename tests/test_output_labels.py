@@ -215,3 +215,44 @@ def test_flow_direct_metadata_output_is_reserved(tmp_path):
         flow = load_flow(source, workspace=tmp_path)
         validate_flow(flow, workspace=tmp_path, config_loader=deps.load_config,
                       admin_config_loader=deps.load_admin_config)
+
+
+def test_compact_inline_text_artifact_and_label_are_reused(tmp_path):
+    source = flow_source(tmp_path, compact=True)
+    source.write_text(source.read_text().replace(
+        'output = "report.json"\nresponse_format = "json"',
+        'output = "report.md"\nresponse_format = "text"'), encoding="utf-8")
+    calls = []
+    deps = dependencies(calls)
+    flow = load_flow(source, workspace=tmp_path)
+    asyncio.run(run_flow(flow, workspace=tmp_path, dependencies=deps))
+    output = tmp_path / "report.md"
+    before = sidecar_path(output).read_bytes()
+    assert "AI-generated content" in output.read_text(encoding="utf-8")
+    check_sidecar(output, "final-model")
+    asyncio.run(run_flow(flow, workspace=tmp_path, dependencies=deps))
+    assert len(calls) == 2 and sidecar_path(output).read_bytes() == before
+
+
+def test_dynamic_known_output_metadata_conflict_preflights_before_other_steps(tmp_path):
+    source = flow_source(tmp_path)
+    source.write_text(source.read_text().replace(
+        'version = 1\n', 'version = 1\ninputs = ["dest"]\n').replace(
+        'output = "report.json"', 'output = "' + '$' + '{input.dest}.json"'),
+        encoding="utf-8")
+    sidecar_path(tmp_path / "result.json").write_text("unrelated", encoding="utf-8")
+    calls = []
+    with pytest.raises(ValueError):
+        asyncio.run(run_flow(load_flow(source, workspace=tmp_path), workspace=tmp_path,
+                             dependencies=dependencies(calls), flow_input={"dest": "result"}))
+    assert not calls and not (tmp_path / "work.json").exists()
+
+
+def test_inline_escapes_markup_in_configured_model_id(tmp_path):
+    model = "model" + chr(96) + "<tag>"
+    target = configure(prepare_output_target(tmp_path, Path("report.md"), overwrite=False),
+                       tmp_path, mode="inline", model=model)
+    target.write_text("answer")
+    text = target.path.read_text(encoding="utf-8")
+    assert "<tag>" not in text and "model%60%3Ctag%3E" in text
+    check_sidecar(target.path, model)

@@ -3269,7 +3269,8 @@ def _claim_output(
 
 
 def _check_ai_companion(step: FlowStep, *, workspace: Path, output: Path,
-                        reserved_inputs: dict[str, Path], mode: str | None = None) -> None:
+                        reserved_inputs: dict[str, Path], mode: str | None = None,
+                        defer_existing_output: bool = False) -> None:
     """Validate metadata collisions before executing a labeled model step."""
     selected = step.ai_label if mode is None else mode
     if step.prompt_file is None:
@@ -3279,6 +3280,11 @@ def _check_ai_companion(step: FlowStep, *, workspace: Path, output: Path,
             selected in {"inline", "sidecar"} or matching_ai_sidecar(workspace, output) is not None):
         raise ValueError(f"AI output metadata for step {step.step_id!r} conflicts with a reserved flow input.")
     if selected not in {"inline", "sidecar"}:
+        return
+    # Compact validation may see a valid retained text artifact. At this
+    # stage check only path safety; the marker/active execution owns reuse.
+    if defer_existing_output:
+        prepare_output_target(workspace, companion, overwrite=True, allow_missing_parent=True)
         return
     # Never re-label a reused checkpoint. For fresh labeled outputs,
     # preflight the companion with the same overwrite checks.
@@ -3659,6 +3665,8 @@ def _capture_run_start_invocation(
     compact_markers: dict[str, bytes] | None = None,
     delete_invalid_checkpoints: bool = False,
     ancestor_gate_unknown: bool = False,
+    config_loader: Callable[[Path | None], AppConfig] = load_config,
+    admin_config_loader: Callable[[], AdminConfig] = load_admin_config,
 ) -> _FlowResultValue | None:
     _set_flow_diagnostic(
         phase="run-start-snapshot", flow=flow.source,
@@ -3897,6 +3905,7 @@ def _capture_run_start_invocation(
                     compact_markers=compact_markers,
                     delete_invalid_checkpoints=delete_invalid_checkpoints,
                     ancestor_gate_unknown=ancestor_gate_unknown or item_condition is not True,
+                    config_loader=config_loader, admin_config_loader=admin_config_loader,
                 )
                 if item_condition is not True:
                     complete = False
@@ -3962,6 +3971,10 @@ def _capture_run_start_invocation(
             )
 
             if not ancestor_gate_unknown and not unknown_gate:
+                label_mode = _effective_step_label(step, flow=flow, workspace=workspace,
+                    config_loader=config_loader, admin_config_loader=admin_config_loader)
+                _check_ai_companion(step, workspace=workspace, output=output,
+                    reserved_inputs=reserved_inputs or {}, mode=label_mode)
                 _check_concrete_output_target(step, workspace=workspace, output=output)
             if _uses_previous_output(step):
                 remember_previous_output(step, output)
@@ -4043,6 +4056,9 @@ def _capture_run_start_invocation(
             )
             outputs.append(output)
 
+        label_mode = (_effective_step_label(step, flow=flow, workspace=workspace,
+            config_loader=config_loader, admin_config_loader=admin_config_loader)
+            if not ancestor_gate_unknown and not unknown_gate else "none")
         seen_output_keys: set[str] = set()
         for iteration_id, output in zip(iteration_ids, outputs):
             _set_flow_diagnostic(
@@ -4060,6 +4076,8 @@ def _capture_run_start_invocation(
                 )
             seen_output_keys.add(key)
             if not ancestor_gate_unknown and not unknown_gate:
+                _check_ai_companion(step, workspace=workspace, output=output,
+                    reserved_inputs=reserved_inputs or {}, mode=label_mode)
                 _check_concrete_output_target(step, workspace=workspace, output=output)
 
         if _uses_previous_output(step):
@@ -4456,6 +4474,8 @@ def _capture_run_start_snapshots(
     compact_markers: dict[str, bytes] | None = None,
     delete_invalid_checkpoints: bool = False,
     flow_input: dict[str, Any] | None = None,
+    config_loader: Callable[[Path | None], AppConfig] = load_config,
+    admin_config_loader: Callable[[], AdminConfig] = load_admin_config,
 ) -> tuple[
     dict[str, _RunStartSnapshot],
     tuple[Path, ...],
@@ -4474,6 +4494,7 @@ def _capture_run_start_snapshots(
         reserved_inputs=reserved_inputs,
         compact_markers=compact_markers,
         delete_invalid_checkpoints=delete_invalid_checkpoints,
+        config_loader=config_loader, admin_config_loader=admin_config_loader,
     )
     return snapshots, tuple(protected_paths.values())
 
@@ -5158,6 +5179,7 @@ def validate_flow(
                 reserved_inputs=reserved, flow_input=inputs,
                 compact_markers=compact_markers,
                 delete_invalid_checkpoints=delete_invalid_checkpoints,
+                config_loader=config_loader, admin_config_loader=admin_config_loader,
             )
             _preflight_concrete_invocation_outputs(
                 flow, workspace=resolved_workspace, flow_input=inputs,
@@ -5468,7 +5490,8 @@ def validate_flow(
                 label_mode = effective_mode(getattr(label_config, "output_ai_label", "none"),
                                             getattr(admin_config_loader(), "minimum_output_ai_label", "none"), step.ai_label)
                 _check_ai_companion(step, workspace=workspace, output=static_output,
-                                    reserved_inputs=all_reserved_inputs, mode=label_mode)
+                                    reserved_inputs=all_reserved_inputs, mode=label_mode,
+                                    defer_existing_output=_compact_ancestor or not flow.retain_intermediate)
                 _prepare_flow_output(
                     step,
                     workspace=workspace,
@@ -7789,6 +7812,7 @@ async def _run_flow_impl(
             reserved_inputs=reserved_inputs,
             compact_markers=compact_markers,
             delete_invalid_checkpoints=delete_invalid_checkpoints,
+            config_loader=deps.load_config, admin_config_loader=deps.load_admin_config,
         )
     )
     known_fingerprints: dict[str, bytes] = {}
