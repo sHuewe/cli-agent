@@ -33,3 +33,5 @@ test results, accepted residual risks, responsibilities and approved
 versions. See the [enterprise rollout checklist](company-deployment-checklist.md).
 
 Additional audit evidence: [metadata-only audit stream, deterministic adversarial regression suite, static analysis, secret scanning and release provenance](security-audit.md). These are upstream evidence mechanisms, not a protected administrative access log or independent security assessment.
+
+**AI-03 — explicit output transparency:** [AI output labeling](output-labels.md), [policy](../src/cli_agent/settings/output_labels.py), [output handling](../src/cli_agent/context/file_context.py) and [regression tests](../tests/test_output_labels.py). Model/provider metadata and visible MD/TXT labels are optional or administratively required for explicit model outputs. No signature or comprehensive labeling of separately published/tool-generated files.

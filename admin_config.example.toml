@@ -140,3 +140,8 @@ enabled = false
 # [security_audit]
 # enabled = true
 # revision = "policy-2026-01"
+
+# Optional mandatory minimum for explicit model output labeling.
+# User/CLI/Flow choices cannot reduce this minimum. Default: none.
+# [output]
+# minimum_ai_label = "sidecar" # none | sidecar | inline

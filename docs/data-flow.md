@@ -278,3 +278,7 @@ egress controls, data classifications, retention and responsible owners.
 See [security.md](security.md), [deployment.md](deployment.md),
 [company-deployment-checklist.md](company-deployment-checklist.md) and
 [security-controls.md](security-controls.md).
+
+### Explicit output provenance metadata
+
+If AI output labeling is enabled, host-side output persistence also writes an adjacent `.ai-meta.json` containing configured model/provider IDs, software version, UTC timestamp and a hash of the stored bytes. Inline mode additionally marks MD/TXT text exports; the model reply and JSON contracts remain unchanged. The companion stays inside the workspace and follows explicit model output/compact checkpoint retention. It contains no prompts, endpoints or credentials by design and is not tamper-proof. See [AI output labeling](output-labels.md).

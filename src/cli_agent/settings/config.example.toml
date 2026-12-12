@@ -168,3 +168,7 @@ timeout = 120
 #
 # The provider/model/endpoint must match the external Chroma index's
 # embedding space. Admin host and credential allowlists still apply.
+
+# Optional labeling of explicit model output files (default: none).
+# [output]
+# ai_label = "sidecar" # none | sidecar | inline

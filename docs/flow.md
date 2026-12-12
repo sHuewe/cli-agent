@@ -619,3 +619,7 @@ outputs cannot use JSON output schemas or be consumed as JSON inputs;
 pass them as explicit `text = "${steps.report.output}"` script inputs.
 Skill inventory and host Python steps remain JSON-only. Set
 `overwrite_output = true` for refreshed downstream reports.
+
+## AI output labels
+
+Model/conversation steps with an explicit `output` may set `ai_label = "none"`, `"sidecar"` or `"inline"`. JSON contracts and internal Flow answers remain unchanged; `inline` also prepends a visible label to MD/TXT text files. Checkpoint reuse preserves existing provenance. See [AI output labeling](output-labels.md) for precedence, sidecar ownership, compact retention and limitations.

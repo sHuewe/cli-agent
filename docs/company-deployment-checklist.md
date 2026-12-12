@@ -85,3 +85,5 @@ Core technical findings have been addressed or documented with mitigations in [s
 
 - [ ] Review the [security audit integration](security-audit.md): if enabled, assign a non-secret policy revision, collect the stderr stream in an approved protected sink, restrict access and review delivery, retention and event coverage. Do not claim tamper resistance from the runtime alone.
 - [ ] Preserve the consolidated evidence package, separate Docker/optional RAG evidence if applicable, triaged static findings and verified main-branch artifact provenance for the approved release. Record actual model red-team and independent assessment results separately.
+
+- [ ] Review the [AI output labeling policy](output-labels.md) for explicit model exports. Set `[output].minimum_ai_label` where required; confirm disclosure of model/provider identifiers, check the hash-linked sidecars and apply a separate labeling policy to deterministic publication steps, existing checkpoints and externally produced artifacts.
