@@ -63,6 +63,7 @@ class FlowStep:
     output_validator: dict[str, Any] | None = None
     skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     flow_root: Path | None = None
+    ai_label: str | None = None
 
 
 @dataclass(frozen=True)

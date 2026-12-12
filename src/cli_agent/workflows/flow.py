@@ -23,6 +23,7 @@ from cli_agent import __version__
 from cli_agent.interfaces.cli import _show_mcp_user_message, approve_tool_call
 from cli_agent.settings.admin_config import AdminConfig, load_admin_config
 from cli_agent.settings.config import AppConfig, default_config_file, load_config, validate_skill_names
+from cli_agent.settings.output_labels import is_sidecar, sidecar_path, validate_mode, effective_mode
 from cli_agent.platform.execution import (
     ApprovalCallback,
     ExecutionDependencies,
@@ -38,6 +39,8 @@ from cli_agent.context.file_context import (
     is_local_agent_command,
     prepare_file_options,
     prepare_output_target,
+    prepare_ai_sidecar,
+    matching_ai_sidecar,
     prepare_prompt_file,
     _prepare_llm_input_file,
     read_existing_output_text,
@@ -1486,6 +1489,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
         "add_web_context",
         "output",
         "overwrite_output",
+        "ai_label",
         "workspace_access",
         "with_data",
         "with_mcp",
@@ -2708,6 +2712,9 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
                 "response_format='json', output und overwrite_output=true verwenden."
             )
 
+        ai_label = validate_mode(raw["ai_label"]) if "ai_label" in raw else None
+        if ai_label is not None and (prompt_file is None or output is None):
+            raise ValueError(f"steps[{index}].ai_label requires a model/conversation step with output.")
         steps.append(
             FlowStep(
                 step_id=step_id,
@@ -2752,6 +2759,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
                 output_validator=raw_validator,
                 skill_resources=skill_resources,
                 flow_root=flow_root,
+                ai_label=ai_label,
             )
         )
 
@@ -3258,6 +3266,21 @@ def _claim_output(
             "."
         )
     claimed_outputs[key] = owner
+
+
+def _check_ai_companion(step: FlowStep, *, workspace: Path, output: Path,
+                        reserved_inputs: dict[str, Path], mode: str | None = None) -> None:
+    """Reserve the potential metadata namespace before any model can write it."""
+    if step.prompt_file is None:
+        return
+    companion = sidecar_path(output)
+    if _filesystem_path_key(companion) in reserved_inputs:
+        raise ValueError(f"AI output metadata for step {step.step_id!r} conflicts with a reserved flow input.")
+    selected = step.ai_label if mode is None else mode
+    # Never re-label a reused checkpoint. For fresh explicitly labeled
+    # outputs, preflight the companion with the same overwrite checks.
+    if selected in {"inline", "sidecar"} and (step.response_format != "json" or step.overwrite_output or not output.exists()):
+        prepare_ai_sidecar(workspace, output, overwrite=step.overwrite_output, allow_missing_parent=True)
 
 
 def _claim_compact_preserved_outputs(
@@ -4275,6 +4298,8 @@ def _snapshot_dynamic_checkpoint_candidates(
 
             for filename in filenames:
                 candidate = folder / filename
+                if is_sidecar(candidate):
+                    continue
                 relative = candidate.relative_to(workspace).as_posix()
                 declaring_steps: list[tuple[str, str]] = []
                 for matcher, owners in patterns:
@@ -4894,6 +4919,8 @@ def _output_for_iteration(
     )
     rendered = _render_input_text(rendered, flow_input or {})
     path = Path(rendered)
+    if is_sidecar(path):
+        raise ValueError("The .ai-meta.json suffix is reserved for AI output metadata.")
     return _workspace_path(
         workspace,
         path,
@@ -5413,6 +5440,13 @@ def validate_flow(
                     f"{reserved_input}"
                 )
             if step.when is None:
+                from cli_agent.settings.project_config import read_project_overrides
+                label_config = (load_config(config_argument, workspace=workspace)
+                                if read_project_overrides(workspace) else config)
+                label_mode = effective_mode(getattr(label_config, "output_ai_label", "none"),
+                                            getattr(admin_config_loader(), "minimum_output_ai_label", "none"), step.ai_label)
+                _check_ai_companion(step, workspace=workspace, output=static_output,
+                                    reserved_inputs=all_reserved_inputs, mode=label_mode)
                 _prepare_flow_output(
                     step,
                     workspace=workspace,
@@ -5736,6 +5770,7 @@ def _preflight_concrete_invocation_outputs(
                     "with a reserved flow input: "
                     f"{reserved_input}"
                 )
+            _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs)
             _check_concrete_output_target(step, workspace=workspace, output=output)
             _claim_output(
                 claimed_outputs,
@@ -6520,6 +6555,7 @@ async def _execute_model_iteration(
                         add_web_context=step.add_web_context,
                         output=output,
                         overwrite_output=step.overwrite_output,
+                        ai_label=step.ai_label,
                         approval_callback=callback,
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,
@@ -6553,6 +6589,7 @@ async def _execute_model_iteration(
                         add_web_context=step.add_web_context,
                         output=output,
                         overwrite_output=step.overwrite_output,
+                        ai_label=step.ai_label,
                         approval_callback=callback,
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,
@@ -6762,6 +6799,7 @@ def _preflight_foreach_output_batch(
                 "with a reserved flow input: "
                 f"{reserved_input}"
             )
+        _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs)
         key = _filesystem_path_key(output)
         previous_owner = claimed_outputs.get(key)
         if previous_owner is not None and not step.overwrite_output:
@@ -7003,6 +7041,7 @@ def _prepare_iteration_checkpoint(
                 "with a reserved flow input: "
                 f"{reserved_input}"
             )
+        _check_ai_companion(step, workspace=workspace, output=output, reserved_inputs=reserved_inputs)
         if preflight_outputs is None:
             _claim_output(
                 claimed_outputs,
@@ -7411,6 +7450,11 @@ async def _run_flow_internal(
                 last_written_artifacts[_filesystem_path_key(output)] = (
                     output, True, step.overwrite_output,
                 )
+                if step.prompt_file is not None:
+                    companion = matching_ai_sidecar(workspace, output)
+                    if companion is not None:
+                        own_checkpoint_files.append((step.step_id, companion, True, step.overwrite_output))
+                        last_written_artifacts[_filesystem_path_key(companion)] = (companion, True, step.overwrite_output)
                 record_iteration_answer(
                     checkpoint,
                     True,
@@ -7483,6 +7527,12 @@ async def _run_flow_internal(
                 case_colliding_step_ids=case_colliding_step_ids,
                 system_prompt_layers=step_system_prompt_layers,
             )
+            if output is not None:
+                companion = matching_ai_sidecar(workspace, output)
+                if companion is not None:
+                    is_json_output = step.response_format == "json"
+                    own_checkpoint_files.append((step.step_id, companion, is_json_output, step.overwrite_output))
+                    last_written_artifacts[_filesystem_path_key(companion)] = (companion, is_json_output, step.overwrite_output)
             record_iteration_answer(
                 answer, step.response_format == "json", iteration_id,
             )
@@ -7536,6 +7586,12 @@ async def _run_flow_internal(
             # and overwrite permission.
             path, is_json, allow_replace = last_written_artifacts[key]
             owned[key] = (path, True, is_json, allow_replace)
+        for key, (path, retain, is_json, allow_replace) in tuple(owned.items()):
+            if is_sidecar(path):
+                primary = path.with_name(path.name[:-len(".ai-meta.json")])
+                primary_entry = owned.get(_filesystem_path_key(primary))
+                if primary_entry is not None:
+                    owned[key] = (path, primary_entry[1] or retain, is_json, allow_replace)
         preserve: list[dict[str, Any]] = []
         intermediate: list[tuple[Path, str]] = []
         retained_artifacts: dict[str, tuple[Path, bool, bool]] = {}

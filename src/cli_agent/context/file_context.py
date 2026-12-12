@@ -72,7 +72,7 @@ class OutputTarget:
         model, provider = validate_identity(model), validate_identity(provider)
         companion = sidecar_path(self.path)
         protected = {os.path.normcase(str(p.resolve())) for p in protected_paths}
-        if os.path.normcase(str(companion.resolve())) in protected or os.path.normcase(str(self.path.resolve())) in protected:
+        if os.path.normcase(str(companion.resolve())) in protected:
             raise ValueError("AI output or metadata conflicts with a protected input.")
         self._sidecar = prepare_ai_sidecar(workspace, self.path, overwrite=self.allow_initial_overwrite or self._written)
         self._label = (mode, model, provider, response_format)

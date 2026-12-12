@@ -367,7 +367,6 @@ def _skills_config(values: Any) -> SkillsConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
-    output_ai_label: str = "none"
     dump_llm_context: bool = False
     agent: AgentConfig = AgentConfig()
     ui: UiConfig = field(default_factory=UiConfig)
@@ -379,6 +378,7 @@ class AppConfig:
     knowledge_vector: VectorKnowledgeConfig | None = None
     max_pdf_pages: int = 100
     skills: SkillsConfig = field(default_factory=SkillsConfig)
+    output_ai_label: str = "none"
 
 
 def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str) -> bool:
