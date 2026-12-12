@@ -378,6 +378,7 @@ class AppConfig:
     knowledge_vector: VectorKnowledgeConfig | None = None
     max_pdf_pages: int = 100
     skills: SkillsConfig = field(default_factory=SkillsConfig)
+    output_ai_label: str = "none"
 
 
 def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str) -> bool:
@@ -853,7 +854,9 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
     if vector_values is not None and not isinstance(vector_values, dict):
         raise ValueError("[knowledge.vector] muss eine Tabelle sein.")
     knowledge_vector = _vector_config(vector_values, has_okf=okf is not None) if vector_values is not None else None
+    from cli_agent.settings.output_labels import parse_output_policy
     return AppConfig(
+        output_ai_label=parse_output_policy(values.get("output", {}), "ai_label"),
         knowledge_vector=knowledge_vector,
         dump_llm_context=_bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"),
         agent=_agent_config(values.get("agent", {})),

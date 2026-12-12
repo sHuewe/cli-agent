@@ -19,6 +19,7 @@ def test_admin_config_defaults_are_restrictive(tmp_path: Path) -> None:
     assert config.network.web_allowed_hosts == ()
     assert config.model_credentials == ()
     assert config.mcp.trusted_servers == ()
+    assert config.telemetry_enabled is False
 
 
 def test_windows_admin_config_path_ignores_programdata_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,4 +418,53 @@ command = {json.dumps(executable)}
     )
 
     with pytest.raises(ValueError, match="CLI_AGENT_WORKSPACE_DIRECTORY"):
+        load_admin_config(path)
+
+
+@pytest.mark.parametrize(("body", "enabled"), [
+    ("", False),
+    ("[telemetry]\n", False),
+    ("[telemetry]\nenabled = false\n", False),
+    ("[telemetry]\nenabled = true\n", True),
+])
+def test_admin_telemetry_grant(tmp_path, body, enabled):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    assert load_admin_config(path).telemetry_enabled is enabled
+
+
+@pytest.mark.parametrize("body", [
+    "telemetry = true",
+    '[telemetry]\nenabled = "true"',
+    "[telemetry]\nenabled = 1",
+    "[telemetry]\nunknown = true",
+])
+def test_invalid_admin_telemetry_fails_closed(tmp_path, body):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match="telemetry"):
+        load_admin_config(path)
+
+
+@pytest.mark.parametrize(("body", "message"), [
+    ("network = false", "network"),
+    ("model = false", "model"),
+    ("web = false", "web"),
+    ("mcp = false", "mcp"),
+    ("[model]\ncredentials = [1]", "model.credentials"),
+    ("[web]\nproviders = [1]", "web.providers"),
+    ("[mcp]\ntrusted_servers = [1]", "mcp.trusted_servers"),
+    ('[network]\nmodel_allowed_hosts = ["LOCALHOST", "localhost."]', "doppelten Hosts"),
+    ('[[web.providers]]\ntype = "confluence"\nbase_url = "https:///wiki"\ntoken_env = "PAT"', "hostname"),
+    ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://user:pw@localhost/wiki"\ntoken_env = "PAT"', "Credentials"),
+    ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://localhost/wiki?q=x"\ntoken_env = "PAT"', "query or fragment"),
+    ('[[model.credentials]]\nprovider = "ollama"\nhost = "localhost"', "openai"),
+    ('[[model.credentials]]\nprovider = "openai"\nhost = "https://localhost"', "Hostname"),
+    ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://user:pw@localhost/mcp"', "Credentials"),
+    ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://localhost/mcp#fragment"', "fragment"),
+])
+def test_malformed_admin_policy_fails_closed(tmp_path, body, message):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
         load_admin_config(path)

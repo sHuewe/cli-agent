@@ -52,7 +52,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         artifact_id = request.path_params["artifact_id"]
         browser = ui is not None and request.headers.get("x-cli-agent-browser") == "1"
         if browser:
-            assert ui is not None
+            if not (ui is not None):
+                raise AssertionError("Runtime invariant failed: ui is not None")
             if not ui["registry"].is_owner(
                 thread_id, request.headers.get("x-cli-agent-lease")
             ):
@@ -137,7 +138,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                         and request.headers.get("x-cli-agent-browser") == "1"
                     )
                     if browser_cancel:
-                        assert ui is not None
+                        if not (ui is not None):
+                            raise AssertionError("Runtime invariant failed: ui is not None")
                         if not ui["registry"].is_owner(
                             thread_id, request.headers.get("x-cli-agent-lease")
                         ):
@@ -164,7 +166,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             ui is not None and request.headers.get("x-cli-agent-browser") == "1"
         )
         if browser:
-            assert ui is not None
+            if not (ui is not None):
+                raise AssertionError("Runtime invariant failed: ui is not None")
             if not ui["registry"].is_owner(
                 incoming.thread_id, request.headers.get("x-cli-agent-lease")
             ):
@@ -344,7 +347,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         AG-UI 1.0 does not support SSE stream resumption; keep this
         optional, access-controlled browser extension, not a public run API.
         """
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         sid = request.path_params["session_id"]
         if not ui["registry"].is_owner(
             sid, request.headers.get("x-cli-agent-lease"),

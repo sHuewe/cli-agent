@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.security.audit import record_security_event
+
 import copy
 import json
 import logging
@@ -142,6 +144,7 @@ async def process_tool_calls(
             try:
                 arguments = json.loads(arguments)
             except (TypeError, json.JSONDecodeError):
+                record_security_event(agent, "tool_rejected", "invalid_arguments")
                 tool_message = agent._append_tool_error(
                     messages,
                     tool_call,
@@ -153,6 +156,7 @@ async def process_tool_calls(
                 )
                 continue
             if not isinstance(arguments, dict):
+                record_security_event(agent, "tool_rejected", "invalid_arguments")
                 tool_message = agent._append_tool_error(
                     messages,
                     tool_call,
@@ -171,6 +175,7 @@ async def process_tool_calls(
             and hasattr(agent, "_tool_is_enabled")
             and not agent._tool_is_enabled(exposed_name)
         ):
+            record_security_event(agent, "tool_rejected", "disabled")
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -232,6 +237,7 @@ async def process_tool_calls(
                 result = ("Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
                           if exposed_name in SANDBOX_TOOL_NAMES else
                           "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
+            record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
@@ -239,6 +245,7 @@ async def process_tool_calls(
 
         route = routes.get(exposed_name)
         if route is None:
+            record_security_event(agent, "tool_rejected", "unknown")
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -254,6 +261,7 @@ async def process_tool_calls(
             enabled_server_names is not None
             and server_config.name not in enabled_server_names
         ):
+            record_security_event(agent, "tool_rejected", "disabled", identifier=exposed_name)
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -297,6 +305,7 @@ async def process_tool_calls(
             arguments=arguments,
         )
         if validation_error is not None:
+            record_security_event(agent, "tool_rejected", "schema_rejected", identifier=exposed_name)
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -328,6 +337,7 @@ async def process_tool_calls(
             finally:
                 agent._agui_approval_call_id = approval_context
             if not approved:
+                record_security_event(agent, "tool_rejected", "denied", identifier=exposed_name)
                 # An AG-UI interrupt advertised this model-provided call ID
                 # before the decision. Even when denied, its tool lifecycle
                 # must have a correlated outcome in the resumed run.
@@ -429,6 +439,7 @@ async def process_tool_calls(
                 exposed_name,
                 json.dumps(arguments, ensure_ascii=False),
             )
+        record_security_event(agent, "tool_dispatch", "started", identifier=exposed_name)
         try:
             with span("mcp.call", phase=phase, server=server_config.name,
                       tool=str(exposed_name)) as mcp_span:
@@ -440,6 +451,7 @@ async def process_tool_calls(
                 if getattr(result, "isError", False):
                     mark_error(mcp_span, "mcp_result_error")
         except BaseException as exc:
+            record_security_event(agent, "tool_result", "error", identifier=exposed_name)
             # Always balance TOOL_CALL_START, including timeout and cancellation.
             if event_callback is not None:
                 await event_callback(
@@ -453,6 +465,7 @@ async def process_tool_calls(
                 )
             raise
 
+        record_security_event(agent, "tool_result", "error" if getattr(result, "isError", False) else "success", identifier=exposed_name)
         if event_callback is not None:
             finished_payload = {
                 "call_id": event_id, "tool": exposed_name,

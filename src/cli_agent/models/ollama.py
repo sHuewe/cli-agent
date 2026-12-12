@@ -17,6 +17,7 @@ from cli_agent.models.model_http import (
     is_retryable_model_http_status,
 )
 from cli_agent.security.network_policy import LOCAL_HOSTS, validate_http_url
+from cli_agent.security.tls import create_tls_context
 
 ctx_large = 24576
 ctx_small = 8192
@@ -130,6 +131,7 @@ class OllamaClient:
                 timeout=self.timeout,
                 follow_redirects=False,
                 trust_env=False,
+                verify=create_tls_context(),
             ) as client:
                 async with client.stream(
                     "POST",

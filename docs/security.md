@@ -2,6 +2,11 @@
 
 `cli-agent` separates functional user/project configuration from machine-wide administrative security policy. This document describes the current hardening measures, their security guarantees and known residual risks. Historical findings and their complete original discussion are retained in [security.de.md](security.de.md).
 
+For an overview of data movements and storage, see [data-flow.md](data-flow.md).
+The [security control evidence map](security-controls.md) links documented
+mechanisms to implementation locations and verification areas. Neither document
+is an independent security certification.
+
 ## Review findings and mitigations
 
 ### Network / SSRF boundary
@@ -205,9 +210,34 @@ The UI continues to use the same admin, network, MCP, workspace and sensitive-pa
 
 For assistant responses, server-side `markdown-it-py` converts Markdown into HTML with raw HTML disabled (`html=false`) and automatic linkification disabled (`linkify=false`). Only generated HTML is inserted as assistant `innerHTML`; original response text remains available as content. User/system/error messages and tool arguments use `textContent`. No external scripts/styles/fonts/resources are fetched. CSP, `frame-ancestors 'none'`, `X-Content-Type-Options`, `Referrer-Policy` and restrictive Permissions Policy further reduce browser attack surface. Web dependencies are installed only through the `cli-agent[web]` extra.
 
+### SDK, Flow scripts and local telemetry
+
+The SDK is an embedding interface for trusted Python applications. Its
+builder can select or construct policy programmatically; it does not
+constitute the mandatory machine-wide policy boundary of CLI, API and Flow.
+See [python-sdk.md](python-sdk.md).
+
+A statically declared Flow Python script is a trusted host subprocess with
+normal OS permissions, not LLM-generated code and not a sandbox. Its script
+and interpreter are fingerprinted, but imported packages are not pinned
+by that mechanism. The Flow author and deployment owner must review scripts
+and their environment. See [flow-python-script.md](flow-python-script.md).
+
+Optional OpenTelemetry tracing is disabled by default, uses a separately
+installed extra and only permits loopback collector URLs. It exports
+operational metadata, not prompt text or raw tool inputs/outputs. Both
+machine-wide `[telemetry].enabled = true` and user/project opt-in are
+required. Denied requests do not create an exporter; the runtime continues
+without tracing. CLI, API, browser UI and Flow entry points apply this
+control before exporter initialization. SDK hosts supply their own
+explicit policy (restrictive defaults). Restart running processes when
+revoking the grant. A collector may forward received data independently.
+See [telemetry.md](telemetry.md) and [tests](../tests/test_telemetry.py).
+Treat the collector and dependencies as separate trust boundaries.
+
 ### Dependencies and regression risks
 
-Unused direct `cryptography` was removed (it may remain transitively via MCP/PyJWT). The `uv.lock` file pins resolved dependencies, and regression tests cover network/admin policy, MCP lifecycle, dispatch, approval, workspace operations and OKF. GitHub Actions runs pytest on Windows/Ubuntu with Python 3.11 and additional compatibility checks. A vulnerability/dependency scan remains an open release approval activity listed in [enterprise rollout checklist](company-deployment-checklist.md).
+`certifi` is a direct runtime dependency; `cryptography` and `coverage` are explicit dev dependencies for TLS tests and audit measurement. Cryptography may also be installed transitively via MCP/PyJWT. The `uv.lock` file pins resolved dependencies, and regression tests cover network/admin policy, MCP lifecycle, dispatch, approval, workspace operations and OKF. GitHub Actions runs pytest on Windows/Ubuntu with Python 3.11 and additional compatibility checks. The CI [dependency audit](ci-release.md#dependency-vulnerability-assessment) scans locked reference profiles and fails the core release gate on known findings or scanner errors. The optional ChromaDB `rag` extra is assessed separately and is outside the v1.1 core security baseline. Completed optional scans report findings as warnings, while scanner errors and incomplete results fail the check. Outstanding findings are not waived. Review the actual deployment inventory separately. See [SECURITY.md](../SECURITY.md) and the [enterprise rollout checklist](company-deployment-checklist.md).
 
 ## Machine-wide admin policy
 
@@ -216,9 +246,28 @@ User/project configuration cannot define network allowlists or arbitrary externa
 - Windows: `C:\ProgramData\cli-agent\admin_config.toml`
 - Linux: `/etc/cli-agent/admin_config.toml`
 
-Without this file, model/HTTP MCP access is localhost-only; web, external stdio, external tool autoapprovals and external instruction trust are disabled. On Windows, `scripts/setup-admin-config.ps1` can configure ACLs in an elevated PowerShell. Normal users may read, but not change, policy. Trusted external server profiles are intentionally reviewed and added separately.
+Without this file, model/HTTP MCP access is localhost-only; web, external stdio, external tool autoapprovals, external instruction trust and optional telemetry export are disabled. On Windows, `scripts/setup-admin-config.ps1` can configure ACLs in an elevated PowerShell. Normal users may read, but not change, policy. Trusted external server profiles are intentionally reviewed and added separately.
 
 ## Network
+
+Non-loopback HTTP destinations require HTTPS. All core HTTPX transports
+(OpenAI-compatible and Ollama model clients, HTTP MCP, web/Confluence
+retrieval and embedding providers) use
+[`create_tls_context()`](../src/cli_agent/security/tls.py), which explicitly
+requires TLS 1.2 or newer and retains certificate and hostname verification.
+The existing certifi CA bundle and `trust_env=False` semantics are retained;
+TLS 1.3 remains available. No user setting can lower this floor. Plain HTTP
+on approved loopback hosts (`localhost`, `127.0.0.1`, `::1`) is unchanged.
+The optional loopback OTLP/gRPC exporter uses a separate TLS implementation,
+not this HTTPX context. Local API/UI HTTP, external subprocesses, SDK host
+code, third-party libraries and container networking are not covered by
+this transport guarantee. The application allowlists do not replace OS
+and network egress controls.
+
+[Transport tests](../tests/test_tls.py) exercise real in-memory TLS
+handshakes, legacy-protocol rejection, certificate/hostname verification
+and supported protocol negotiation. [Network policy tests](../tests/test_network_policy.py)
+cover the unchanged loopback exception.
 
 URLs use exact admin-allowlisted hosts. Remote hosts require HTTPS; HTTP is permitted only for local hosts. HTTP clients do not follow redirects automatically (web redirects are revalidated) and use `trust_env=False`.
 
@@ -243,3 +292,7 @@ Prompts, tool args/results, model messages and context dumps are not content-log
 ## Optional Docker MCPs
 
 Docker Compose and Python Validator are maintained separately in `sHuewe/cli-agent-mcp`. Docker daemon/container execution risks are not part of core approval unless this optional package is separately installed and connected under an explicit administrative launch profile.
+
+### Reusable Flow roots and invocation inputs
+
+The caller may explicitly choose one fixed trusted flow root outside the workspace. Subflows, prompts, schemas and trusted script/validator sources resolve against that root; choosing it grants no additional built-in OS MCP access. If the roots overlap, declared resources within the workspace retain their existing mutation protections. Configuration files retain their existing selection rules. All runner-managed project data, outputs and checkpoint metadata remain workspace-bound. Root inputs are bounded typed data, never an interpolation mechanism for static orchestration resources or administrative policy. Ordinary JSON checkpoints retain existing run-start integrity and validation rules; they do not prove freshness across separate invocations. Compact completion identities include the external flow root and effective root invocation inputs. Trusted host subprocesses and external services retain their separate trust boundaries.

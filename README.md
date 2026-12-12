@@ -1,8 +1,13 @@
 # CLI Agent
 
-A local command-line agent for LLM-assisted tasks with conversation history,
-configurable MCP servers, optional read-only OKF/vector knowledge retrieval,
-explicit web/file context, and repeatable multi-step workflows.
+cli-agent is a configurable, model-independent runtime (agent harness) for
+developing, evaluating, integrating and using agentic AI. It connects language
+models to MCP tools, Agent Skills, structured and vector-based knowledge, and
+repeatable multi-step workflows. Users can work interactively through the CLI
+or local browser UI, automate tasks with the Flow Runner, or embed the runtime
+in Python applications through the SDK. It is designed around explicit
+capabilities, restrictive defaults and administrator-controlled network and
+execution permissions in its managed application entry points.
 
 **Stable release:** [v1.0.0](https://github.com/sHuewe/cli-agent/releases/tag/v1.0.0).
 Release artifacts include a wheel, source distribution, CycloneDX SBOM, and
@@ -17,15 +22,41 @@ outside the core distribution.
 > while the remaining technical guides are translated. Historical security
 > reviews are retained unchanged as audit records.
 
+
+**Security scope:** The optional `rag` extra (ChromaDB) is outside the v1.1
+core security baseline due to unresolved dependency findings. It requires a
+separate assessment before restricted deployment. Built-in SQLite/OKF
+retrieval does not require it. See the [dependency audit policy](docs/ci-release.md#dependency-vulnerability-assessment).
+
 ## Overview
 
 ```text
-User -> CLI Agent -> [optional: OKF retrieval] -> LLM <-> MCP tools -> Answer
+CLI / Web UI / local API / Python SDK / Flow Runner
+                         |
+                  Agent Runtime
+      +------------------+------------------+
+      |                  |                  |
+  LLM services      MCP / Skills     OKF / vector knowledge
+                         |
+               optional isolated execution
 ```
 
-The agent can be used interactively, in one-shot mode, via its local HTTP
-Agent API, or through the optional browser UI. It exposes only explicitly
-enabled local capabilities and administratively permitted external services.
+Typical uses include agent-assisted technical work, MCP server and Skill
+development, model/tool evaluation, knowledge integration and reusable
+agentic workflows. Coding assistance is one possible use, not the primary
+architectural constraint. The managed CLI, API and Flow entry points apply
+the machine-wide policy. SDK applications have a separate host-application
+trust model.
+
+- [Runtime architecture](docs/architecture.md) and [data flows](docs/data-flow.md)
+- [Declarative flows](docs/flow.md) and [Python SDK](docs/python-sdk.md)
+- [Planning and project configuration](docs/workspace-project-config.md),
+  [evidence and grounding validation](docs/evidence-source-validation.md)
+- [MCP tools](#mcp-servers-and-permissions), [Agent Skills](docs/skills.md),
+  [sandbox](docs/sandbox.md), [OKF](docs/mcp-okf.md) and
+  [vector retrieval](docs/knowledge-vector.md)
+- [Security and limitations](docs/security.md), [deployment](docs/deployment.md)
+  and [local optional telemetry](docs/telemetry.md)
 
 ## Requirements and installation
 
@@ -362,7 +393,20 @@ Per-step tool preapprovals are exact names, just like CLI
 step while keeping workspace and security capabilities under static flow
 configuration.
 
-See [Workflow guide](docs/flow.md).
+Reusable workflows can live outside the target project. The explicit
+`--flow-root` selects a fixed trusted definition directory; the workspace
+remains the project-data and output boundary. Root inputs support defaults,
+workspace-local TOML/JSON input files and typed CLI overrides.
+
+```powershell
+cli-agent-flow run flow/main.toml --flow-root C:\shared\flows --workspace C:\projects\my-project --input-file .cli-agent/flows/main.toml --input language=en --input-json max_items=50
+```
+
+Without `--flow-root`, existing workspace-relative definitions continue to
+work. Ordinary JSON checkpoint freshness remains the flow author's
+responsibility.
+
+See [Workflow guide](docs/flow.md) and [reusable flow definitions](docs/flow.md#reusable-flow-definitions).
 
 ## Knowledge and external context
 
@@ -399,6 +443,8 @@ data. For a deployment, review the security and networking documentation
 before enabling external services or persistent tool preapprovals.
 
 - [Architecture](docs/architecture.md)
+- [Data flows, stores and trust boundaries](docs/data-flow.md)
+- [Security control evidence map](docs/security-controls.md)
 - [Security](docs/security.md)
 - [Deployment](docs/deployment.md)
 - [Python SDK](docs/python-sdk.md)
@@ -415,3 +461,7 @@ uv run --frozen python -m pytest
 ## Agent Skills
 
 Optional [Agent Skills](docs/skills.md) provide procedural guidance independently of MCP tools. Activate configured skills with `--skill NAME` or let the agent choose them. The separately administrator-authorized [sandbox](docs/sandbox.md) (offline by default, with optional admin-only network grants for installed skill scripts) can execute installed scripts and LLM-generated code in approved runtimes with configured language interpreters. Generated code is restricted to offline runtimes. Active skills can be delegated explicitly to sub-runs. User and project configuration can supply named values and text context files, loaded on activation. Docker is optional; skills remain read-only by default. See [Skill configuration and approvals](docs/skills.md) and the [sandbox execution matrix](docs/sandbox.md#tool-availability-and-approval) for setup, language selection and tool availability.
+
+### AI output labeling
+
+Optional `[output].ai_label`, CLI `--ai-label`, and Flow step `ai_label` mark explicit model output files with model/provider provenance. `sidecar` preserves output bytes; `inline` additionally marks human-readable MD/TXT. See [AI output labeling](docs/output-labels.md) for admin minimums and limits.

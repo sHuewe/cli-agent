@@ -116,3 +116,7 @@ timeout = 120
 # max_read_bytes = 2560000
 # compress_min_chars = 20000
 # required = true
+
+# Optional labeling of explicit model output files (default: none).
+# [output]
+# ai_label = "sidecar" # none | sidecar | inline

@@ -31,7 +31,7 @@ def _host_list(values: Any, key: str) -> tuple[str, ...]:
 
 def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminConfig:
     allowed = {"model_allowed_hosts", "mcp_allowed_hosts", "web_allowed_hosts",
-               "model_credentials", "trusted_servers", "web_providers"}
+               "model_credentials", "trusted_servers", "web_providers", "telemetry_enabled"}
     unknown = set(overrides) - allowed
     if unknown:
         raise TypeError(f"Unbekannte Admin-Optionen: {sorted(unknown)}")
@@ -40,6 +40,11 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         for k, v in overrides.items() if k.endswith("_allowed_hosts")
     }
     result = replace(policy, network=replace(policy.network, **net))
+    if "telemetry_enabled" in overrides:
+        enabled = overrides["telemetry_enabled"]
+        if type(enabled) is not bool:
+            raise ValueError("telemetry_enabled must be a boolean.")
+        result = replace(result, telemetry_enabled=enabled)
     if "model_credentials" in overrides:
         credentials = overrides["model_credentials"]
         if not isinstance(credentials, (tuple, list)) or not all(

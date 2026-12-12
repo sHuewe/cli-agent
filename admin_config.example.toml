@@ -7,6 +7,11 @@ model_allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 mcp_allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 web_allowed_hosts = []
 
+# Capability grant only; users must separately opt in to local tracing.
+# Missing or false denies export even when user/project telemetry is enabled.
+[telemetry]
+enabled = false
+
 # Authenticated web providers are configured exclusively in this machine-wide
 # policy. The secret itself is never stored here: token_env names the process
 # environment variable that contains the user's Confluence Personal Access Token.
@@ -128,3 +133,15 @@ web_allowed_hosts = []
 # python = "/usr/local/bin/python"
 # javascript = "/usr/bin/node"
 # bash = "/bin/bash"
+
+# Optional metadata-only security audit stream (independent of telemetry/logging).
+# Collect stderr in a protected enterprise sink; local output is not tamper-proof.
+# revision is a non-secret deployment policy identifier, not a content hash.
+# [security_audit]
+# enabled = true
+# revision = "policy-2026-01"
+
+# Optional mandatory minimum for explicit model output labeling.
+# User/CLI/Flow choices cannot reduce this minimum. Default: none.
+# [output]
+# minimum_ai_label = "sidecar" # none | sidecar | inline

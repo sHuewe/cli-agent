@@ -10,7 +10,7 @@ from cli_agent.workflows.flow_python_script import prepare_script_config, run_sc
 MAX_ERROR_CHARS = 4096
 
 
-def prepare_validator_config(workspace: Path, config: Any) -> dict[str, Any]:
+def prepare_validator_config(workspace: Path, config: Any, *, flow_root: Path | None = None) -> dict[str, Any]:
     if not isinstance(config, dict) or set(config) - {
         "path", "interpreter", "args", "timeout_seconds", "retries",
     }:
@@ -34,6 +34,7 @@ def prepare_validator_config(workspace: Path, config: Any) -> dict[str, Any]:
         raise ValueError("output_validator.retries must be an integer in [0, 10].")
     return prepare_script_config(
         workspace, {**config, "timeout_seconds": timeout, "retries": retries},
+        flow_root=flow_root,
     )
 
 

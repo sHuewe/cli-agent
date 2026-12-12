@@ -245,8 +245,9 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
         workspace_access=args.os_access, workspace=workspace,
     )
     configure_logging(config.logging)
-    from cli_agent.platform.telemetry import configure_telemetry
-    configure_telemetry(config.telemetry)
+    from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
+    telemetry_config = effective_telemetry(config.telemetry, admin)
+    configure_telemetry(telemetry_config)
     approval_workspace = None
     if args.os_access == "write":
         approval_workspace = Workspace.from_directory(
@@ -289,7 +290,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             **({"sandbox_policy": admin.sandbox} if getattr(getattr(admin, "sandbox", None), "enabled", False) else {}),
             **({"skills": config.skills} if getattr(getattr(config, "skills", None), "enabled", False) else {}),
         )
-        agent.telemetry_config = config.telemetry
+        agent.telemetry_config = telemetry_config
         agent.event_callback = session.on_agent_event
         session.broker.set_event_sender(session._send_user_message)
         return agent

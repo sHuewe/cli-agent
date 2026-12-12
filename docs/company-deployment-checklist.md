@@ -21,11 +21,15 @@ The following items document the current hardening status. A checked item indica
 - [x] **Web, knowledge and explicit file context treated as untrusted input.** Reference data are provided in the same transient synthetic user message. Actual user input is preserved in working context and the synthetic message does not enter `self.history`.
 - [x] **Generous emergency safety limits on MCP sizes.** Tool counts, instructions, descriptions, schemas, total metadata and individual results have fixed ceilings well above normal usage, acting as last-resort protection against broken or compromised servers.
 - [x] **OKF/Knowledge access contained inside the chosen root.** `[okf].repository` specifies a separate read-only filesystem boundary, potentially outside the project workspace. Relative escapes, absolute follow-up paths, symlink/reparse escapes and hardlink aliases are rejected; read/index limits apply. The agent accepts only repository-offered paths/tools, limits tool/concept calls and validates the final token selection. **Selecting the OKF root remains user configuration and is not constrained by an administrative allowlist.**
-- [x] **Logging and debugging data-minimal by default.** Prompt, tool argument, model message, tool result logging and context dumps are opt-in. Approval outputs redact sensitive argument names and large contents. User-configured log paths must remain relative under the cli-agent state directory; absolute paths and traversal are rejected.
+- [x] **Logging and debugging data-minimal by default.** Prompt, tool argument, model message, tool result logging and context dumps are opt-in. Approval previews bound large contents but deliberately do not redact arguments solely because of sensitive-looking field names; see [security.md](security.md#approval-preview-and-argument-redaction). User-configured log paths must remain relative under the cli-agent state directory; absolute paths and traversal are rejected.
 - [x] **Optional Docker/code-execution MCPs removed from core.** Docker Compose and Python Validator were moved to `cli-agent-mcp`; Docker daemon and container execution privileges are no longer part of the default core attack surface.
-- [x] **Dependencies and tests tightened.** Unused direct `cryptography` dependency was removed. CI verifies `uv.lock` with `uv lock --check` and runs `uv sync --frozen --extra dev` against precisely the locked environment. Security regression tests cover admin policy, networking, MCP approvals, size limits, lifecycle, workspace paths, OKF and tool dispatch. GitHub Actions tests Windows and Ubuntu with Python 3.11.
+- [x] **Dependencies and tests tightened.** `cryptography` is explicitly declared only in the dev extra for TLS tests; `certifi` is a direct runtime dependency and `coverage` a direct dev dependency. CI verifies `uv.lock` with `uv lock --check` and runs `uv sync --frozen --extra dev` against precisely the locked environment. Security regression tests cover admin policy, networking, MCP approvals, size limits, lifecycle, workspace paths, OKF and tool dispatch. GitHub Actions tests Windows and Ubuntu with Python 3.11.
 
 ## Approval prerequisites for a concrete rollout
+
+Use the [data-flow inventory](data-flow.md) and [security control map](security-controls.md)
+to record the approved runtime profile and evidence for each control.
+A checked upstream mitigation is not a statement of organizational compliance.
 
 Source code alone cannot satisfy the following requirements. They must be reviewed and documented for the specific company installation.
 
@@ -48,6 +52,13 @@ Source code alone cannot satisfy the following requirements. They must be review
 
 ## Data and logging
 
+- [ ] Verify negotiated TLS versions and certificate validation for the exact deployed transports. Core HTTPX clients enforce TLS 1.2+ and retain the existing CA bundle; optional OTLP/gRPC, external services and subprocesses require separate review. Loopback HTTP remains an explicit exception.
+- [ ] Keep administrative `[telemetry].enabled = false` (default) unless local tracing is explicitly approved. Omit the optional extra when unused. Review collector forwarding and OS-level egress if granted; restart existing processes after revocation.
+- [ ] Explicit session snapshots, evidence sources, temporary artifacts, logs, context dumps and Flow checkpoints are subject to project separation, retention and deletion rules.
+- [ ] Review SDK embedding, trusted Flow Python subprocesses, installed Skills and sandbox networking independently if enabled.
+- [ ] If the Flow Runner is used, review the selected Flow Root and all trusted definitions, prompts, scripts, validators, interpreter/configuration selections and imported dependencies. Protect shared definition directories against unauthorized modification; use a fixed reviewed revision. An external Flow Root does not grant agent OS access to that directory, and trusted host Python is not sandboxed.
+- [ ] Review root inputs for sensitive content and scope; keep credentials out of input files and CLI arguments. Use separate output paths or content-addressed checkpoint keys where needed to prevent stale ordinary checkpoints after parameter or source changes. Keep concurrent writers out of the same workspace.
+
 - [ ] Content-bearing diagnostic logging and `dump_llm_context` stay disabled except during explicitly approved diagnostics.
 - [ ] The internal LLM endpoint's retention and access rights are reviewed; there is no unintended external telemetry or training redistribution.
 - [ ] Before support bundles or backups, inspect/remove `.env`, `.cli-agent`, logs, credentials and keys.
@@ -56,7 +67,9 @@ Source code alone cannot satisfy the following requirements. They must be review
 ## Review and sign-off
 
 - [x] The automated pytest suite runs in GitHub Actions on Windows and Ubuntu using Python 3.11 and dependencies pinned by `uv.lock`.
-- [ ] Ruff, `compileall` and dependency/vulnerability scans pass for the final approved revision or are incorporated into the release process. Locking improves reproducibility but does not replace vulnerability assessment.
+- [ ] Verify the approved core deployment does not install `rag` or its ChromaDB dependency tree, and does not select `backend = "chroma"`. The optional integration requires separate security assessment and explicit approval; SQLite/OKF works without it.
+- [ ] Review the final revision's [dependency audit reports](ci-release.md#dependency-vulnerability-assessment), resolve findings affecting the approved profile, record excluded optional integrations and assess deployment-specific dependencies outside the reference profiles. Locking improves reproducibility but does not replace vulnerability assessment.
+- [ ] Ruff and `compileall` checks pass for the final approved revision where required.
 - [x] Hardening and regression tests consider prompt injection/untrusted context, MCP exfiltration, external stdio servers, path/symlink access, invalid tool calls, oversized MCP results and lifecycle failures.
 - [ ] Independent security review is completed or formally accepted for production rollout.
 - [ ] Responsible owner, purpose, allowed endpoints, active servers and approval expiration are recorded.
@@ -69,3 +82,8 @@ Extra MCP packages are not automatically covered by general `cli-agent` approval
 ## Minimum approval decision
 
 Core technical findings have been addressed or documented with mitigations in [security.md](security.md). An internal pilot or organization-wide rollout additionally requires completing the remaining operational/organizational checks and obtaining documented approval from the responsible security owner.
+
+- [ ] Review the [security audit integration](security-audit.md): if enabled, assign a non-secret policy revision, collect the stderr stream in an approved protected sink, restrict access and review delivery, retention and event coverage. Do not claim tamper resistance from the runtime alone.
+- [ ] Preserve the consolidated evidence package, separate Docker/optional RAG evidence if applicable, triaged static findings and verified main-branch artifact provenance for the approved release. Record actual model red-team and independent assessment results separately.
+
+- [ ] Review the [AI output labeling policy](output-labels.md) for explicit model exports. Set `[output].minimum_ai_label` where required; confirm disclosure of model/provider identifiers, check the hash-linked sidecars and apply a separate labeling policy to deterministic publication steps, existing checkpoints and externally produced artifacts.

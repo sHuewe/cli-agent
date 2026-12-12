@@ -29,6 +29,8 @@ dump_llm_context = false
 
 # Optional local OpenTelemetry/Jaeger tracing. Install cli-agent[telemetry].
 # Only local loopback collector endpoints are permitted.
+# Requires an explicit [telemetry] enabled = true grant in admin_config.toml.
+# Without that grant, this request is ignored and no exporter starts.
 # [telemetry]
 # enabled = true
 # service_name = "cli-agent"
@@ -166,3 +168,7 @@ timeout = 120
 #
 # The provider/model/endpoint must match the external Chroma index's
 # embedding space. Admin host and credential allowlists still apply.
+
+# Optional labeling of explicit model output files (default: none).
+# [output]
+# ai_label = "sidecar" # none | sidecar | inline

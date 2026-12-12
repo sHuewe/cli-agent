@@ -132,7 +132,8 @@ async def test_session_limit_and_shutdown():
 
 
 @pytest.mark.asyncio
-async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, monkeypatch):
+@pytest.mark.parametrize("telemetry_granted", [False, True])
+async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, monkeypatch, telemetry_granted):
     from cli_agent.settings import admin_config
     from cli_agent.interfaces import agent_api
     from cli_agent.settings import config
@@ -158,13 +159,17 @@ async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, mo
         okf: object = None
         knowledge_vector: object = None
 
-    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(), dump_llm_context=True)
+    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(), dump_llm_context=True,
+                             telemetry=config.TelemetryConfig(enabled=True))
     fake_admin = SimpleNamespace(
         network=object(), model_credentials=(), web=SimpleNamespace(providers=()),
-        mcp=object(),
+        mcp=object(), telemetry_enabled=telemetry_granted,
     )
     captured = []
     approval_fallbacks = []
+    from cli_agent.platform import telemetry
+    telemetry_started = []
+    monkeypatch.setattr(telemetry, "configure_telemetry", telemetry_started.append)
 
     async def approve_from_session(self, tool_name, arguments):
         approval_fallbacks.append((self, tool_name, arguments))
@@ -204,6 +209,9 @@ async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, mo
     assert captured[0][1]["workspace_access"] == "read"
     assert captured[0][1]["dump_llm_context"] is False
     assert fake_config.dump_llm_context is True  # API must not mutate CLI configuration
+    assert session.agent.telemetry_config.enabled is telemetry_granted
+    assert telemetry_started == [session.agent.telemetry_config]
+    assert fake_config.telemetry.enabled is True
     callback = captured[0][1]["approval_callback"]
     assert await callback("os__write_file", {"path": "a.txt"}) is True
     assert await callback("external__search", {"query": "q"}) is True

@@ -27,11 +27,15 @@ Der feste Workspace wird beim Start angegeben:
 cli-agent-flow run flow.toml --workspace C:\dev\project
 ```
 
-Die Flow-Datei selbst, Subflow-Dateien, Prompt-Dateien, Context-Dateien und Outputs müssen
-innerhalb dieses Workspace liegen. Relative Pfade für `flow`, `prompt_file`,
-`add_file_context`/`context_file` und `output` werden immer relativ zum
-Workspace-Root interpretiert, unabhängig davon, in welchem Unterordner die
-`flow.toml` liegt. Fehlende Elternordner eines `output`-Pfads werden beim
+Mit `--flow-root` kann der Aufrufer einen festen, vertrauenswürdigen
+Definitionsordner unabhängig vom Workspace wählen. Ohne diese Option ist
+der Workspace zugleich der Flow Root. Flow-TOML, Subflows, Prompts,
+System-Prompts, JSON-Schemas und vertrauenswürdige Python-Skripte/Validatoren
+werden relativ zum Flow Root aufgelöst. `add_file_context`/`context_file`,
+Projekt-Datenpfade, Outputs und Checkpoints bleiben workspacegebunden.
+Die Pfade beziehen sich auf die jeweilige feste Wurzel, unabhängig vom
+Unterordner der `flow.toml`. Relative Interpreterpfade bleiben
+workspace-relativ. Fehlende Elternordner eines `output`-Pfads werden beim
 Flow-Lauf automatisch rekursiv angelegt. Das gilt auch für dynamische
 `foreach`-Outputs wie `states/\${item.state_id}/players/\${iteration.id}.json`.
 Die reine Validierung des Flows legt dabei noch keine Verzeichnisse an. Konfigurationsdateien sind davon bewusst ausgenommen:
@@ -41,7 +45,7 @@ des Workspace liegen.
 
 ## Pfadsemantik
 
-Bei folgender Workspace-Struktur:
+Beispiel ohne separates `--flow-root` (bisherige Pfadsemantik):
 
 ```text
 workspace/
@@ -70,8 +74,10 @@ Dabei beziehen sich `flow`, `prompt_file`, `add_file_context` und `output` auf
 `workspace/`. Nur `config = "config.toml"` bezieht sich auf den Ordner der
 Flow-Datei und bezeichnet hier daher `workspace/flow/config.toml`.
 
-`..` bleibt auch bei workspace-relativen Datenpfaden verboten; absolute Pfade
-müssen weiterhin innerhalb des festen Workspace liegen.
+`..` bleibt verboten; absolute Ressourcen- und Datenpfade müssen innerhalb
+ihrer jeweils zulässigen festen Wurzel liegen. Symlink-/Reparse-Ausbrüche
+werden abgewiesen. Die bisherige Ausnahme für explizite Agent-Configs und
+Python-Interpreter bleibt bestehen.
 
 ## Format
 
@@ -169,9 +175,12 @@ Inputs werden **nicht vererbt**. Ebenso werden weder Parent-`vars` noch
 Parent-Step-Outputs automatisch im Child sichtbar. Daten gelangen ausschließlich
 über `[steps.input]` in den Child und stehen dort über
 `${input.<name>}` zur Verfügung. Die Menge der übergebenen Namen muss exakt
-der Child-Deklaration `inputs = [...]` entsprechen. Ein Flow mit deklarierten
-Inputs kann deshalb nicht direkt mit `cli-agent-flow run` ausgeführt werden;
-er benötigt einen aufrufenden Flow.
+der Child-Deklaration `inputs = [...]` entsprechen. Beim direkten Aufruf
+können dieselben Inputs über `--input-file` (TOML/JSON im Workspace),
+`--input NAME=VALUE` (Strings), `--input-json NAME=JSON` (typisierte Werte)
+oder die Python-Schnittstelle übergeben werden. Optionale `[input_defaults]`
+gelten nur für Root-Aufrufe; Input-Datei und CLI überschreiben die Defaults.
+Child-Aufrufe erfordern weiterhin sämtliche expliziten Mappings.
 
 `result` ist kein eigener Step. Es ist ein Flow-level Verweis auf
 `steps.<id>.output` oder ein Feld eines JSON-Outputs, zum Beispiel:
@@ -183,8 +192,9 @@ result = "steps.review.output.result"
 Ein normal direkt gestarteter Top-Level-Flow benötigt kein `result`. Sobald
 ein Flow als Child verwendet wird, ist `result` dagegen verpflichtend.
 
-Child-Flows laufen im selben Prozess und immer im **gleichen festen
-Workspace** wie der Parent. Der Child kann den Workspace nicht überschreiben.
+Child-Flows laufen im selben Prozess und immer mit dem **gleichen festen
+Workspace und Flow Root** wie der Parent. Der Child kann keine der beiden
+Wurzeln überschreiben.
 Parent-`exclude_paths` werden als Restriktion in alle Child-Flows
 weitergereicht; ein Child kann sie nicht wieder freigeben. Flow-Datei,
 Prompt-/Context-Dateien und workspace-lokale Config-Dateien aller statisch
@@ -192,9 +202,9 @@ referenzierten Child-Flows werden außerdem gemeinsam als geschützte
 Flow-Eingaben behandelt.
 
 Subflow-Pfade dürfen nicht aus LLM-, `foreach`- oder Input-Daten erzeugt
-werden. Sie werden mit denselben Workspace-Grenzen wie andere Flow-Datenpfade
-geprüft: `..`, Symlink-/Reparse-Ausbrüche und aufgelöste Ziele außerhalb des
-festen Workspace werden abgewiesen. Damit kann dynamischer Inhalt zwar bestimmen,
+werden. Sie werden gegen den festen Flow Root geprüft: `..`,
+Symlink-/Reparse-Ausbrüche und Ziele außerhalb des Flow Root werden
+abgewiesen. Damit kann dynamischer Inhalt zwar bestimmen,
 **welche Daten** ein statisch festgelegter Child-Flow erhält, aber nicht,
 **welcher Flow** oder welche Capabilities ausgeführt werden.
 
@@ -248,7 +258,9 @@ Wichtig: Der Abschlussmarker ersetzt keine Invalidierung bei Änderungen
 an Quelltexten, Prompt-Dateien oder Modellen. Nach solchen Änderungen
 müssen die zugehörigen Checkpoints einschließlich Abschlussmarker
 invalidiert werden. Der Flow-Definitionstext ist dagegen Teil der
-Markeridentität; Änderungen an ihm erzeugen eine neue Identität.
+Markeridentität; Änderungen an ihm erzeugen eine neue Identität. Der externe
+Flow Root und die effektiven Root-Inputs gehen ebenfalls in die Compact-
+Checkpoint-Identität ein. Normale JSON-Checkpoints bleiben davon unabhängig.
 
 Child-interne JSON-Checkpoints behalten ihre normale Semantik. Der Subflow-Step
 selbst erzeugt in dieser ersten Version keinen zusätzlichen Parent-Checkpoint;
@@ -1162,3 +1174,11 @@ Mit `cli-agent-flow run flow.toml --delete-invalid-checkpoints` (Alias: `--delet
 ## Fachliche Output-Validierung
 
 JSON-Modellschritte können optionale vertrauenswürdige [Python-Validatoren](flow-output-validator.md) verwenden, um Antworten vor dem Speichern zu prüfen und bei Bedarf zu korrigieren sowie Checkpoints beim Fortsetzen erneut zu validieren.
+
+## Wiederverwendbare Flows
+
+Mit `--flow-root` kann der Aufrufer einen festen, vertrauenswürdigen Definitionsordner unabhängig vom Workspace wählen. Ohne diese Option bleibt der Workspace die Basis für Flow-TOML, Subflows, Prompts, JSON-Schemas und Skripte. Projektkontext, Ausgaben und Checkpoints bleiben workspacegebunden. `--input-file` (TOML/JSON im Workspace) und wiederholbare `--input name=value` (Strings) oder `--input-json name=JSON` (typisierte Werte) erlauben deklarierte Root-Inputs. Optionale `[input_defaults]` gelten nur beim direkten Root-Aufruf; die Reihenfolge ist Defaults, Input-Datei, CLI. Subflows behalten explizite Input-Mappings. Normale JSON-Checkpoints behalten ihre bisherige Semantik; nur Compact Checkpoints berücksichtigen zusätzlich den externen Root und die Root-Invocation. Siehe [englische Referenz](flow.md#reusable-flow-definitions).
+
+## KI-Kennzeichnung von Ausgaben
+
+Modell- und Conversation-Steps mit explizitem `output` können `ai_label = "none"`, `"sidecar"` oder `"inline"` setzen. JSON-Verträge und interne Step-Ergebnisse bleiben unverändert. Bei `inline` erhalten MD-/TXT-Textdateien zusätzlich einen sichtbaren Hinweis mit dem konfigurierten Modell und Provider. Eine maschinenlesbare Begleitdatei bindet die Herkunft über SHA-256 an die gespeicherten Bytes. Bestehende Checkpoints werden nicht nachträglich gekennzeichnet. Die administrative Mindestvorgabe kann nicht unterschritten werden. Details und Grenzen: [AI output labeling](output-labels.md).

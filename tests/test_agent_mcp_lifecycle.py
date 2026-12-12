@@ -704,3 +704,97 @@ def test_internal_reentry_can_be_disabled_and_reenabled_without_connection(tmp_p
         finally:
             await agent.close()
     asyncio.run(exercise())
+
+
+def test_http_mcp_connect_uses_real_loopback_transport_and_tls_policy(tmp_path, monkeypatch):
+    import json
+    import ssl
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import httpx
+
+    seen = []
+    real_client = httpx.AsyncClient
+
+    def create_client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        context = kwargs["verify"]
+        assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname
+        return real_client(**kwargs)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(request["method"])
+            if request["method"] == "initialize":
+                response = {
+                    "jsonrpc": "2.0", "id": request["id"],
+                    "result": {
+                        "protocolVersion": request["params"]["protocolVersion"],
+                        "capabilities": {},
+                        "serverInfo": {"name": "loopback-test", "version": "1"},
+                    },
+                }
+                body = json.dumps(response).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(202)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def do_GET(self):
+            self.send_response(405)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    monkeypatch.setattr(agent_mcp_module.httpx, "AsyncClient", create_client)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+
+    async def exercise():
+        agent = make_agent(tmp_path)
+        async with AsyncExitStack() as stack:
+            session, instructions = await agent._connect_server(
+                stack, McpServerConfig(name="local", transport="streamable_http", url=url),
+            )
+            assert session is not None
+            assert instructions is None
+
+    try:
+        asyncio.run(exercise())
+        assert "initialize" in seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_mcp_denies_unapproved_host_before_client_creation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        agent_mcp_module.httpx, "AsyncClient",
+        lambda **kwargs: pytest.fail("unapproved host reached HTTP client"),
+    )
+
+    async def exercise():
+        agent = make_agent(tmp_path)
+        async with AsyncExitStack() as stack:
+            with pytest.raises(ValueError, match="nicht erlaubt"):
+                await agent._connect_server(
+                    stack, McpServerConfig(
+                        name="blocked", transport="streamable_http",
+                        url="https://outside.example/mcp",
+                    ),
+                )
+    asyncio.run(exercise())

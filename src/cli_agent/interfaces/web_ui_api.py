@@ -35,7 +35,7 @@ async def run_web_ui_via_api(
     from cli_agent.interfaces.session_persistence import SessionPersistence
     from cli_agent.interfaces.cli import build_preapproval_callback
     from cli_agent.settings.config import McpServerConfig, SkillsConfig, TelemetryConfig, default_config_file
-    from cli_agent.platform.telemetry import configure_telemetry
+    from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
     from cli_agent.context.file_context import ContextFileCliAgent
     from cli_agent.models.model_factory import create_model_client
     from cli_agent.platform.logging_setup import configure_logging
@@ -45,7 +45,9 @@ async def run_web_ui_via_api(
     configure_logging(config.logging)
     # Use the same opt-in telemetry configuration as CLI/API sessions.
     # The worker's agent.ask() establishes its own isolated telemetry scope.
-    telemetry_config = getattr(config, "telemetry", TelemetryConfig())
+    telemetry_config = effective_telemetry(
+        getattr(config, "telemetry", TelemetryConfig()), admin_config,
+    )
     configure_telemetry(telemetry_config)
     from cli_agent.settings.project_config import read_project_ui_template
     from cli_agent.interfaces.web_ui import render_index_html
@@ -70,7 +72,8 @@ async def run_web_ui_via_api(
             McpServerConfig(name="os", config={"allow_write_files": True}),
             protected_paths=(config_file, *exclusions),
             mutation_protected_paths=tuple(
-                item.source_path for item in file_contexts
+                [item.source_path for item in file_contexts]
+                + list(getattr(output_target, "label_protected_paths", ()))
             ),
         )
         if args.os_access == "write" else None

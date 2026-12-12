@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import os
+import hashlib
+import json
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PureWindowsPath
@@ -52,8 +54,55 @@ class OutputTarget:
     path: Path
     allow_initial_overwrite: bool
     _written: bool = field(default=False, init=False, repr=False)
+    _label: tuple[str, str, str, str] | None = field(default=None, init=False, repr=False)
+    _sidecar: OutputTarget | None = field(default=None, init=False, repr=False)
+    _label_workspace: Path | None = field(default=None, init=False, repr=False)
+
+    def configure_ai_label(self, workspace: Path, *, mode: str, model: str,
+                           provider: str, response_format: str,
+                           protected_paths: Iterable[Path] = ()) -> None:
+        from cli_agent.settings.output_labels import is_sidecar, sidecar_path, validate_identity, validate_mode
+        mode = validate_mode(mode)
+        if mode == "none":
+            self._label = None
+            self._sidecar = None
+            return
+        if is_sidecar(self.path):
+            raise ValueError("The .ai-meta.json suffix is reserved for AI output metadata.")
+        model, provider = validate_identity(model), validate_identity(provider)
+        companion = sidecar_path(self.path)
+        for protected in protected_paths:
+            if (os.path.normcase(str(companion.resolve())) == os.path.normcase(str(protected.resolve()))
+                    or (companion.exists() and protected.exists() and companion.samefile(protected))):
+                raise ValueError("AI output metadata conflicts with a protected input.")
+        self._sidecar = prepare_ai_sidecar(workspace, self.path, overwrite=self.allow_initial_overwrite or self._written)
+        self._label = (mode, model, provider, response_format)
+        self._label_workspace = workspace
+
+    @property
+    def label_protected_paths(self) -> tuple[Path, ...]:
+        return (self.path, self._sidecar.path) if self._sidecar is not None else ()
 
     def write_text(self, text: str) -> None:
+        if self._label is not None:
+            from cli_agent.settings.output_labels import metadata, render_output
+            mode, model, provider, response_format = self._label
+            if self._label_workspace is None:
+                raise RuntimeError("Missing AI label workspace.")
+            # Recheck ownership and path safety before writing; no unrelated
+            # existing metadata is silently replaced, including on later turns.
+            companion = prepare_ai_sidecar(self._label_workspace, self.path,
+                                           overwrite=self.allow_initial_overwrite or self._written)
+            text = render_output(text, self.path, mode=mode, response_format=response_format,
+                                 model=model, provider=provider)
+            evidence = metadata(text, model=model, provider=provider)
+            self._write_text(text)
+            companion._write_text(evidence)
+            self._sidecar = companion
+            return
+        self._write_text(text)
+
+    def _write_text(self, text: str) -> None:
         if self.allow_initial_overwrite or self._written:
             _atomic_replace_text(self.path, text)
         else:
@@ -400,6 +449,52 @@ def prepare_output_target(
             )
 
     return OutputTarget(path=resolved, allow_initial_overwrite=overwrite and exists)
+
+
+def matching_ai_sidecar(workspace: Path, output: Path) -> Path | None:
+    """Return a locally matching sidecar, never a proof of authorship."""
+    from cli_agent.settings.output_labels import SCHEMA, sidecar_path
+    companion = sidecar_path(output)
+    if not companion.exists() and not path_entry_is_symlink_or_reparse(companion):
+        return None
+    try:
+        target = prepare_output_target(workspace, companion, overwrite=True)
+        primary = prepare_output_target(workspace, output, overwrite=True)
+        if not primary.path.is_file():
+            return None
+        if target.path.stat().st_size > 16_384 or primary.path.stat().st_size > MAX_LLM_INPUT_FILE_BYTES:
+            return None
+        with target.path.open("rb") as stream:
+            raw = stream.read(16_385)
+        if len(raw) > 16_384:
+            return None
+        record = json.loads(raw)
+        if (not isinstance(record, dict) or record.get("schema") != SCHEMA
+                or record.get("schema_version") != 1 or record.get("ai_generated") is not True
+                or record.get("generator") != "cli-agent"):
+            return None
+        digest = hashlib.sha256()
+        total = 0
+        with primary.path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                total += len(block)
+                if total > MAX_LLM_INPUT_FILE_BYTES:
+                    return None
+                digest.update(block)
+        return target.path if digest.hexdigest() == record.get("content_sha256") else None
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def prepare_ai_sidecar(workspace: Path, output: Path, *, overwrite: bool,
+                       allow_missing_parent: bool = False) -> OutputTarget:
+    from cli_agent.settings.output_labels import sidecar_path
+    path = sidecar_path(output)
+    target = prepare_output_target(workspace, path, overwrite=overwrite,
+                                   allow_missing_parent=allow_missing_parent)
+    if target.allow_initial_overwrite and matching_ai_sidecar(workspace, output) is None:
+        raise ValueError("Existing AI metadata does not match the output; remove or move it explicitly.")
+    return target
 
 
 def read_existing_output_text(

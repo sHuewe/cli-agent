@@ -27,16 +27,16 @@ def schema_pointer_target(schema: Any, pointer: str) -> Any:
     for raw_token in pointer[1:].split("/"):
         if "~" in raw_token and not __import__("re").fullmatch(r"(?:[^~]|~[01])*", raw_token):
             raise ValueError(f"Invalid JSON Pointer escape in {pointer!r}.")
-        token = raw_token.replace("~1", "/").replace("~0", "~")
+        segment = raw_token.replace("~1", "/").replace("~0", "~")
         try:
             if isinstance(target, dict):
-                target = target[token]
-            elif isinstance(target, list) and token.isascii() and token.isdecimal() and (
-                token == "0" or not token.startswith("0")
+                target = target[segment]
+            elif isinstance(target, list) and segment.isascii() and segment.isdecimal() and (
+                segment == "0" or not segment.startswith("0")
             ):
-                target = target[int(token)]
+                target = target[int(segment)]
             else:
-                raise KeyError(token)
+                raise KeyError(segment)
         except (KeyError, IndexError) as exc:
             raise ValueError(f"Unknown schema pointer: {pointer!r}.") from exc
     return target
