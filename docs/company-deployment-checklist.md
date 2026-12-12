@@ -56,6 +56,8 @@ Source code alone cannot satisfy the following requirements. They must be review
 - [ ] Keep administrative `[telemetry].enabled = false` (default) unless local tracing is explicitly approved. Omit the optional extra when unused. Review collector forwarding and OS-level egress if granted; restart existing processes after revocation.
 - [ ] Explicit session snapshots, evidence sources, temporary artifacts, logs, context dumps and Flow checkpoints are subject to project separation, retention and deletion rules.
 - [ ] Review SDK embedding, trusted Flow Python subprocesses, installed Skills and sandbox networking independently if enabled.
+- [ ] If the Flow Runner is used, review the selected Flow Root and all trusted definitions, prompts, scripts, validators, interpreter/configuration selections and imported dependencies. Protect shared definition directories against unauthorized modification; use a fixed reviewed revision. An external Flow Root does not grant agent OS access to that directory, and trusted host Python is not sandboxed.
+- [ ] Review root inputs for sensitive content and scope; keep credentials out of input files and CLI arguments. Use separate output paths or content-addressed checkpoint keys where needed to prevent stale ordinary checkpoints after parameter or source changes. Keep concurrent writers out of the same workspace.
 
 - [ ] Content-bearing diagnostic logging and `dump_llm_context` stay disabled except during explicitly approved diagnostics.
 - [ ] The internal LLM endpoint's retention and access rights are reviewed; there is no unintended external telemetry or training redistribution.

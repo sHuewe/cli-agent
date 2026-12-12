@@ -182,7 +182,13 @@ See [project configuration](workspace-project-config.md),
 The Flow Runner loads a static, validated TOML definition, creates agent
 instances for model steps, passes declared data between steps and supports
 foreach, subflows, JSON schema contracts, checkpoints, retries, conditional
-steps and deterministic operations. Per-step tool policies can restrict
+steps and deterministic operations. The caller may select a fixed trusted Flow
+Root independently of the workspace. Static orchestration resources resolve
+against that root; project context, declared outputs and checkpoint storage
+remain workspace-bound. Root defaults, explicit workspace input files and
+CLI/SDK inputs parameterize declared data fields, not static capability or
+resource selection. Children share both roots and receive explicit input
+mappings. Per-step tool policies can restrict
 capabilities and exact mutation paths for built-in OS tools. Trusted Python
 subprocess steps execute with normal OS permissions, not inside the optional
 Docker sandbox. See [flow.md](flow.md), [flow-step-tool-policy.md](flow-step-tool-policy.md)

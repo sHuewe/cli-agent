@@ -393,7 +393,20 @@ Per-step tool preapprovals are exact names, just like CLI
 step while keeping workspace and security capabilities under static flow
 configuration.
 
-See [Workflow guide](docs/flow.md).
+Reusable workflows can live outside the target project. The explicit
+`--flow-root` selects a fixed trusted definition directory; the workspace
+remains the project-data and output boundary. Root inputs support defaults,
+workspace-local TOML/JSON input files and typed CLI overrides.
+
+```powershell
+cli-agent-flow run flow/main.toml --flow-root C:\shared\flows --workspace C:\projects\my-project --input-file .cli-agent/flows/main.toml --input language=en --input-json max_items=50
+```
+
+Without `--flow-root`, existing workspace-relative definitions continue to
+work. Ordinary JSON checkpoint freshness remains the flow author's
+responsibility.
+
+See [Workflow guide](docs/flow.md) and [reusable flow definitions](docs/flow.md#reusable-flow-definitions).
 
 ## Knowledge and external context
 

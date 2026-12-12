@@ -82,29 +82,62 @@ references and sub-run handoffs are not additional privileges.
 
 ```mermaid
 flowchart TD
-    U["Trusted flow author / operator"] --> F["Static TOML and input files"]
-    F --> V["Validation / orchestration"]
-    A["Machine policy and step grants"] -.-> V
-    V <--> C[("Existing validated checkpoints")]
+    U["Trusted flow author / operator"]
+    subgraph FR["Fixed trusted Flow Root (workspace by default)"]
+        F[("Flow TOML, subflows, prompts, schemas, scripts")]
+    end
+    subgraph WS["Fixed project workspace"]
+        I[("Explicit TOML / JSON input file")]
+        D[("Project data and reference files")]
+        C[("Declared outputs and ordinary JSON checkpoints")]
+        K[(".cli-agent/flow-checkpoints/")]
+    end
+    U -.->|"Select roots and flow"| V["Validation / orchestration"]
+    F -->|"Static definitions and defaults"| V
+    U -->|"Explicit CLI / SDK inputs"| V
+    I -->|"Input overrides"| V
+    A["Machine-wide admin policy and static step grants"] -.-> V
+    G["Selected agent configuration"] -.-> V
+    C -->|"Run-start checkpoints"| V
+    K -->|"Validated compact completion records"| V
     V --> R["Agent step / foreach / child flow"]
-    R <--> M["Model and granted tools"]
+    R <-->|"Inference / permitted MCP calls"| M["Approved model and granted tools"]
+    R <-->|"Granted built-in OS access"| D
+    D -->|"Declared file context"| V
     V --> J["Deterministic JSON / filesystem operations"]
-    V --> P["Trusted Python subprocess"]
+    V --> P["Trusted Python subprocess (cwd = workspace)"]
     V --> S["Authorized native Skill sandbox step"]
+    D -->|"Declared reads"| J
+    V -->|"Declared input envelope"| P
     R --> O["Validated declared output"]
     J --> O
     P --> O
     S --> O
     O --> C
     O --> V
+    V -->|"Compact completion record"| K
 ```
 
-Flow configuration, prompts and declared inputs are protected from built-in
-OS mutations. Data from earlier outputs can drive declared iterations and
-variables, not select arbitrary script paths, interpreters or tool grants.
-Python subprocess steps are host code with ordinary process permissions;
-they are not equivalent to sandbox steps. Resume is based on validated
-checkpoint rules, not a guarantee of transactional external side effects.
+The operator selects both roots before execution; all nested flows share
+them. The Flow Root is a trusted definition source, not a second OS MCP
+workspace or a writable runner output destination. It may coincide with
+the workspace; in that case declared resources remain protected from
+built-in OS mutations. The runner resolves static resources against the
+Flow Root and project context, outputs and checkpoints against the workspace.
+Configuration selection keeps its existing rules (relative to the declaring
+TOML when explicit). Input precedence is root defaults, explicit input file,
+then CLI overrides; SDK inputs override defaults. Child flows receive
+explicit mappings only. Typed data and earlier outputs can drive permitted
+iterations and variables but cannot select new roots, static script paths,
+interpreters or tool grants.
+
+Trusted Python subprocesses run with ordinary host permissions and workspace
+as cwd; the diagram describes the runner-managed data flow, not containment
+of arbitrary host code or external services. Ordinary JSON checkpoints
+retain the run-start validation rules and do not establish freshness after
+input or source changes. Compact completion records additionally bind the
+external Flow Root and effective root invocation inputs; they do not prove
+transactional side effects or source freshness. See [reusable flows](flow.md#reusable-flow-definitions).
 
 ## DFD 3 — Security and trust boundaries
 
@@ -226,8 +259,10 @@ cross-project OS isolation guarantee is provided.
 | Agent to workspace | Reads, edits, generated files | Filesystem | Built-in OS containment, sensitive-path checks and effective grants |
 | Agent to Skills | Installed instructions, resources and named context | Local reads / model context | Installed Skills are trusted instructions; resource access is bounded |
 | Agent to sandbox | Explicit script, code, input bytes and result artifacts | Container transfer / local process | Admin runtime mapping, resource limits, no host workspace mounts; network-enabled installed scripts are a separate exception |
+| Flow definitions to runner | Static TOML, subflows, prompts, system prompts, JSON Schemas and trusted script/validator sources | Selected fixed Flow Root (workspace by default) | Static path containment and link checks; trusted author/operator; no extra general OS MCP access |
+| Root inputs to runner | Declared typed values and defaults | Flow TOML, explicit workspace-local TOML/JSON file, CLI or SDK | Bounded JSON-compatible values; explicit child mappings; no dynamic resource or capability selection |
 | Flow to Python subprocess | Declared JSON inputs, outputs, diagnostics | Stdin/stdout/stderr | Static fingerprinted script/interpreter, timeout; normal OS rights, imports not fingerprinted |
-| Flow to checkpoints | Declared JSON or text outputs | Workspace filesystem | Output validation, path checks and checkpoint rules; persistent |
+| Flow to checkpoints | Declared JSON outputs and compact completion records | Workspace filesystem | Run-start validation; ordinary checkpoints do not prove freshness; compact identity includes external root and effective root inputs; persistent |
 | Agent to explicit session snapshot | Dialogue, evidence, referenced source payloads | Workspace `.cli-agent/sessions` | Explicit API save; bounded/validated format; not an encrypted vault |
 | Agent to logs/dumps | Diagnostics; optional model and tool content | Local files | Content logging/dumps off by default; OS access and retention remain operator tasks |
 | Agent to artifact store | MCP result/export data and sandbox output bytes | Workspace `.cli-agent/mcp-data-<id>/` or in-memory binary registry | Registered artifacts and bounded transfers; cleanup can be incomplete |

@@ -364,3 +364,18 @@ Prompts, Toolargumente, Modellnachrichten, Toolresultate und Context Dumps sind 
 ## Optionale Docker-MCPs
 
 Docker Compose und Python Validator sind in `sHuewe/cli-agent-mcp` ausgelagert. Docker-Daemon-/Container-Ausführungsrisiken gehören damit nicht zur allgemeinen Security-Grenze des Core-Agenten, solange dieses optionale Paket nicht installiert und angebunden wird. Für die Anbindung als stdio-MCP ist ein explizites administratives Launchprofil erforderlich.
+
+## Wiederverwendbare Flows
+
+Der Aufrufer kann mit `--flow-root` eine feste vertrauenswürdige Quelle für
+Flow-Definitionen, Subflows, Prompts, JSON-Schemas und Python-Skripte bzw.
+Validatoren wählen. Standardmäßig entspricht sie dem Workspace. Daraus
+folgt keine zusätzliche OS-MCP-Berechtigung; Projektkontext, deklarierte
+Ausgaben und Checkpoints bleiben workspacegebunden. Innerhalb des Workspace
+liegende deklarierte Ressourcen behalten den bestehenden Mutationsschutz.
+Root-Inputs sind begrenzte typisierte Daten und ändern weder statische
+Ressourcen noch administrative Berechtigungen. Vertrauenswürdige Python-
+Subprozesse laufen weiterhin mit normalen Host-Rechten. Reguläre JSON-
+Checkpoints beweisen keine Aktualität über mehrere Aufrufe hinweg; kompakte
+Abschlussmarker berücksichtigen zusätzlich externen Root und effektive
+Root-Inputs. Siehe [englische Security-Referenz](security.md#reusable-flow-roots-and-invocation-inputs).

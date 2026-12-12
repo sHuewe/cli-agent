@@ -91,6 +91,11 @@ optional sandbox networking and local telemetry require their own review.
 Local telemetry is denied unless administrative `[telemetry].enabled = true`
 and user/project opt-in are both present. Leave the grant disabled in
 restricted deployments unless the collector and its egress are approved.
+For reusable flows, review the selected fixed Flow Root as trusted local
+orchestration and protect shared definition directories against unauthorized
+changes. The Flow Root is not an extra workspace grant; trusted Python
+subprocesses still require their own host-code assessment. See
+[reusable flow definitions](flow.md#reusable-flow-definitions).
 
 The security architecture deliberately separates user configuration from machine-wide `admin_config.toml`.
 

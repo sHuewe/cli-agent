@@ -31,9 +31,9 @@ cli-agent-flow run flow.toml --workspace C:\dev\project
 
 The caller may explicitly select a separate `--flow-root`; the default is the workspace, preserving existing path semantics. The flow TOML, subflows, prompts (including system and conversation final prompts), JSON Schemas and trusted Python scripts/validators resolve against this single fixed **flow root**, not the individual TOML directory. All context and project-data paths, outputs, ordinary and compact checkpoints, and context dumps remain in the fixed **workspace**. Relative `config` paths continue to resolve from the directory of the declaring flow TOML and may be outside the workspace, as with `cli-agent --config`. Relative interpreter paths remain workspace-relative. No child flow may change either root.
 
-Missing parent directories for outputs are created recursively during execution, including dynamic `foreach` outputs, but not during validation. Traversal using `..` is prohibited for workspace-relative data paths; any absolute path still has to remain in the fixed workspace. Symlink/reparse-point escapes are rejected.
+Missing parent directories for outputs are created recursively during execution, including dynamic `foreach` outputs, but not during validation. Traversal using `..` is prohibited for resource and data paths; an absolute path must remain in its respective fixed root (Flow Root for orchestration resources, workspace for project data). Symlink/reparse-point escapes are rejected. The existing explicit config and interpreter exceptions remain.
 
-Example workspace:
+Example with the default Flow Root (workspace):
 
 ```text
 workspace/
@@ -289,7 +289,7 @@ cli-agent-flow run flows/main.toml --flow-root /shared/cli-agent-utils --workspa
 
 Defaults must be JSON-compatible literals; unknown keys and missing required inputs are errors. For concrete SDK validation using only defaults, pass `flow_input={}`; omission retains structural SDK validation.
 
-The flow root is trusted local orchestration, not a second OS MCP workspace. Paths are static, bounded by the chosen root and reject traversal, symlinks/reparse points and hardlinked resource files. The project workspace remains the only general agent file-access boundary. Trusted Python subprocesses retain their separate host execution boundary and run with workspace as cwd; they are not sandboxed by this feature.
+The flow root is trusted local orchestration, not a second OS MCP workspace. Paths are static, bounded by the chosen root and reject traversal, symlinks/reparse points and hardlinked resource files. The project workspace remains the general built-in OS MCP file-access boundary; selecting a Flow Root does not expand it. If roots overlap, declared resources inside the workspace retain their existing mutation protections. Trusted Python subprocesses retain their separate host execution boundary and run with workspace as cwd; they are not sandboxed by this feature.
 
 ## JSON checkpoints and resume
 
