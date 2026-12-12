@@ -44,6 +44,12 @@ def build_report(root: Path, sha: str, needs: dict, version: str) -> dict:
         if not any(path.is_file() for path in package.glob(pattern)):
             missing.append(f"{package.name}/{pattern}")
     jobs = {name: needs.get(name, {}).get("result", "unknown") for name in REQUIRED_JOBS}
+    event, git_ref = os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("GITHUB_REF")
+    # Non-main branch pushes/dispatches deliberately omit the compatibility
+    # matrix; PR and main runs must provide it, including manual publishing.
+    if (jobs["compatibility-test"] == "skipped" and event in {"push", "workflow_dispatch"}
+            and git_ref and git_ref != "refs/heads/main"):
+        jobs["compatibility-test"] = "not_required_for_ref"
     manifest = []
     for path in sorted(root.rglob("*")):
         if path.is_file():
@@ -126,7 +132,8 @@ def build_report(root: Path, sha: str, needs: dict, version: str) -> dict:
         "invalid_or_failed_evidence": invalid,
         "summaries": summaries,
         "bandit_unresolved_findings": bandit_findings,
-        "complete": not missing and not invalid and all(value == "success" for value in jobs.values()),
+        "complete": not missing and not invalid and all(value == "success" or (name == "compatibility-test" and value == "not_required_for_ref")
+                                                   for name, value in jobs.items()),
         "artifacts": manifest,
     }
 

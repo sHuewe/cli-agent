@@ -13,7 +13,7 @@ def _load(name):
     return module
 
 
-def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path):
+def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path, monkeypatch):
     module = _load("security_evidence_report")
     needs = {job: {"result": "success"} for job in module.REQUIRED_JOBS}
     sha = "a" * 40
@@ -52,6 +52,16 @@ def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path):
     assert not invalid["complete"] and invalid["invalid_or_failed_evidence"]
     junit.write_text('<testsuite tests="1" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
     needs["secret-security"]["result"] = "failure"
+    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    needs["secret-security"]["result"] = "success"
+    needs["compatibility-test"]["result"] = "skipped"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/feature/example")
+    assert module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/42/merge")
     assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
 
 

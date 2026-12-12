@@ -204,3 +204,5 @@ Git tag
 ## Consolidated security evidence and provenance
 
 See [security audit evidence](security-audit.md) for the deterministic Windows/Linux security test job (including optimized Python), mandatory Bandit static security gate (zero unresolved findings), redacted Gitleaks scan, pinned action references, consolidated same-run evidence bundle and main-branch artifact attestations. Package publishing requires successful evidence and provenance jobs in addition to the existing gates. The report is not an independent audit; optional Chroma and Docker evidence remain separate.
+
+The Python 3.12–3.14 compatibility matrix runs for PRs and main-branch runs, including manual publishing. A deliberate skip on a non-main push or dispatch is recorded as not required for that ref; it is not accepted on PR or main runs.

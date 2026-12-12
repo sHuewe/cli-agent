@@ -181,8 +181,8 @@ jobs:
           retention-days: 30
 
   compatibility-test:
-    name: PR compatibility / ${{ matrix.os }} / Python ${{ matrix.python-version }}
-    if: ${{ github.event_name == 'pull_request' }}
+    name: Compatibility / ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
     runs-on: ${{ matrix.os }}
 
     strategy:
