@@ -82,3 +82,6 @@ Extra MCP packages are not automatically covered by general `cli-agent` approval
 ## Minimum approval decision
 
 Core technical findings have been addressed or documented with mitigations in [security.md](security.md). An internal pilot or organization-wide rollout additionally requires completing the remaining operational/organizational checks and obtaining documented approval from the responsible security owner.
+
+- [ ] Review the [security audit integration](security-audit.md): if enabled, assign a non-secret policy revision, collect the stderr stream in an approved protected sink, restrict access and review delivery, retention and event coverage. Do not claim tamper resistance from the runtime alone.
+- [ ] Preserve the consolidated evidence package, separate Docker/optional RAG evidence if applicable, triaged static findings and verified main-branch artifact provenance for the approved release. Record actual model red-team and independent assessment results separately.

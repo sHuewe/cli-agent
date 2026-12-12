@@ -198,3 +198,7 @@ Git tag
   -> Publish to Python Package Index
   -> optional organization-specific MSI / software package
 ```
+
+## Consolidated security evidence and provenance
+
+See [security audit evidence](security-audit.md) for the deterministic Windows/Linux security test job, Bandit advisory findings, redacted Gitleaks scan, pinned action references, consolidated same-run evidence bundle and main-branch artifact attestations. Package publishing requires successful evidence and provenance jobs in addition to the existing gates. The report is not an independent audit; optional Chroma and Docker evidence remain separate.

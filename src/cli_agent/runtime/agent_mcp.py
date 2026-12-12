@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.security.audit import record_security_event
+
 import json
 import logging
 import os
@@ -230,6 +232,7 @@ class McpLifecycleMixin:
         )
         if not workspace_access_allows(self.workspace_access, required_access):
             self._server_configs[server_config.name] = server_config
+            record_security_event(self, "mcp_connection", "blocked", identifier=server_config.name)
             logger.info(
                 "mcp_server_workspace_access_blocked name=%s required=%s granted=%s",
                 server_config.name,
@@ -283,6 +286,7 @@ class McpLifecycleMixin:
                 server_tools.append({"type": "function", "function": {"name": exposed_name, "description": f"MCP-Server {server_config.name}: {tool.description or ''}", "parameters": tool.inputSchema}})
                 tool_names.append(exposed_name)
         except BaseException:
+            record_security_event(self, "mcp_connection", "failed", identifier=server_config.name)
             await server_stack.aclose(); raise
         self._tool_identities.update(identities)
         self._sessions[server_config.name] = session; self._server_stacks[server_config.name] = server_stack; self._server_configs[server_config.name] = server_config; self._server_tools[server_config.name] = server_tools; self._tool_routes.update(routes)
@@ -292,6 +296,7 @@ class McpLifecycleMixin:
             self._server_untrusted_instructions[server_config.name] = instructions
             logger.info("mcp_server_instructions_untrusted name=%s", server_config.name)
         parent_stack.push_async_callback(server_stack.aclose)
+        record_security_event(self, "mcp_connection", "connected", identifier=server_config.name)
         logger.info("mcp_server_connected name=%s transport=%s tools=%s", server_config.name, server_config.transport, json.dumps(tool_names, ensure_ascii=False))
         return True
 

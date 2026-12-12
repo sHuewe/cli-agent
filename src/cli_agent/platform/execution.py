@@ -737,6 +737,11 @@ def prepare_agent(
                or getattr(getattr(policy, "sandbox", None), "enabled", False)) else {}),
     )
     agent.telemetry_config = config.telemetry
+    if getattr(policy, "security_audit_enabled", False) is True:
+        from cli_agent.security.audit import SecurityAudit
+
+        agent._security_audit = SecurityAudit(policy.security_audit_revision)
+        agent._security_audit.emit("policy_active", "active")
     return PreparedAgent(
         agent=agent,
         config=config,

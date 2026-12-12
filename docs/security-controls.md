@@ -31,3 +31,5 @@ verification evidence. This document identifies verification areas, not
 individually executed test results. A deployment owner must record actual
 test results, accepted residual risks, responsibilities and approved
 versions. See the [enterprise rollout checklist](company-deployment-checklist.md).
+
+Additional audit evidence: [metadata-only audit stream, deterministic adversarial regression suite, static analysis, secret scanning and release provenance](security-audit.md). These are upstream evidence mechanisms, not a protected administrative access log or independent security assessment.

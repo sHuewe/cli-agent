@@ -133,3 +133,10 @@ enabled = false
 # python = "/usr/local/bin/python"
 # javascript = "/usr/bin/node"
 # bash = "/bin/bash"
+
+# Optional metadata-only security audit stream (independent of telemetry/logging).
+# Collect stderr in a protected enterprise sink; local output is not tamper-proof.
+# revision is a non-secret deployment policy identifier, not a content hash.
+# [security_audit]
+# enabled = true
+# revision = "policy-2026-01"

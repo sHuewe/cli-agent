@@ -134,6 +134,8 @@ class AdminConfig:
     mcp: McpPolicy = McpPolicy()
     sandbox: SandboxConfig = SandboxConfig()
     telemetry_enabled: bool = False
+    security_audit_enabled: bool = False
+    security_audit_revision: str = "unspecified"
 
 
 def default_admin_config_file() -> Path:
@@ -392,6 +394,17 @@ def _parse_telemetry_policy(values: Any) -> bool:
     return enabled
 
 
+def _parse_security_audit_policy(values: Any) -> tuple[bool, str]:
+    from cli_agent.security.audit import validate_audit_revision
+
+    if not isinstance(values, dict) or set(values) - {"enabled", "revision"}:
+        raise ValueError("[security_audit] in admin_config.toml must contain only enabled and revision.")
+    enabled = values.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("Admin security_audit.enabled must be a boolean.")
+    return enabled, validate_audit_revision(values.get("revision", "unspecified"))
+
+
 def load_admin_config(path: Path | None = None) -> AdminConfig:
     config_file = default_admin_config_file() if path is None else path.expanduser()
     if not config_file.exists():
@@ -458,6 +471,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     if len(names) != len(set(names)):
         raise ValueError("[[mcp.trusted_servers]].name darf nicht doppelt vorkommen.")
 
+    audit_enabled, audit_revision = _parse_security_audit_policy(values.get("security_audit", {}))
     return AdminConfig(
         network=network,
         model_credentials=model_credentials,
@@ -465,4 +479,6 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         mcp=McpPolicy(trusted_servers=trusted_servers),
         sandbox=parse_sandbox_config(values.get("sandbox", {})),
         telemetry_enabled=_parse_telemetry_policy(values.get("telemetry", {})),
+        security_audit_enabled=audit_enabled,
+        security_audit_revision=audit_revision,
     )

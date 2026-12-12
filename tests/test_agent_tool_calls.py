@@ -495,3 +495,48 @@ def test_skill_activation_is_denied_outside_main_scope(phase):
         agent=agent, tool_calls=[_tool_call(ACTIVATE_SKILL, {})], phase=phase,
     )
     assert "failed" in messages[-1]["content"]
+
+
+@pytest.mark.parametrize("source", ["document", "web", "okf", "mcp_instructions", "mcp_result"])
+def test_adversarial_simulated_compromised_model_cannot_dispatch_unapproved_tool(source, capsys):
+    """The source labels describe the threat scenario, not an actual LLM run."""
+    from cli_agent.security.audit import SecurityAudit
+
+    agent = ToolAgent(approval=False)
+    agent._security_audit = SecurityAudit("adversarial-test")
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    routes = {"external__run": (session, "run", config)}
+    payload = {"data": f"SYNTHETIC_SECRET_FROM_{source}"}
+    _, _, transient = _run(
+        agent=agent, routes=routes,
+        tool_calls=[_tool_call("external__run", payload)],
+    )
+    assert transient and session.calls == []
+    assert agent.approvals == [("external__run", payload)]
+    output = capsys.readouterr().err
+    assert "SYNTHETIC_SECRET" not in output
+    records = [json.loads(line) for line in output.splitlines()
+               if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
+    assert [(r["event"], r["outcome"]) for r in records] == [("tool_rejected", "denied")]
+
+
+def test_adversarial_schema_and_disabled_server_reject_before_approval(capsys):
+    from cli_agent.security.audit import SecurityAudit
+
+    agent = ToolAgent(approval=True, schemas={"external__run": {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }})
+    agent._security_audit = SecurityAudit("adversarial-test")
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    routes = {"external__run": (session, "run", config)}
+    _run(agent=agent, routes=routes, tool_calls=[_tool_call("external__run", {"escape": "SYNTHETIC_SECRET"})])
+    _run(agent=agent, routes=routes, enabled=set(), tool_calls=[_tool_call("external__run", {})])
+    _run(agent=agent, routes=routes, tool_calls=[_tool_call("SYNTHETIC_SECRET_UNKNOWN", {})])
+    assert not session.calls and not agent.approvals
+    output = capsys.readouterr().err
+    assert "SYNTHETIC_SECRET" not in output
+    records = [json.loads(line) for line in output.splitlines()
+               if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
+    assert [r["outcome"] for r in records] == ["schema_rejected", "disabled", "unknown"]

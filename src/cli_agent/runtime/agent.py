@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.security.audit import record_security_event
+
 import copy
 import datetime
 import hashlib
@@ -811,9 +813,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 continue
             current_contract = self._current_tool_contract(server_config.name, tool_name)
             if current_contract is None:
+                record_security_event(self, "mcp_contract", "missing", identifier=f"{server_config.name}__{tool_name}")
                 logger.warning("mcp_auto_approval_contract_missing server=%s tool=%s", server_config.name, tool_name)
                 return False
             if current_contract != approval.contract_sha256:
+                record_security_event(self, "mcp_contract", "mismatch", identifier=f"{server_config.name}__{tool_name}")
                 logger.warning("mcp_auto_approval_contract_mismatch server=%s tool=%s expected=%s actual=%s", server_config.name, tool_name, approval.contract_sha256, current_contract)
                 return False
             return True
@@ -821,9 +825,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
 
     def _requires_approval(self, server_config: ServerConfig, tool_name: str, exposed_name: str | None = None) -> bool:
         if exposed_name is not None and exposed_name in self._session_approved_tools:
+            record_security_event(self, "tool_approval", "session", identifier=exposed_name)
             return False
         if not getattr(server_config, "built_in", False):
             if self._is_admin_auto_approved(server_config, tool_name):
+                record_security_event(self, "tool_approval", "admin_contract", identifier=exposed_name)
                 return False
             return True
         if server_config.name == "os" and tool_name == "analyze_image":
@@ -857,6 +863,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             approved, status = False, "denied"
             if decision is not False:
                 logger.warning("tool_call_rejected name=%s reason=invalid_approval_decision", tool_name)
+        record_security_event(self, "tool_approval", status, identifier=tool_name)
         if callback is not None:
             await callback("approval_decided", {
                 "tool": tool_name, "call_id": call_id, "status": status,
