@@ -59,15 +59,20 @@ from `uv.lock`, without installing the project or its dev extra.
 profile's site-packages, not its own dependencies. No scanner dependency
 or advisory queries are added to the installed agent.
 
-A finding or strict scanner failure fails the job. No vulnerabilities
-are ignored automatically. JSON inventory and scanner output, when
+A finding or strict scanner failure fails the core release-gated jobs.
+No vulnerabilities are ignored automatically. JSON inventory and scanner output, when
 available, are uploaded even on failure. Preserve those reports with
 the release evidence. Manual package publishing requires all core,
 web and telemetry audit jobs to succeed; package/SBOM builds remain
-available for investigation. The optional Chroma RAG workflow remains
-strict and reports failures independently, but is not a dependency of
-core package publishing. Do not configure its checks as required checks
-for the core release profile. This is a scope distinction, not a CVE waiver.
+available for investigation. The optional Chroma RAG workflow runs the
+same strict scanner but treats a completed scan with findings as advisory.
+The report validator requires the complete package/version inventory, no
+skipped packages, and an exit status consistent with the findings. It
+fails CI on scanner errors, missing or malformed output, or incomplete
+coverage. Findings generate a GitHub warning and job summary, and the
+unmodified JSON report is retained. A green optional audit means the scan
+completed, **not** that the optional integration is vulnerability-free or
+approved. This is a scope distinction, not a CVE waiver.
 
 The `rag` extra remains available for compatibility but is excluded from
 the v1.1 core security baseline because its ChromaDB dependency tree has

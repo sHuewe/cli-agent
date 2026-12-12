@@ -45,7 +45,9 @@ deployment-specific acceptance, monitoring and incident response.
 
 The v1.1 core security baseline excludes the optional `rag` (ChromaDB)
 integration. The separate optional dependency audit reports unresolved
-findings without suppression. Those findings do not block publishing the
+findings without suppression as warnings and retained JSON evidence. A
+successful optional check indicates a complete scan, not absence of
+vulnerabilities; scan errors still fail CI. Those findings do not block publishing the
 core package, but neither a core release nor a passing core audit approves
 use of the affected extra. Deployment owners must verify its absence from
 restricted profiles or separately assess and explicitly approve it.

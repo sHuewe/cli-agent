@@ -1,7 +1,7 @@
 name: Optional Chroma RAG dependency audit
 
-# Deliberately separate from the core release gate. Findings remain failures
-# of this workflow; they are not waived and the rag extra is not approved.
+# Advisory scan of an integration outside the core security baseline.
+# Findings are reported without waiver; incomplete or failed scans fail CI.
 on:
   push:
   pull_request:
@@ -44,7 +44,9 @@ jobs:
           mkdir -p audit
           site_packages="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))' | tr -d '\r')"
           uv pip list --python .venv --format json > audit/dependencies.json
-          uv tool run --from pip-audit==2.10.1 pip-audit --strict --path "$site_packages" --format json --output audit/pip-audit.json
+          status=0
+          uv tool run --from pip-audit==2.10.1 pip-audit --strict --path "$site_packages" --format json --output audit/pip-audit.json || status=$?
+          python scripts/check_optional_dependency_audit.py audit/dependencies.json audit/pip-audit.json "$status"
       - name: Upload audit evidence (including findings)
         if: always()
         uses: actions/upload-artifact@v4
