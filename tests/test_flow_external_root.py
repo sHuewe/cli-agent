@@ -222,3 +222,39 @@ def test_cli_json_without_input_file(tmp_path, monkeypatch):
     ])
     flow_module.main()
     assert json.loads((workspace / "state/result.json").read_text())["value"] == [1, True, {"name": "test"}]
+
+
+@pytest.mark.asyncio
+async def test_concrete_text_output_conflict_fails_before_execution(tmp_path, monkeypatch):
+    root, workspace = setup(tmp_path)
+    (root / "prompt.md").write_text("Produce text", encoding="utf-8")
+    (root / "model.toml").write_text(
+        'version = 1\ninputs = ["destination"]\n'
+        '[[steps]]\nid = "first"\noutput = "first.json"\n'
+        '[steps.python_script]\npath = "scripts/work.py"\n'
+        '[[steps]]\nid = "text"\nprompt_file = "prompt.md"\n'
+        'output = "${input.destination}"\nresponse_format = "text"\n'
+        'overwrite_output = false\n', encoding="utf-8",
+    )
+    target = workspace / "existing.txt"
+    target.write_text("unchanged", encoding="utf-8")
+    flow = load_flow(Path("model.toml"), workspace=workspace, flow_root=root)
+    inputs = {"destination": "existing.txt"}
+    with pytest.raises((ValueError, FileExistsError)):
+        validate_flow(flow, workspace=workspace, flow_input=inputs)
+    with pytest.raises((ValueError, FileExistsError)):
+        await run_flow(flow, workspace=workspace, flow_input=inputs)
+    assert not (workspace / "calls").exists()
+    assert not (workspace / "first.json").exists()
+    assert target.read_text(encoding="utf-8") == "unchanged"
+    validate_flow(flow, workspace=workspace, flow_input={"destination": "new/deep.txt"})
+    assert not (workspace / "new").exists()
+
+    monkeypatch.setattr(flow_module.sys, "argv", [
+        "cli-agent-flow", "validate", "model.toml", "--workspace", str(workspace),
+        "--flow-root", str(root), "--input", "destination=existing.txt",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        flow_module.main()
+    assert exc.value.code != 0
+    assert target.read_text(encoding="utf-8") == "unchanged"

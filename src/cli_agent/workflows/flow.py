@@ -3675,6 +3675,16 @@ def _capture_run_start_invocation(
                 return None
         return checkpoint
 
+    def check_concrete_output(step: FlowStep, output: Path) -> None:
+        # Ordinary JSON checkpoints are validated by snapshot_checkpoint.
+        # All other concrete output targets must pass the same non-mutating
+        # overwrite/path checks as static output targets.
+        if step.response_format != "json" or step.overwrite_output or not output.exists():
+            prepare_output_target(
+                workspace, output, overwrite=step.overwrite_output,
+                allow_missing_parent=True,
+            )
+
     def remember_previous_output(
         step: FlowStep,
         output: Path,
@@ -3893,6 +3903,8 @@ def _capture_run_start_invocation(
                 namespace=namespace, step=step.step_id, output=output,
             )
 
+            if not unknown_gate:
+                check_concrete_output(step, output)
             if _uses_previous_output(step):
                 remember_previous_output(step, output)
 
@@ -3989,6 +4001,8 @@ def _capture_run_start_invocation(
                     "foreach items nonunique output paths."
                 )
             seen_output_keys.add(key)
+            if not unknown_gate:
+                check_concrete_output(step, output)
 
         if _uses_previous_output(step):
             for iteration_id, output in zip(iteration_ids, outputs):
