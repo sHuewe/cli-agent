@@ -62,6 +62,7 @@ class FlowStep:
     skill_context_inventory: dict[str, Any] | None = None
     output_validator: dict[str, Any] | None = None
     skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    flow_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,10 @@ class FlowDefinition:
     checkpoint_preserve_steps: tuple[str, ...] = ()
     max_foreach_items: int = 1000
     system_prompt: FlowSystemPrompt | None = None
+    flow_root: Path | None = None
+    invocation_input_file: Path | None = None
+    workspace_root: Path | None = None
+    input_defaults: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
