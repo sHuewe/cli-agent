@@ -3579,6 +3579,18 @@ def _known_foreach_execution_status(
     return None if saw_unknown else "skipped"
 
 
+def _check_concrete_output_target(
+    step: FlowStep, *, workspace: Path, output: Path,
+) -> None:
+    # Existing ordinary JSON checkpoints follow the snapshot/verification
+    # path. All other targets must pass the non-mutating overwrite checks.
+    if step.response_format != "json" or step.overwrite_output or not output.exists():
+        prepare_output_target(
+            workspace, output, overwrite=step.overwrite_output,
+            allow_missing_parent=True,
+        )
+
+
 def _capture_run_start_invocation(
     flow: FlowDefinition,
     *,
@@ -3593,6 +3605,7 @@ def _capture_run_start_invocation(
     reserved_inputs: dict[str, Path] | None = None,
     compact_markers: dict[str, bytes] | None = None,
     delete_invalid_checkpoints: bool = False,
+    ancestor_gate_unknown: bool = False,
 ) -> _FlowResultValue | None:
     _set_flow_diagnostic(
         phase="run-start-snapshot", flow=flow.source,
@@ -3674,16 +3687,6 @@ def _capture_run_start_invocation(
             if step.output_validator is not None:
                 return None
         return checkpoint
-
-    def check_concrete_output(step: FlowStep, output: Path) -> None:
-        # Ordinary JSON checkpoints are validated by snapshot_checkpoint.
-        # All other concrete output targets must pass the same non-mutating
-        # overwrite/path checks as static output targets.
-        if step.response_format != "json" or step.overwrite_output or not output.exists():
-            prepare_output_target(
-                workspace, output, overwrite=step.overwrite_output,
-                allow_missing_parent=True,
-            )
 
     def remember_previous_output(
         step: FlowStep,
@@ -3840,6 +3843,7 @@ def _capture_run_start_invocation(
                     call_stack=next_stack,
                     compact_markers=compact_markers,
                     delete_invalid_checkpoints=delete_invalid_checkpoints,
+                    ancestor_gate_unknown=ancestor_gate_unknown or item_condition is not True,
                 )
                 if item_condition is not True:
                     complete = False
@@ -3903,8 +3907,8 @@ def _capture_run_start_invocation(
                 namespace=namespace, step=step.step_id, output=output,
             )
 
-            if not unknown_gate:
-                check_concrete_output(step, output)
+            if not ancestor_gate_unknown and not unknown_gate:
+                _check_concrete_output_target(step, workspace=workspace, output=output)
             if _uses_previous_output(step):
                 remember_previous_output(step, output)
 
@@ -4001,8 +4005,8 @@ def _capture_run_start_invocation(
                     "foreach items nonunique output paths."
                 )
             seen_output_keys.add(key)
-            if not unknown_gate:
-                check_concrete_output(step, output)
+            if not ancestor_gate_unknown and not unknown_gate:
+                _check_concrete_output_target(step, workspace=workspace, output=output)
 
         if _uses_previous_output(step):
             for iteration_id, output in zip(iteration_ids, outputs):
@@ -5443,7 +5447,8 @@ def _preflight_concrete_invocation_outputs(
 ) -> None:
     """Preflight outputs that are concrete before an invocation starts.
 
-    Static outputs are always checked. Foreach outputs are additionally
+    This is also used for runtime-selected child invocations whose ancestors
+    were speculative at startup. Static outputs are always checked. Foreach outputs are additionally
     checked when their source can be reconstructed from the immutable
     overall run-start snapshot for this concrete invocation. Descendants
     whose source is first produced during the current run remain deferred
@@ -5708,6 +5713,7 @@ def _preflight_concrete_invocation_outputs(
                     "with a reserved flow input: "
                     f"{reserved_input}"
                 )
+            _check_concrete_output_target(step, workspace=workspace, output=output)
             _claim_output(
                 claimed_outputs,
                 path=output,

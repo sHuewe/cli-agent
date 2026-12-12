@@ -258,3 +258,84 @@ async def test_concrete_text_output_conflict_fails_before_execution(tmp_path, mo
         flow_module.main()
     assert exc.value.code != 0
     assert target.read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+async def test_speculative_child_output_checks_wait_for_ancestor_gate(
+    tmp_path, monkeypatch, nested, allow, existing,
+):
+    root, workspace = setup(tmp_path)
+    (root / "selector.md").write_text("selector", encoding="utf-8")
+    (root / "cached.md").write_text("cached", encoding="utf-8")
+    (root / "text.md").write_text("text", encoding="utf-8")
+    (root / "child.toml").write_text(
+        'version = 1\ninputs = ["destination"]\nresult = "steps.text.output"\n'
+        '[[steps]]\nid = "cached"\nprompt_file = "cached.md"\n'
+        'response_format = "json"\noutput = "cached.json"\n'
+        '[[steps]]\nid = "text"\nprompt_file = "text.md"\n'
+        'output = "${input.destination}"\nresponse_format = "text"\n'
+        'overwrite_output = false\n', encoding="utf-8",
+    )
+    if nested:
+        (root / "wrapper.toml").write_text(
+            'version = 1\ninputs = ["destination"]\nresult = "steps.child.output"\n'
+            '[[steps]]\nid = "child"\nflow = "child.toml"\n'
+            '[steps.input]\ndestination = "${input.destination}"\n',
+            encoding="utf-8",
+        )
+    child_name = "wrapper.toml" if nested else "child.toml"
+    (root / "main.toml").write_text(
+        'version = 1\ninputs = ["destination", "items"]\n'
+        '[[steps]]\nid = "selector"\nprompt_file = "selector.md"\n'
+        'response_format = "json"\n'
+        '[[steps]]\nid = "children"\nflow = "' + child_name + '"\n'
+        'foreach = "input.items"\n'
+        'when = { all = [{ ref = "item.keep", eq = true }, '
+        '{ ref = "steps.selector.output.allow", eq = true }] }\n'
+        '[steps.input]\ndestination = "${input.destination}"\n',
+        encoding="utf-8",
+    )
+    target = workspace / "existing.txt"
+    if existing:
+        target.write_text("unchanged", encoding="utf-8")
+    cached = workspace / "cached.json"
+    cached.write_text('{"ok":true}', encoding="utf-8")
+    flow = load_flow(Path("main.toml"), workspace=workspace, flow_root=root)
+    inputs = {"destination": "existing.txt", "items": [{"keep": True}]}
+
+    calls = []
+
+    async def fake(options, *, dependencies=None):
+        calls.append(options.prompt)
+        if options.prompt == "selector":
+            answer = json.dumps({"allow": allow})
+        else:
+            answer = "new text"
+            if options.output is not None:
+                options.output.write_text(answer, encoding="utf-8")
+        return SimpleNamespace(answer=answer, web_context_statuses=())
+
+    monkeypatch.setattr(flow_module, "run_once", fake)
+    # No model result is available during validation. A possible future
+    # child must not fail validation because its target already exists.
+    validate_flow(flow, workspace=workspace, flow_input=inputs)
+    assert calls == []
+    if allow and existing:
+        with pytest.raises((ValueError, FileExistsError)):
+            await run_flow(flow, workspace=workspace, flow_input=inputs)
+        assert calls == ["selector"]
+    else:
+        await run_flow(flow, workspace=workspace, flow_input=inputs)
+        assert calls == (["selector", "text"] if allow else ["selector"])
+    # The speculative child's ordinary checkpoint was retained, including
+    # when the child becomes active after the selector returns.
+    assert cached.read_text(encoding="utf-8") == '{"ok":true}'
+    if existing:
+        assert target.read_text(encoding="utf-8") == "unchanged"
+    elif allow:
+        assert target.read_text(encoding="utf-8") == "new text"
+    else:
+        assert not target.exists()
