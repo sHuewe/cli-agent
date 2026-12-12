@@ -22,9 +22,15 @@ def validate(report: dict, status: int) -> dict:
     return report
 
 
+def main(source: Path, target: Path, status: int) -> int:
+    report = validate(json.loads(source.read_text(encoding="utf-8")), status)
+    target.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if report["results"]:
+        print(f'::error::Bandit reports {len(report["results"])} unresolved findings.')
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
     source, target, status = sys.argv[1:]
-    report = validate(json.loads(Path(source).read_text(encoding="utf-8")), int(status))
-    Path(target).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    if report["results"]:
-        print(f'::warning::Bandit reports {len(report["results"])} advisory findings; triage required.')
+    raise SystemExit(main(Path(source), Path(target), int(status)))

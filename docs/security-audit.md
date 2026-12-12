@@ -50,7 +50,10 @@ simulate a model following the instruction. They assert that the unauthorized
 external tool remains blocked and the synthetic data stay out of the audit
 stream. Retrieval and model/transport responses are stubbed; no real LLM,
 production endpoint, confidential document or credential is needed.
-The resulting JUnit XML is retained as audit evidence. Actual model-driven
+Both standard and optimized Python (`-O`, `PYTHONOPTIMIZE=1`) security
+regression runs retain JUnit XML as required audit evidence. Optimized
+execution applies to the agent test process; intentionally isolated workers
+may have independent interpreter environments. Actual model-driven
 red teaming and independent penetration tests require separate execution and
 sign-off. No semantic immunity to injection or misuse of granted capabilities
 is implied.
@@ -59,8 +62,8 @@ is implied.
 
 All direct GitHub Action references in these workflows are pinned to commit
 SHAs. Review updates to these pins and transitive action dependencies.
-Bandit scans Python source using an isolated version-pinned tool; findings
-remain advisory pending triage, but incomplete scans fail. Source snippets
+Bandit scans Python source using an isolated version-pinned tool. Every
+unresolved finding and incomplete scan fails the required CI gate. Source snippets
 are omitted from the retained report. Gitleaks uses the pinned open-source
 CLI and scans reachable Git history with redaction, failing on findings or
 execution errors. It cannot prove the absence of secrets. Investigate false
@@ -85,3 +88,27 @@ with the approved release instead of relying on the 30-day CI retention.
 Publishing requires the successful evidence and provenance jobs in addition
 to its existing gates. Advisory findings and deployment risk acceptance still
 require human review; no automated compliance claim is made.
+
+## Static analysis baseline (Bandit 1.8.6)
+
+The initial scan reported 89 findings (87 low, two medium). All 78 B101
+assert statements in production source were replaced by explicit runtime
+invariants, preserving AssertionError semantics under optimized Python.
+Two B105 JSON selector false positives were removed by naming the variables
+for their actual purpose; B406 was removed by using HTML text escaping
+without XML parsing, and B110 now emits a fixed metadata-only warning.
+
+Only seven site-specific exceptions are intended, each justified at its source:
+
+| Rule | Location | Reason |
+| --- | --- | --- |
+| B404, B603 | context/pdf_text.py | Fixed Python module, PDF bytes on stdin, validated numeric limits, safe-path reduced environment, timeout; no shell. |
+| B404, B603 | security/mcp_schema_guard.py | Fixed worker module, reduced safe-path environment, JSON via stdin, bounded worker requests/timeouts; no shell. |
+| B404 | workflows/flow_python_script.py | Process-group constants for explicitly trusted Flow code. Static script/interpreter identity checked; no shell; child retains host permissions. Windows taskkill uses an absolute system path or direct-child fallback. |
+| B108 (two sites) | sandbox/runtime.py | Container-local private tmpfs, no host /tmp, enforced restrictive mounts and unprivileged user. |
+
+No global Bandit rule exclusions. Local nosec exceptions do not constitute a
+security proof; re-evaluate them when the affected code or trust model changes.
+The report preserves the scan output and fails on unresolved findings; CI
+also verifies optimized execution. The initial result was a scanner finding
+count, not 89 confirmed vulnerabilities.

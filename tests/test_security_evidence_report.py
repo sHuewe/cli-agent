@@ -37,9 +37,15 @@ def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path):
     for name in ("test.whl", "test.tar.gz"):
         (package / name).write_bytes(b"synthetic")
     report = module.build_report(tmp_path, sha, needs, "1.1.0")
-    assert report["complete"] and report["bandit_advisory_findings"] == 0
+    assert report["complete"] and report["bandit_unresolved_findings"] == 0
     assert all(len(entry["sha256"]) == 64 for entry in report["artifacts"])
     assert report["summaries"]["adversarial"]["ubuntu-latest"]["tests"] == 4
+    assert report["summaries"]["optimized_security"]["windows-latest"]["tests"] == 4
+    bandit = tmp_path / f"static-security-{sha}/bandit.json"
+    bandit.write_text(json.dumps({"errors": [], "results": [{"test_id": "B101"}]}), encoding="utf-8")
+    unresolved = module.build_report(tmp_path, sha, needs, "1.1.0")
+    assert not unresolved["complete"] and unresolved["bandit_unresolved_findings"] == 1
+    bandit.write_text(json.dumps({"errors": [], "results": []}), encoding="utf-8")
     junit = tmp_path / f"adversarial-security-ubuntu-latest-{sha}/adversarial.xml"
     junit.write_text("<invalid/>", encoding="utf-8")
     invalid = module.build_report(tmp_path, sha, needs, "1.1.0")
@@ -60,3 +66,16 @@ def test_static_scanner_rejects_incomplete_results_and_preserves_findings():
         module.validate({**report, "errors": ["scan failure"]}, 1)
     with pytest.raises(ValueError):
         module.validate({**report, "metrics": {}}, 1)
+
+
+def test_static_gate_preserves_findings_and_returns_failure(tmp_path):
+    module = _load("validate_static_security")
+    source, target = tmp_path / "source.json", tmp_path / "report.json"
+    report = {"errors": [], "results": [{"code": "synthetic", "test_id": "B101"}],
+              "metrics": {"_totals": {"loc": 1}}}
+    source.write_text(json.dumps(report), encoding="utf-8")
+    assert module.main(source, target, 1) == 1
+    assert json.loads(target.read_text(encoding="utf-8"))["results"] == [{"test_id": "B101"}]
+    report["results"] = []
+    source.write_text(json.dumps(report), encoding="utf-8")
+    assert module.main(source, target, 0) == 0

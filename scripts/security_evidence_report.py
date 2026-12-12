@@ -27,6 +27,7 @@ def expected_files(sha: str) -> list[str]:
         paths += [
             f"audit-coverage-{os_name}-{sha}/coverage.json",
             f"adversarial-security-{os_name}-{sha}/adversarial.xml",
+            f"adversarial-security-{os_name}-{sha}/optimized.xml",
         ]
         for profile in ("core", "web", "telemetry"):
             paths += [
@@ -95,10 +96,13 @@ def build_report(root: Path, sha: str, needs: dict, version: str) -> dict:
 
     summaries["combined_coverage"] = read(f"audit-coverage-combined-{sha}/coverage.json", coverage)
     summaries["adversarial"] = {}
+    summaries["optimized_security"] = {}
     summaries["dependency_audit"] = {}
     for os_name in ("ubuntu-latest", "windows-latest"):
         summaries["adversarial"][os_name] = read(
             f"adversarial-security-{os_name}-{sha}/adversarial.xml", junit)
+        summaries["optimized_security"][os_name] = read(
+            f"adversarial-security-{os_name}-{sha}/optimized.xml", junit)
         for profile in ("core", "web", "telemetry"):
             key = f"{os_name}/{profile}"
             path = f"dependency-audit-{os_name}-{profile}-{sha}/pip-audit.json"
@@ -106,7 +110,10 @@ def build_report(root: Path, sha: str, needs: dict, version: str) -> dict:
             summaries["dependency_audit"][key] = summary
             if summary is not None and summary["vulnerabilities"]:
                 invalid.append(path)
-    bandit_findings = read(f"static-security-{sha}/bandit.json", bandit)
+    bandit_path = f"static-security-{sha}/bandit.json"
+    bandit_findings = read(bandit_path, bandit)
+    if bandit_findings:
+        invalid.append(bandit_path)
     return {
         "schema": "cli-agent.security-evidence.v1",
         "commit": sha,
@@ -118,7 +125,7 @@ def build_report(root: Path, sha: str, needs: dict, version: str) -> dict:
         "missing": missing,
         "invalid_or_failed_evidence": invalid,
         "summaries": summaries,
-        "bandit_advisory_findings": bandit_findings,
+        "bandit_unresolved_findings": bandit_findings,
         "complete": not missing and not invalid and all(value == "success" for value in jobs.values()),
         "artifacts": manifest,
     }
@@ -134,7 +141,7 @@ def render(report: dict) -> str:
         f"- Required automated evidence complete: {report['complete']}", "",
         "| Required job | Result |", "| --- | --- |",
         *[f"| {name} | {result} |" for name, result in report["jobs"].items()], "",
-        f"Bandit advisory findings: {report['bandit_advisory_findings']} (null = unavailable; findings require triage).",
+        f"Bandit unresolved findings: {report['bandit_unresolved_findings']} (null = unavailable; nonzero blocks the gate).",
         "", "## Missing evidence", "",
         *([f"- {path}" for path in report["missing"]] or ["None."]), "",
         "## Invalid or failed evidence", "",
@@ -143,6 +150,8 @@ def render(report: dict) -> str:
         "Combined line/branch coverage: " + json.dumps(report["summaries"]["combined_coverage"]),
         "", "| Platform | Adversarial regression test results |", "| --- | --- |",
         *[f"| {name} | {json.dumps(value)} |" for name, value in report["summaries"]["adversarial"].items()],
+        "", "| Platform | Optimized Python security tests |", "| --- | --- |",
+        *[f"| {name} | {json.dumps(value)} |" for name, value in report["summaries"]["optimized_security"].items()],
         "", "| Profile | Dependency audit results |", "| --- | --- |",
         *[f"| {name} | {json.dumps(value)} |" for name, value in report["summaries"]["dependency_audit"].items()],
         "", "## Scope and limitations", "",
