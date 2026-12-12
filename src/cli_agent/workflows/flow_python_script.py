@@ -29,7 +29,7 @@ def _safe_script_path(workspace: Path, value: str) -> Path:
         raise ValueError("python_script.path must be a static nonempty path.")
     path = Path(value)
     windows = PureWindowsPath(value)
-    if path.is_absolute() or windows.drive or ".." in path.parts or ".." in windows.parts:
+    if path.is_absolute() or windows.anchor or ".." in path.parts or ".." in windows.parts:
         raise ValueError("python_script.path must be workspace-relative.")
     current = workspace
     for component in path.parts:
@@ -88,8 +88,8 @@ def _digest(path: Path, *, limit: int | None = None) -> str:
     return sha.hexdigest()
 
 
-def prepare_script_config(workspace: Path, config: dict[str, Any]) -> dict[str, Any]:
-    script = _safe_script_path(workspace, config["path"])
+def prepare_script_config(workspace: Path, config: dict[str, Any], *, flow_root: Path | None = None) -> dict[str, Any]:
+    script = _safe_script_path(flow_root or workspace, config["path"])
     interpreter, lexical = _interpreter_path(workspace, config.get("interpreter"))
     interpreter_hash = _digest(interpreter)
     raw_executable = config.get("interpreter") or sys.executable
@@ -101,6 +101,7 @@ def prepare_script_config(workspace: Path, config: dict[str, Any]) -> dict[str, 
         **config,
         "_bootstrap": str(bootstrap),
         "_bootstrap_sha256": _digest(bootstrap, limit=MAX_SCRIPT_BYTES),
+        "_script_root": str(flow_root) if flow_root is not None else None,
         "_script": str(script),
         "_script_sha256": _digest(script, limit=MAX_SCRIPT_BYTES),
         "_interpreter": str(interpreter),
@@ -115,7 +116,7 @@ def verify_script_config(workspace: Path, config: dict[str, Any]) -> tuple[Path,
     if (str(bootstrap) != config["_bootstrap"]
             or _digest(bootstrap, limit=MAX_SCRIPT_BYTES) != config["_bootstrap_sha256"]):
         raise ValueError("Python subprocess bootstrap changed after Flow startup.")
-    script = _safe_script_path(workspace, config["path"])
+    script = _safe_script_path(Path(config["_script_root"]) if config.get("_script_root") else workspace, config["path"])
     if str(script) != config["_script"] or _digest(script, limit=MAX_SCRIPT_BYTES) != config["_script_sha256"]:
         raise ValueError("Python script changed after Flow startup.")
     interpreter, lexical = _interpreter_path(workspace, config.get("interpreter"))

@@ -14,6 +14,7 @@ import sys
 import tomllib
 import traceback
 from cli_agent.workflows import flow_compact_checkpoints as compact_checkpoints
+from cli_agent.workflows import flow_invocation as invocation
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable
@@ -249,7 +250,7 @@ def _workspace_path(
     raw = Path(value).expanduser()
     _reject_parent_reference(raw, purpose=purpose)
     windows = PureWindowsPath(str(raw))
-    if windows.drive and not raw.is_absolute():
+    if windows.anchor and not raw.is_absolute():
         raise ValueError(
             f"{purpose} uses an unsupported Windows drive."
         )
@@ -322,9 +323,29 @@ def _ensure_output_parent_directory(workspace: Path, output: Path) -> None:
         current = resolved
 
 
-def _flow_source(workspace: Path, path: Path) -> Path:
-    resolved = _workspace_path(
-        workspace,
+def _flow_resource_path(root: Path, value: str | Path, *, purpose: str, must_exist: bool = True) -> Path:
+    """Resolve static orchestration resources independently of project data."""
+    raw = Path(value).expanduser()
+    _reject_parent_reference(raw, purpose=purpose)
+    if PureWindowsPath(str(raw)).anchor and not raw.is_absolute():
+        raise ValueError(f"{purpose} uses an unsupported Windows path.")
+    lexical = raw if raw.is_absolute() else root / raw
+    try:
+        relative = lexical.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"{purpose} must be inside the fixed workspace or fixed flow root: {value}") from exc
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if path_entry_is_symlink_or_reparse(current):
+            raise ValueError(f"{purpose} must not contain symlinks or reparse points: {current}")
+    return _workspace_path(root, lexical, purpose=purpose, must_exist=must_exist)
+
+
+def _flow_source(workspace: Path, path: Path, *, flow_root: Path | None = None) -> Path:
+    root = flow_root or workspace
+    resolved = _flow_resource_path(
+        root,
         path,
         purpose="Flow file",
         must_exist=True,
@@ -432,8 +453,8 @@ def _resolve_subflow_path(
 ) -> Path:
     if step.flow is None:
         raise ValueError(f"Step {step.step_id!r} is not a subflow step.")
-    return _workspace_path(
-        workspace,
+    return _flow_resource_path(
+        step.flow_root or workspace,
         step.flow,
         purpose=f"Subflow file for step {step.step_id!r}",
         must_exist=True,
@@ -722,6 +743,9 @@ def _reserved_flow_input_paths(
     reserved: dict[str, Path] = {
         _filesystem_path_key(flow.source): flow.source,
     }
+    if flow.invocation_input_file is not None:
+        path = flow.invocation_input_file
+        reserved[_filesystem_path_key(path)] = path
     if flow.system_prompt is not None:
         path = flow.system_prompt.path
         reserved[_filesystem_path_key(path)] = path
@@ -793,16 +817,16 @@ def _reserved_flow_input_paths(
         if step.output_schema_path is not None:
             reserved[_filesystem_path_key(step.output_schema_path)] = step.output_schema_path
         assert step.prompt_file is not None
-        prompt_path = _workspace_path(
-            workspace,
+        prompt_path = _flow_resource_path(
+            step.flow_root or workspace,
             step.prompt_file,
             purpose=f"Prompt file for step {step.step_id!r}",
             must_exist=True,
         )
         reserved[_filesystem_path_key(prompt_path)] = prompt_path
         if step.conversation_final_prompt_file is not None:
-            final_prompt_path = _workspace_path(
-                workspace,
+            final_prompt_path = _flow_resource_path(
+                step.flow_root or workspace,
                 step.conversation_final_prompt_file,
                 purpose=(
                     f"Finale Conversation-Prompt file for step "
@@ -1387,12 +1411,20 @@ def _parse_flow_root(values: dict[str, Any]) -> tuple[Any, ...]:
     return (inputs, result_selector, fallback_selector, global_config, global_model, global_retry_policy, global_variables, excluded_paths, raw_steps, allowed_retry, max_snapshot_bytes, max_candidates, retain_intermediate, tuple(preserve_steps), max_foreach_items)
 
 
-def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
+def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> FlowDefinition:
     workspace = workspace.expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError(f"Workspace directory does not exist: {workspace}")
 
-    source = _flow_source(workspace, path)
+    if flow_root is not None:
+        flow_root = Path(flow_root).expanduser()
+        if path_entry_is_symlink_or_reparse(flow_root):
+            raise ValueError("Flow root must not be a symlink or reparse point.")
+        flow_root = flow_root.resolve(strict=True)
+        if not flow_root.is_dir():
+            raise ValueError("Flow root must be a directory.")
+    resource_root = flow_root or workspace
+    source = _flow_source(workspace, path, flow_root=flow_root)
     try:
         with source.open("rb") as handle:
             raw_flow = handle.read(MAX_FLOW_FILE_BYTES + 1)
@@ -1430,7 +1462,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         checkpoint_preserve_steps,
         max_foreach_items,
     ) = _parse_flow_root(values)
-    flow_system_prompt = _load_flow_system_prompt(values, workspace=workspace, label="flow")
+    flow_system_prompt = _load_flow_system_prompt(values, workspace=resource_root, label="flow")
 
     steps: list[FlowStep] = []
     known_ids: set[str] = set()
@@ -1537,7 +1569,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         ):
             raise ValueError("Deterministic steps cannot configure a system_prompt_file or system_prompt_mode.")
         step_system_prompt = _load_flow_system_prompt(
-            raw, workspace=workspace, label=f"steps[{index}]",
+            raw, workspace=resource_root, label=f"steps[{index}]",
         )
         raw_skill_script = raw.get("skill_script")
         raw_skill_inventory = raw.get("skill_context_inventory")
@@ -1606,7 +1638,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 raise ValueError("python_script cannot combine model or tool configuration.")
             if "output" not in raw:
                 raise ValueError("python_script requires an output checkpoint.")
-            raw_python_script = prepare_script_config(workspace, dict(raw_python_script))
+            raw_python_script = prepare_script_config(workspace, dict(raw_python_script), flow_root=flow_root)
         raw_filesystem_operation = raw.get("filesystem_operation")
         if raw_filesystem_operation is not None:
             op = raw_filesystem_operation
@@ -2226,7 +2258,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                         raw_skill_script, raw_skill_inventory,
                     ))):
                 raise ValueError("output_validator requires a JSON model step.")
-            raw_validator = prepare_validator_config(workspace, raw_validator)
+            raw_validator = prepare_validator_config(workspace, raw_validator, flow_root=flow_root)
         output_schema = None
         schema_path = None
         schema_name = raw.get("output_schema")
@@ -2236,8 +2268,8 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
             if not isinstance(schema_name, str) or not schema_name.strip() or "${" in schema_name:
                 raise ValueError(f"steps[{index}].output_schema must be a static file path.")
             from cli_agent.models.json_contract import check_json_contract
-            schema_path = _workspace_path(
-                workspace, schema_name,
+            schema_path = _flow_resource_path(
+                resource_root, schema_name,
                 purpose=f"Schema for step {step_id!r}", must_exist=True,
             )
             try:
@@ -2711,6 +2743,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
                 skill_context_inventory=raw_skill_inventory,
                 output_validator=raw_validator,
                 skill_resources=skill_resources,
+                flow_root=flow_root,
             )
         )
 
@@ -2743,6 +2776,7 @@ def load_flow(path: Path, *, workspace: Path) -> FlowDefinition:
         checkpoint_preserve_steps=checkpoint_preserve_steps,
         max_foreach_items=max_foreach_items,
         system_prompt=flow_system_prompt,
+        flow_root=flow_root,
     )
 
 
@@ -3345,6 +3379,7 @@ def _existing_json_output(
         output,
         max_bytes=MAX_STRUCTURED_OUTPUT_BYTES,
     )
+    invocation.verify_output(workspace, output, _checkpoint_fingerprint(text))
     _parse_structured_output(text, step_id=step.step_id)
     if validate_output_schema and step.output_schema is not None:
         from cli_agent.models.json_contract import json_contract_error
@@ -3572,6 +3607,7 @@ def _capture_run_start_invocation(
             lambda path: _workspace_path(
                 workspace, path, purpose="Preserved compact output", must_exist=True,
             ),
+            flow_root=flow.flow_root, root_identity=invocation.current_identity.get(),
         )
         if compact_result is not None:
             return _FlowResultValue(compact_result.result, compact_result.is_json)
@@ -4335,6 +4371,7 @@ def _capture_run_start_snapshots(
     reserved_inputs: dict[str, Path] | None = None,
     compact_markers: dict[str, bytes] | None = None,
     delete_invalid_checkpoints: bool = False,
+    flow_input: dict[str, Any] | None = None,
 ) -> tuple[
     dict[str, _RunStartSnapshot],
     tuple[Path, ...],
@@ -4345,7 +4382,7 @@ def _capture_run_start_snapshots(
         root_flow,
         workspace=workspace,
         cache=cache,
-        flow_input={},
+        flow_input=flow_input or {},
         namespace="",
         snapshots=snapshots,
         protected_paths=protected_paths,
@@ -4647,8 +4684,8 @@ def _render_prompt_file(
     final_prompt: bool = False,
     json_input_values: dict[str, str] | None = None,
 ) -> str:
-    prompt_path = _workspace_path(
-        workspace,
+    prompt_path = _flow_resource_path(
+        step.flow_root or workspace,
         prompt_file,
         purpose=(
             f"Finale Conversation-Prompt file for step {step.step_id!r}"
@@ -4657,7 +4694,7 @@ def _render_prompt_file(
         ),
         must_exist=True,
     )
-    prompt = prepare_prompt_file(workspace, prompt_path)
+    prompt = prepare_prompt_file(step.flow_root or workspace, prompt_path)
     template = PromptTemplate.parse(prompt.content)
     values: dict[str, str] = {}
     for name in template.variables:
@@ -4838,7 +4875,7 @@ def _load_subflow_definition(
     cached = cache.get(key)
     if cached is not None:
         return cached
-    child = load_flow(path, workspace=workspace)
+    child = load_flow(path, workspace=workspace, **({"flow_root": step.flow_root} if step.flow_root is not None else {}))
     cache[key] = child
     return child
 
@@ -5144,13 +5181,13 @@ def validate_flow(
             continue
 
         assert step.prompt_file is not None
-        prompt_path = _workspace_path(
-            workspace,
+        prompt_path = _flow_resource_path(
+            step.flow_root or workspace,
             step.prompt_file,
             purpose=f"Prompt file for step {step.step_id!r}",
             must_exist=True,
         )
-        prompt = prepare_prompt_file(workspace, prompt_path)
+        prompt = prepare_prompt_file(step.flow_root or workspace, prompt_path)
         template = PromptTemplate.parse(prompt.content)
         known_templates = [template]
         required_templates = (
@@ -5163,8 +5200,8 @@ def validate_flow(
             else [template]
         )
         if step.conversation_final_prompt_file is not None:
-            final_prompt_path = _workspace_path(
-                workspace,
+            final_prompt_path = _flow_resource_path(
+                step.flow_root or workspace,
                 step.conversation_final_prompt_file,
                 purpose=(
                     f"Finale Conversation-Prompt file for step "
@@ -5172,7 +5209,7 @@ def validate_flow(
                 ),
                 must_exist=True,
             )
-            final_prompt = prepare_prompt_file(workspace, final_prompt_path)
+            final_prompt = prepare_prompt_file(step.flow_root or workspace, final_prompt_path)
             final_template = PromptTemplate.parse(final_prompt.content)
             known_templates.append(final_template)
             required_templates.append(final_template)
@@ -5373,6 +5410,7 @@ def _preflight_concrete_invocation_outputs(
             lambda path: _workspace_path(
                 workspace, path, purpose="Preserved compact output", must_exist=True,
             ),
+            flow_root=flow.flow_root, root_identity=invocation.current_identity.get(),
         )
         if result is not None:
             _claim_compact_preserved_outputs(
@@ -6309,11 +6347,13 @@ async def _execute_model_iteration(
     )
     # Child invocations may have resolved new protected inputs since
     # this parent invocation began. Do not cache the protection tuple.
-    mutation_protected_paths = tuple(dict.fromkeys((
-        *reserved_inputs.values(),
-        *context.run_start_checkpoint_paths,
-        *initial_checkpoint_paths,
-    )))
+    mutation_protected_paths = tuple(dict.fromkeys(
+        path for path in (
+            *reserved_inputs.values(),
+            *context.run_start_checkpoint_paths,
+            *initial_checkpoint_paths,
+        ) if path.is_relative_to(workspace)
+    ))
     assert context.completed_json_outputs is not None
     json_input_values = _resolve_json_inputs(
         step,
@@ -6762,6 +6802,7 @@ async def _execute_subflow_iteration(
             lambda path: _workspace_path(
                 workspace, path, purpose="Preserved compact output", must_exist=True,
             ),
+            flow_root=child.flow_root, root_identity=invocation.current_identity.get(),
         )
         if cached is not None:
             _claim_compact_preserved_outputs(
@@ -7281,6 +7322,7 @@ async def _run_flow_internal(
                     step, workspace=workspace, flow_input=flow_input,
                     output=output, context=context,
                 )
+                invocation.record_output(workspace, output, step.response_format == "json")
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7290,6 +7332,7 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id, output=output,
                     context=context, outputs=outputs,
                 )
+                invocation.record_output(workspace, output, step.response_format == "json")
                 record_iteration_answer(answer, step.response_format == "json", iteration_id)
                 continue
 
@@ -7299,6 +7342,7 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id, output=output,
                     context=context,
                 )
+                invocation.record_output(workspace, output, step.response_format == "json")
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7309,6 +7353,7 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id,
                     output=output, context=context,
                 )
+                invocation.record_output(workspace, output, step.response_format == "json")
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7325,6 +7370,7 @@ async def _run_flow_internal(
                 case_colliding_step_ids=case_colliding_step_ids,
                 system_prompt_layers=step_system_prompt_layers,
             )
+            invocation.record_output(workspace, output, step.response_format == "json")
             record_iteration_answer(
                 answer, step.response_format == "json", iteration_id,
             )
@@ -7410,6 +7456,7 @@ async def _run_flow_internal(
             workspace, flow.source, namespace, flow_input,
             final_result.text, final_result.is_json, preserve,
             lambda path: _ensure_output_parent_directory(workspace, path),
+            flow_root=flow.flow_root, root_identity=invocation.current_identity.get(),
         )
         compact_checkpoints.cleanup_files(
             workspace, intermediate,
@@ -7443,8 +7490,30 @@ async def run_flow(
     approval_callback: ApprovalCallback | None = None,
     user_message_callback: UserMessageCallback | None = _show_mcp_user_message,
     delete_invalid_checkpoints: bool = False,
+    flow_input: dict[str, Any] | None = None,
 ) -> None:
     workspace = workspace.expanduser().resolve()
+    inputs = invocation.validate_inputs(flow.inputs, flow_input)
+    identity = invocation.identity(flow.source, flow.flow_root, workspace, inputs)
+    token = invocation.current_identity.set(identity)
+    try:
+        await _run_flow_impl(
+            flow, workspace=workspace, dependencies=dependencies,
+            approval_callback=approval_callback, user_message_callback=user_message_callback,
+            delete_invalid_checkpoints=delete_invalid_checkpoints, flow_input=inputs,
+        )
+    finally:
+        invocation.current_identity.reset(token)
+
+
+async def _run_flow_impl(
+    flow: FlowDefinition, *, workspace: Path,
+    dependencies: ExecutionDependencies | None,
+    approval_callback: ApprovalCallback | None,
+    user_message_callback: UserMessageCallback | None,
+    delete_invalid_checkpoints: bool,
+    flow_input: dict[str, Any],
+) -> None:
     deps = dependencies or ExecutionDependencies()
     # Use the same explicit-config discovery as flow logging. Flows with
     # explicit step configs must not access the unrelated default user config.
@@ -7480,12 +7549,6 @@ async def run_flow(
         _budget=validation_budget,
         delete_invalid_checkpoints=delete_invalid_checkpoints,
     )
-    if flow.inputs:
-        raise ValueError(
-            f"Flow {flow.source} declares inputs and cannot run directly without an "
-            "invoking flow: "
-            + ", ".join(flow.inputs)
-        )
     _set_flow_diagnostic(phase="collect-reserved-inputs", flow=flow.source)
     reserved_inputs = _collect_reserved_flow_input_paths(
         flow,
@@ -7507,6 +7570,7 @@ async def run_flow(
             workspace=workspace,
             root_flow=flow,
             cache=cache,
+            flow_input=flow_input,
             # Capture guaranteed-active concrete descendant checkpoint inputs
             # before earlier writers can overwrite them.
             reserved_inputs=reserved_inputs,
@@ -7550,10 +7614,11 @@ async def run_flow(
         # The root may itself declare a public result. Honor its completion
         # record exactly like a child; never execute a compact root twice.
         completed = compact_checkpoints.read_checkpoint(
-            workspace, flow.source, "", {}, compact_markers,
+            workspace, flow.source, "", flow_input, compact_markers,
             lambda path: _workspace_path(
                 workspace, path, purpose="Preserved compact output", must_exist=True,
             ),
+            flow_root=flow.flow_root, root_identity=invocation.current_identity.get(),
         )
         if completed is not None:
             return
@@ -7563,7 +7628,7 @@ async def run_flow(
             flow,
             workspace=workspace,
             context=context,
-            flow_input={},
+            flow_input=flow_input,
             call_stack=(),
             namespace="",
             inherited_excluded_paths=(),
@@ -7591,6 +7656,9 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("validate", "run"):
         sub = subparsers.add_parser(name)
         sub.add_argument("flow", type=Path)
+        sub.add_argument("--flow-root", type=Path, help="Fixed root for flow definitions, prompts, schemas and scripts (default: workspace).")
+        sub.add_argument("--input-file", type=Path, help="Workspace-relative TOML or JSON object with root flow inputs.")
+        sub.add_argument("--input", action="append", default=[], metavar="NAME=VALUE", help="Root input string; repeatable, overrides input-file values.")
         sub.add_argument(
             "--debug",
             action="store_true",
@@ -7696,7 +7764,15 @@ def main() -> None:
         flow = load_flow(
             args.flow,
             workspace=workspace,
+            **({"flow_root": args.flow_root} if getattr(args, "flow_root", None) is not None else {}),
         )
+        input_path = None
+        if getattr(args, "input_file", None) is not None:
+            input_path = _flow_resource_path(workspace, args.input_file, purpose="Flow input file")
+            flow = replace(flow, invocation_input_file=input_path)
+        supplied_inputs = invocation.load_inputs(input_path, getattr(args, "input", []))
+        if supplied_inputs or flow.inputs or input_path is not None:
+            supplied_inputs = invocation.validate_inputs(flow.inputs, supplied_inputs)
         _set_flow_diagnostic(phase="configure-logging", flow=flow.source)
         config_source = (
             _initial_flow_logging_config(flow, workspace=workspace)
@@ -7754,6 +7830,7 @@ def main() -> None:
                 workspace=workspace,
                 approval_callback=approve_tool_call,
                 **({"delete_invalid_checkpoints": True} if args.delete_invalid_checkpoints else {}),
+                **({"flow_input": supplied_inputs} if supplied_inputs else {}),
             )
         )
     except Exception as exc:
