@@ -44,7 +44,7 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
     async def ui_favicon_svg(_request: Request) -> Response:
         """Serve the CSS-equivalent default logo or the configured symbol as SVG."""
         from importlib.resources import files
-        from xml.sax.saxutils import escape
+        from html import escape
 
         icon = getattr(ui.get("ui_config"), "icon", None)
         symbol = bool(icon and not icon.startswith("ui/"))
@@ -53,7 +53,7 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
             "static", filename,
         ).read_text(encoding="utf-8")
         if symbol:
-            svg = svg.replace("__CLI_AGENT_SYMBOL__", escape(icon))
+            svg = svg.replace("__CLI_AGENT_SYMBOL__", escape(icon, quote=False))
         response = browser_security_headers(Response(svg, media_type="image/svg+xml"))
         # The SVG is self-contained: no script, styles, network or navigation.
         response.headers["Content-Security-Policy"] = (
@@ -89,7 +89,8 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         return browser_security_headers(JSONResponse(catalog))
 
     async def ui_bootstrap(request: Request) -> Response:
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         from cli_agent.interfaces.web_ui_sessions import SessionOccupiedError
         registry = ui["registry"]
         try:
@@ -126,11 +127,13 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
             return error(400, str(exc))
 
     async def ui_sessions(_request: Request) -> Response:
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         return JSONResponse({"sessions": ui["registry"].list_sessions()})
 
     async def ui_session_new(_request: Request) -> Response:
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         from cli_agent.interfaces.web_ui_sessions import SessionOccupiedError
         registry = ui["registry"]
         try:
@@ -225,7 +228,8 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
             return error(400, "Invalid saved session.")
 
     async def ui_session_ticket(request: Request) -> Response:
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         from cli_agent.interfaces.web_ui_sessions import SessionOccupiedError
         try:
             ticket = ui["registry"].invitation(request.path_params["session_id"])
@@ -236,7 +240,8 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         return JSONResponse({"ticket": ticket})
 
     async def ui_session_delete(request: Request) -> Response:
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         registry = ui["registry"]
         session_id = request.path_params["session_id"]
         try:
@@ -257,7 +262,8 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         return Response(status_code=204)
 
     async def ui_release(request: Request) -> Response:
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         try:
             async with checked_json(request) as body:
                 if set(body) != {"session_id"} or not isinstance(body["session_id"], str):
@@ -271,7 +277,8 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
             return error(400, str(exc))
 
     async def ui_heartbeat(request: Request) -> Response:
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         try:
             async with checked_json(request) as body:
                 if set(body) != {"session_id"} or not isinstance(body["session_id"], str):
@@ -298,7 +305,8 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
 
     async def ui_command(request: Request) -> Response:
         """CLI-only commands are intentionally outside the AG-UI contract."""
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         from cli_agent.interfaces.web_ui import _web_ui_command_prompt
         try:
             async with checked_json(request) as body:

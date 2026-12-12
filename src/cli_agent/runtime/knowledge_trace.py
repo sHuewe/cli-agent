@@ -258,5 +258,5 @@ def trace_observe(agent: Any, action: str, **data: Any) -> None:
         try:
             collector.truncated = True
         except Exception:
-            pass
+            _LOGGER.warning("sdk_knowledge_trace_truncation_flag_failed action=%s", action)
         _LOGGER.warning("sdk_knowledge_trace_record_failed action=%s", action)

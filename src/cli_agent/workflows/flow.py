@@ -790,7 +790,8 @@ def _reserved_flow_input_paths(
 
         if step.python_script is not None or step.output_validator is not None:
             config = step.python_script or step.output_validator
-            assert config is not None
+            if not (config is not None):
+                raise AssertionError("Runtime invariant failed: config is not None")
             bootstrap = Path(config["_bootstrap"])
             if bootstrap.is_relative_to(workspace):
                 reserved[_filesystem_path_key(bootstrap)] = bootstrap
@@ -819,7 +820,8 @@ def _reserved_flow_input_paths(
             continue
         if step.output_schema_path is not None:
             reserved[_filesystem_path_key(step.output_schema_path)] = step.output_schema_path
-        assert step.prompt_file is not None
+        if not (step.prompt_file is not None):
+            raise AssertionError("Runtime invariant failed: step.prompt_file is not None")
         prompt_path = _flow_resource_path(
             step.flow_root or workspace,
             step.prompt_file,
@@ -1060,7 +1062,8 @@ def _when_ref_value(
     allow_unknown: bool, output_json: dict[str, bool] | None = None,
 ) -> Any:
     match = _WHEN_REF.fullmatch(ref)
-    assert match is not None
+    if not (match is not None):
+        raise AssertionError("Runtime invariant failed: match is not None")
     if match.group("step"):
         source = match.group("step")
         if match.group("kind") == "status":
@@ -3044,7 +3047,8 @@ def _resolve_step_schema_enums(
     """
     if not step.output_schema_enums:
         return step
-    assert step.output_schema is not None
+    if not (step.output_schema is not None):
+        raise AssertionError("Runtime invariant failed: step.output_schema is not None")
     from cli_agent.models.json_contract import (
         check_json_contract, schema_pointer_target,
     )
@@ -3052,7 +3056,8 @@ def _resolve_step_schema_enums(
     concrete = copy.deepcopy(step.output_schema)
     for pointer, reference in step.output_schema_enums.items():
         match = _DYNAMIC_VALUE_EXPR.fullmatch("${" + reference + "}")
-        assert match is not None  # Checked while loading the flow
+        if not (match is not None):  # Checked while loading the flow
+            raise AssertionError("Runtime invariant failed: match is not None")
         prior_id = match.group("step_output_id")
         if prior_id is not None and prior_id not in outputs:
             if allow_unavailable:
@@ -3089,7 +3094,8 @@ def _resolve_step_schema_enums(
                 f"output_schema_enums {pointer!r} accepts only scalar JSON values."
             )
         target = schema_pointer_target(concrete, pointer)
-        assert isinstance(target, dict)
+        if not (isinstance(target, dict)):
+            raise AssertionError("Runtime invariant failed: isinstance(target, dict)")
         target["enum"] = value
     if len(json.dumps(concrete, ensure_ascii=False).encode("utf-8")) > 65536:
         raise ValueError(
@@ -3120,7 +3126,8 @@ def _conversation_items_for_iteration(
             )
         else:
             match = _FOREACH.fullmatch(source)
-            assert match is not None
+            if not (match is not None):
+                raise AssertionError("Runtime invariant failed: match is not None")
             source_id, path = match.groups()
             if source_id not in outputs:
                 raise ValueError(
@@ -3336,7 +3343,8 @@ def _verified_preflight_checkpoint(
         # re-verifies the same startup fingerprint immediately before removal.
         if preflight_only:
             return None
-        assert output is not None
+        if not (output is not None):
+            raise AssertionError("Runtime invariant failed: output is not None")
         _delete_invalid_checkpoint(
             step, workspace=workspace, output=output,
             expected_fingerprint=expected_fingerprint, reason="schema",
@@ -3423,7 +3431,8 @@ def _previous_output_from_snapshot(
 ) -> Any:
     if not _uses_previous_output(step):
         return None
-    assert output is not None
+    if not (output is not None):
+        raise AssertionError("Runtime invariant failed: output is not None")
     key = _checkpoint_snapshot_key(step, output)
     if key not in fingerprints:
         raise ValueError(
@@ -3901,7 +3910,8 @@ def _capture_run_start_invocation(
                 item=None,
                 flow_input=flow_input,
             )
-            assert output is not None
+            if not (output is not None):
+                raise AssertionError("Runtime invariant failed: output is not None")
             _set_flow_diagnostic(
                 phase="run-start-checkpoint", flow=flow.source,
                 namespace=namespace, step=step.step_id, output=output,
@@ -4010,7 +4020,8 @@ def _capture_run_start_invocation(
 
         if _uses_previous_output(step):
             for iteration_id, output in zip(iteration_ids, outputs):
-                assert output is not None
+                if not (output is not None):
+                    raise AssertionError("Runtime invariant failed: output is not None")
                 _set_flow_diagnostic(
                     phase="run-start-previous-output", flow=flow.source,
                     namespace=namespace, step=step.step_id,
@@ -4035,8 +4046,10 @@ def _capture_run_start_invocation(
         payload_bytes = 0
         complete = True
         for item, iteration_id, output in zip(items, iteration_ids, outputs):
-            assert iteration_id is not None
-            assert output is not None
+            if not (iteration_id is not None):
+                raise AssertionError("Runtime invariant failed: iteration_id is not None")
+            if not (output is not None):
+                raise AssertionError("Runtime invariant failed: output is not None")
             _set_flow_diagnostic(
                 phase="run-start-checkpoint", flow=flow.source,
                 namespace=namespace, step=step.step_id,
@@ -4089,7 +4102,8 @@ def _capture_run_start_invocation(
     # Otherwise a parent may eagerly plan foreach output paths using a
     # provisional fallback which the primary will later supersede.
     primary_match = _FOREACH.fullmatch(flow.result)
-    assert primary_match is not None
+    if not (primary_match is not None):
+        raise AssertionError("Runtime invariant failed: primary_match is not None")
     if primary_match.group(1) not in available_outputs:
         return None
     try:
@@ -4510,7 +4524,8 @@ def _foreach_items(
         )
     else:
         match = _FOREACH.fullmatch(step.foreach)
-        assert match is not None
+        if not (match is not None):
+            raise AssertionError("Runtime invariant failed: match is not None")
         source_id, path = match.groups()
         if source_id not in outputs:
             raise ValueError(
@@ -4605,7 +4620,8 @@ def _render_json_input_path(
             value = _lookup(each, field or None, label="json_inputs.each")
         else:
             dynamic = _DYNAMIC_VALUE_EXPR.fullmatch(expr)
-            assert dynamic is not None
+            if not (dynamic is not None):
+                raise AssertionError("Runtime invariant failed: dynamic is not None")
             value = _dynamic_value(
                 dynamic,
                 item=item,
@@ -4773,7 +4789,8 @@ def _prompt_for_iteration(
     flow_input: dict[str, Any] | None = None,
     json_input_values: dict[str, str] | None = None,
 ) -> str:
-    assert step.prompt_file is not None
+    if not (step.prompt_file is not None):
+        raise AssertionError("Runtime invariant failed: step.prompt_file is not None")
     return _render_prompt_file(
         step,
         workspace=workspace,
@@ -4998,7 +5015,8 @@ def _flow_result_value(
         if selector is None:
             continue
         match = _FOREACH.fullmatch(selector)
-        assert match is not None
+        if not (match is not None):
+            raise AssertionError("Runtime invariant failed: match is not None")
         source_id, path = match.groups()
         if source_id not in outputs:
             continue
@@ -5199,7 +5217,8 @@ def validate_flow(
                             raise ValueError(
                                 "Inventory output must not be inside the inventoried directory."
                             )
-            assert step.output is not None
+            if not (step.output is not None):
+                raise AssertionError("Runtime invariant failed: step.output is not None")
             allowed_formats = {"json", "text"} if step.skill_script is not None else {"json"}
             if step.workspace_access != "none" or step.response_format not in allowed_formats:
                 raise ValueError("Deterministic steps require workspace_access=none and a supported response format.")
@@ -5217,7 +5236,8 @@ def validate_flow(
                 static_output = _output_for_iteration(
                     step, workspace=workspace, item=None,
                 )
-                assert static_output is not None
+                if not (static_output is not None):
+                    raise AssertionError("Runtime invariant failed: static_output is not None")
                 key = _filesystem_path_key(static_output)
                 if key in all_reserved_inputs:
                     raise ValueError("JSON output conflicts with reserved input.")
@@ -5238,7 +5258,8 @@ def validate_flow(
             produced.add(step.step_id)
             continue
 
-        assert step.prompt_file is not None
+        if not (step.prompt_file is not None):
+            raise AssertionError("Runtime invariant failed: step.prompt_file is not None")
         prompt_path = _flow_resource_path(
             step.flow_root or workspace,
             step.prompt_file,
@@ -5381,7 +5402,8 @@ def validate_flow(
                 workspace=workspace,
                 item=None,
             )
-            assert static_output is not None
+            if not (static_output is not None):
+                raise AssertionError("Runtime invariant failed: static_output is not None")
             static_output_key = _filesystem_path_key(static_output)
             reserved_input = all_reserved_inputs.get(static_output_key)
             if reserved_input is not None:
@@ -5699,7 +5721,8 @@ def _preflight_concrete_invocation_outputs(
                 seen_output_keys.add(key)
 
         for output, iteration_id in outputs_to_claim:
-            assert output is not None
+            if not (output is not None):
+                raise AssertionError("Runtime invariant failed: output is not None")
             _set_flow_diagnostic(
                 phase="preflight-claim-output", flow=flow.source,
                 namespace=namespace, step=step.step_id,
@@ -5815,8 +5838,10 @@ def _execute_filesystem_step(
     Output ownership and checkpoint verification belong to the runner; this
     function owns only the selected filesystem operation and its result.
     """
-    assert step.filesystem_operation is not None
-    assert output is not None
+    if not (step.filesystem_operation is not None):
+        raise AssertionError("Runtime invariant failed: step.filesystem_operation is not None")
+    if not (output is not None):
+        raise AssertionError("Runtime invariant failed: output is not None")
     op = step.filesystem_operation
     if op["kind"] == "checkpoint_status":
         expected_source = _render_input_text(op["expected_source_path"], flow_input)
@@ -5876,7 +5901,8 @@ def _execute_filesystem_step(
             # A completed read is no longer a future invocation,
             # but its verified source remains protected globally.
             # A miss never adds this guard, so the parent may write.
-            assert context.reserved_inputs is not None
+            if not (context.reserved_inputs is not None):
+                raise AssertionError("Runtime invariant failed: context.reserved_inputs is not None")
             context.reserved_inputs[_filesystem_path_key(source_path)] = source_path
         return answer
     if op["kind"] == "assert_file":
@@ -5946,9 +5972,11 @@ async def _execute_native_skill_step(
     item: Any, iteration_id: str | None, output: Path | None,
     context: _FlowExecutionContext, outputs: dict[str, str],
 ) -> str:
-    assert output is not None and context.skill_sessions is not None
+    if not (output is not None and context.skill_sessions is not None):
+        raise AssertionError("Runtime invariant failed: output is not None and context.skill_sessions is not None")
     spec = step.skill_script or step.skill_context_inventory
-    assert spec is not None
+    if not (spec is not None):
+        raise AssertionError("Runtime invariant failed: spec is not None")
     config_path = _resolve_config(step, flow_dir=flow.source.parent) if step.config is not None else None
     key = (str(config_path), spec["skill"])
     session = context.skill_sessions.get(key)
@@ -5991,7 +6019,8 @@ async def _execute_native_skill_step(
             raise ValueError(f"Skill step {step.step_id!r} failed output_schema: {error}")
     prepare_output_target(workspace, output, overwrite=step.overwrite_output).write_text(answer)
     if step.response_format == "json":
-        assert context.completed_json_outputs is not None
+        if not (context.completed_json_outputs is not None):
+            raise AssertionError("Runtime invariant failed: context.completed_json_outputs is not None")
         context.completed_json_outputs[_filesystem_path_key(output)] = _checkpoint_fingerprint(answer)
     return answer
 
@@ -6002,8 +6031,10 @@ async def _execute_python_step(
     item: Any, iteration_id: str | None, output: Path | None,
     context: _FlowExecutionContext,
 ) -> str:
-    assert step.python_script is not None and output is not None
-    assert context.completed_json_outputs is not None
+    if not (step.python_script is not None and output is not None):
+        raise AssertionError("Runtime invariant failed: step.python_script is not None and output is not None")
+    if not (context.completed_json_outputs is not None):
+        raise AssertionError("Runtime invariant failed: context.completed_json_outputs is not None")
     json_values = _resolve_json_inputs(
         step, workspace=workspace, flow_input=flow_input, item=item,
         iteration_id=iteration_id,
@@ -6050,9 +6081,12 @@ def _execute_json_step(
     context: _FlowExecutionContext,
 ) -> str:
     """Resolve, transform and persist JSON data after output preflight."""
-    assert step.json_operation is not None
-    assert output is not None
-    assert context.completed_json_outputs is not None
+    if not (step.json_operation is not None):
+        raise AssertionError("Runtime invariant failed: step.json_operation is not None")
+    if not (output is not None):
+        raise AssertionError("Runtime invariant failed: output is not None")
+    if not (context.completed_json_outputs is not None):
+        raise AssertionError("Runtime invariant failed: context.completed_json_outputs is not None")
     _set_flow_diagnostic(
         phase="json-operation", flow=flow.source,
         namespace=namespace, step=step.step_id, output=output,
@@ -6233,7 +6267,8 @@ async def _validate_model_answer(
     flow_input: dict[str, Any], item: Any, iteration_id: str | None,
     json_input_values: dict[str, str],
 ) -> str | None:
-    assert step.output_validator is not None
+    if not (step.output_validator is not None):
+        raise AssertionError("Runtime invariant failed: step.output_validator is not None")
     value = _parse_structured_output(answer, step_id=step.step_id)
     if step.output_schema is not None:
         from cli_agent.models.json_contract import json_contract_error
@@ -6260,7 +6295,8 @@ async def _validate_model_checkpoint(
     context: _FlowExecutionContext, flow_input: dict[str, Any],
     item: Any, iteration_id: str | None,
 ) -> str | None:
-    assert context.completed_json_outputs is not None
+    if not (context.completed_json_outputs is not None):
+        raise AssertionError("Runtime invariant failed: context.completed_json_outputs is not None")
     json_inputs = _resolve_json_inputs(
         step, workspace=workspace, flow_input=flow_input, item=item,
         iteration_id=iteration_id,
@@ -6414,7 +6450,8 @@ async def _execute_model_iteration(
             *initial_checkpoint_paths,
         ) if path.is_relative_to(workspace)
     ))
-    assert context.completed_json_outputs is not None
+    if not (context.completed_json_outputs is not None):
+        raise AssertionError("Runtime invariant failed: context.completed_json_outputs is not None")
     json_input_values = _resolve_json_inputs(
         step,
         workspace=workspace,
@@ -6597,7 +6634,8 @@ def _preflight_subflow_batch(
         phase="preflight-subflow", flow=flow.source,
         namespace=namespace, step=step.step_id,
     )
-    assert context.flow_cache is not None
+    if not (context.flow_cache is not None):
+        raise AssertionError("Runtime invariant failed: context.flow_cache is not None")
     child = _load_subflow_definition(
         step,
         workspace=workspace,
@@ -6630,8 +6668,10 @@ def _preflight_subflow_batch(
             iteration_id=iteration_id,
             case_colliding_step_ids=case_colliding_step_ids,
         )
-        assert context.run_start_snapshots is not None
-        assert context.preflight_budget is not None
+        if not (context.run_start_snapshots is not None):
+            raise AssertionError("Runtime invariant failed: context.run_start_snapshots is not None")
+        if not (context.preflight_budget is not None):
+            raise AssertionError("Runtime invariant failed: context.preflight_budget is not None")
         _preflight_concrete_invocation_outputs(
             child,
             workspace=workspace,
@@ -6706,7 +6746,8 @@ def _preflight_foreach_output_batch(
         preflight_outputs,
         iteration_ids,
     ):
-        assert output is not None
+        if not (output is not None):
+            raise AssertionError("Runtime invariant failed: output is not None")
         _set_flow_diagnostic(
             phase="preflight-output-collision", flow=flow.source,
             namespace=namespace, step=step.step_id,
@@ -6738,7 +6779,8 @@ def _preflight_foreach_output_batch(
         preflight_outputs,
         iteration_ids,
     ):
-        assert output is not None
+        if not (output is not None):
+            raise AssertionError("Runtime invariant failed: output is not None")
         _set_flow_diagnostic(
             phase="preflight-claim-output", flow=flow.source,
             namespace=namespace, step=step.step_id,
@@ -6756,7 +6798,8 @@ def _preflight_foreach_output_batch(
 
     preflight_checkpoint_fingerprints = []
     for item, output, iteration_id in zip(items, preflight_outputs, iteration_ids):
-        assert output is not None
+        if not (output is not None):
+            raise AssertionError("Runtime invariant failed: output is not None")
         _set_flow_diagnostic(
             phase="preflight-checkpoint-or-output", flow=flow.source,
             namespace=namespace, step=step.step_id,
@@ -6771,7 +6814,8 @@ def _preflight_foreach_output_batch(
             bound_step = _resolve_step_schema_enums(
                 step, outputs=prior_outputs, flow_input=flow_input, item=item,
             )
-            assert bound_step is not None
+            if not (bound_step is not None):
+                raise AssertionError("Runtime invariant failed: bound_step is not None")
             _verified_preflight_checkpoint(
                 bound_step,
                 workspace=workspace,
@@ -6821,7 +6865,8 @@ async def _execute_subflow_iteration(
     Keep the child's speculative checkpoint reservations out of its inherited
     immutable inputs. The child recomputes its own frontier after entering.
     """
-    assert context.flow_cache is not None
+    if not (context.flow_cache is not None):
+        raise AssertionError("Runtime invariant failed: context.flow_cache is not None")
     child = _load_subflow_definition(
         step,
         workspace=workspace,
@@ -6870,8 +6915,10 @@ async def _execute_subflow_iteration(
                 namespace=child_namespace,
                 reserved_inputs=child_inherited_inputs,
             )
-            assert context.completed_json_outputs is not None
-            assert context.completed_invocation_artifacts is not None
+            if not (context.completed_json_outputs is not None):
+                raise AssertionError("Runtime invariant failed: context.completed_json_outputs is not None")
+            if not (context.completed_invocation_artifacts is not None):
+                raise AssertionError("Runtime invariant failed: context.completed_invocation_artifacts is not None")
             # The checkpoint reader validates *all* preserved outputs
             # before returning. Restore only validated JSON outputs, using
             # the same fingerprints as normal completed steps.
@@ -7100,14 +7147,17 @@ async def _run_flow_internal(
     last_written_artifacts: dict[str, tuple[Path, bool, bool]] = {}
     claimed_outputs = context.claimed_outputs
     reserved_inputs = context.reserved_inputs
-    assert claimed_outputs is not None
-    assert reserved_inputs is not None
+    if not (claimed_outputs is not None):
+        raise AssertionError("Runtime invariant failed: claimed_outputs is not None")
+    if not (reserved_inputs is not None):
+        raise AssertionError("Runtime invariant failed: reserved_inputs is not None")
     _reserve_checkpoint_status_inputs(
         flow, workspace=workspace, flow_input=flow_input,
         reserved_inputs=reserved_inputs, claimed_outputs=claimed_outputs,
     )
 
-    assert context.run_start_snapshots is not None
+    if not (context.run_start_snapshots is not None):
+        raise AssertionError("Runtime invariant failed: context.run_start_snapshots is not None")
     run_start_snapshot = context.run_start_snapshots.get(namespace)
     invocation_known_at_run_start = run_start_snapshot is not None
     if run_start_snapshot is None:
@@ -7158,7 +7208,8 @@ async def _run_flow_internal(
         # speculative reservations; a child cannot inherit its own stale
         # predictions as immutable protection.
         parent_protected_inputs = dict(reserved_inputs)
-        assert context.flow_cache is not None
+        if not (context.flow_cache is not None):
+            raise AssertionError("Runtime invariant failed: context.flow_cache is not None")
         _reserve_future_child_checkpoint_inputs(
             flow, workspace=workspace, cache=context.flow_cache,
             flow_input=flow_input, outputs=outputs, output_json=output_json,
@@ -7242,7 +7293,8 @@ async def _run_flow_internal(
             if step.foreach is None:
                 iteration_answers.append((answer, answer_is_json))
                 return
-            assert iteration_id is not None
+            if not (iteration_id is not None):
+                raise AssertionError("Runtime invariant failed: iteration_id is not None")
             foreach_payload_bytes = _append_foreach_iteration(
                 step,
                 parts=foreach_parts,
@@ -7299,7 +7351,8 @@ async def _run_flow_internal(
                     namespace, step, iteration_id=iteration_id,
                     case_colliding_step_ids=case_colliding_step_ids,
                 )
-                assert context.completed_invocation_artifacts is not None
+                if not (context.completed_invocation_artifacts is not None):
+                    raise AssertionError("Runtime invariant failed: context.completed_invocation_artifacts is not None")
                 child_artifacts = context.completed_invocation_artifacts.get(
                     child_namespace
                 )
@@ -7315,7 +7368,8 @@ async def _run_flow_internal(
             effective_step = _resolve_step_schema_enums(
                 step, outputs=outputs, flow_input=flow_input, item=item,
             )
-            assert effective_step is not None
+            if not (effective_step is not None):
+                raise AssertionError("Runtime invariant failed: effective_step is not None")
             output, checkpoint = _prepare_iteration_checkpoint(
                 effective_step, flow=flow, workspace=workspace, context=context,
                 flow_input=flow_input, item=item, iteration_id=iteration_id,
@@ -7327,15 +7381,18 @@ async def _run_flow_internal(
             )
 
             if checkpoint is not None and effective_step.output_validator is not None:
-                assert output is not None
+                if not (output is not None):
+                    raise AssertionError("Runtime invariant failed: output is not None")
                 checkpoint = await _validate_model_checkpoint(
                     effective_step, workspace=workspace, output=output,
                     checkpoint=checkpoint, context=context, flow_input=flow_input,
                     item=item, iteration_id=iteration_id,
                 )
             if checkpoint is not None:
-                assert output is not None
-                assert context.completed_json_outputs is not None
+                if not (output is not None):
+                    raise AssertionError("Runtime invariant failed: output is not None")
+                if not (context.completed_json_outputs is not None):
+                    raise AssertionError("Runtime invariant failed: context.completed_json_outputs is not None")
                 context.completed_json_outputs[_filesystem_path_key(output)] = (
                     _checkpoint_fingerprint(checkpoint)
                 )
@@ -7431,7 +7488,8 @@ async def _run_flow_internal(
             )
 
         if step.foreach is None:
-            assert len(iteration_answers) == 1
+            if not (len(iteration_answers) == 1):
+                raise AssertionError("Runtime invariant failed: len(iteration_answers) == 1")
             outputs[step.step_id] = iteration_answers[0][0]
             output_json[step.step_id] = iteration_answers[0][1]
         else:
@@ -7519,7 +7577,8 @@ async def _run_flow_internal(
                 workspace, path, purpose="Compact cleanup", must_exist=True,
             ),
         )
-        assert context.completed_invocation_artifacts is not None
+        if not (context.completed_invocation_artifacts is not None):
+            raise AssertionError("Runtime invariant failed: context.completed_invocation_artifacts is not None")
         context.completed_invocation_artifacts[namespace] = retained_artifacts
     else:
         # A non-compact invocation may still be enclosed by a compact parent.
@@ -7532,7 +7591,8 @@ async def _run_flow_internal(
                     workspace, path, purpose="Child output", must_exist=True,
                 )
                 artifacts[key] = (checked, is_json, allow_replace)
-        assert context.completed_invocation_artifacts is not None
+        if not (context.completed_invocation_artifacts is not None):
+            raise AssertionError("Runtime invariant failed: context.completed_invocation_artifacts is not None")
         context.completed_invocation_artifacts[namespace] = artifacts
     return final_result
 

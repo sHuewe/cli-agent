@@ -395,7 +395,8 @@ class WebUiApprovalBroker:
         if snapshot is not None and decision in {"yes", "session"}:
             relative_path, previous = snapshot
             try:
-                assert self._workspace is not None
+                if not (self._workspace is not None):
+                    raise AssertionError("Runtime invariant failed: self._workspace is not None")
                 _path, current = _preview_target_bytes(self._workspace, relative_path)
             except (WorkspaceError, OSError):
                 future.set_result(False)

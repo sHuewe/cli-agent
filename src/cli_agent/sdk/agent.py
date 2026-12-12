@@ -74,7 +74,8 @@ class Agent:
         self._active_future: asyncio.Future[AgentResult] | None = None
 
     async def _consume_events(self) -> None:
-        assert self._event_queue is not None
+        if not (self._event_queue is not None):
+            raise AssertionError("Runtime invariant failed: self._event_queue is not None")
         while True:
             event = await self._event_queue.get()
             if event is None:
@@ -261,7 +262,8 @@ class Agent:
             raise
 
     async def _worker(self) -> None:
-        assert self._ready is not None and self._queue is not None
+        if not (self._ready is not None and self._queue is not None):
+            raise AssertionError("Runtime invariant failed: self._ready is not None and self._queue is not None")
         try:
             opts = OneShotRunOptions(
                 workspace=Path(self._options.get("workspace", Path.cwd())),
@@ -439,7 +441,8 @@ class Agent:
         self._closed = True
         if self._worker_task is None:
             return
-        assert self._queue is not None
+        if not (self._queue is not None):
+            raise AssertionError("Runtime invariant failed: self._queue is not None")
         starting = self._ready is not None and (
             not self._ready.done() or self._ready.cancelled()
         )

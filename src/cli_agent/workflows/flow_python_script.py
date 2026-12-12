@@ -10,7 +10,8 @@ import hashlib
 import json
 import os
 import signal
-import subprocess
+# Windows process-group flags for explicitly trusted Flow scripts, no shell.
+import subprocess  # nosec B404
 from pathlib import Path, PureWindowsPath
 import sys
 from typing import Any
@@ -152,8 +153,12 @@ async def _terminate_process_tree(proc: asyncio.subprocess.Process, workspace: P
     elif os.name == "nt":
         system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
         taskkill = system_root / "System32" / "taskkill.exe"
-        executable = str(taskkill) if taskkill.is_file() else "taskkill"
         try:
+            # Never search the workspace or PATH for a termination executable.
+            # Fall back to killing the direct child if the system tool is absent.
+            if not taskkill.is_absolute() or not taskkill.is_file():
+                raise OSError("System taskkill unavailable.")
+            executable = str(taskkill)
             killer = await asyncio.create_subprocess_exec(
                 executable, "/PID", str(proc.pid), "/T", "/F",
                 cwd=workspace, stdin=asyncio.subprocess.DEVNULL,
@@ -227,7 +232,8 @@ async def run_script(
         return b"".join(chunks)
 
     async def feed() -> None:
-        assert proc.stdin is not None
+        if not (proc.stdin is not None):
+            raise AssertionError("Runtime invariant failed: proc.stdin is not None")
         try:
             proc.stdin.write(data)
             await proc.stdin.drain()
@@ -241,7 +247,8 @@ async def run_script(
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-    assert proc.stdout is not None and proc.stderr is not None
+    if not (proc.stdout is not None and proc.stderr is not None):
+        raise AssertionError("Runtime invariant failed: proc.stdout is not None and proc.stderr is not None")
     tasks = (
         asyncio.create_task(feed()),
         asyncio.create_task(collect(proc.stdout, MAX_SCRIPT_OUTPUT, "stdout")),
