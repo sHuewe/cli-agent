@@ -54,7 +54,7 @@ from cli_agent.runtime.skills import SkillManager, validate_skill_resources
 from cli_agent.workflows.flow_json_relations import (
     project_fields, join_by_alias, validate_partition, validate_allowed_values,
 )
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
+from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.platform.logging_setup import configure_logging
 from cli_agent.models.model import ModelRetryPolicy
 from cli_agent.platform.telemetry import (
@@ -339,7 +339,10 @@ def _flow_resource_path(root: Path, value: str | Path, *, purpose: str, must_exi
         current = current / part
         if path_entry_is_symlink_or_reparse(current):
             raise ValueError(f"{purpose} must not contain symlinks or reparse points: {current}")
-    return _workspace_path(root, lexical, purpose=purpose, must_exist=must_exist)
+    resolved = _workspace_path(root, lexical, purpose=purpose, must_exist=must_exist)
+    if resolved.is_file() and regular_file_has_multiple_links(resolved):
+        raise ValueError(f"{purpose} must not have multiple hardlinks.")
+    return resolved
 
 
 def _flow_source(workspace: Path, path: Path, *, flow_root: Path | None = None) -> Path:
@@ -2777,6 +2780,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
         max_foreach_items=max_foreach_items,
         system_prompt=flow_system_prompt,
         flow_root=flow_root,
+        workspace_root=workspace,
     )
 
 
@@ -5045,9 +5049,40 @@ def validate_flow(
     _all_reserved_inputs: dict[str, Path] | None = None,
     _compact_ancestor: bool = False,
     delete_invalid_checkpoints: bool = False,
+    flow_input: dict[str, Any] | None = None,
 ) -> None:
+    if flow_input is not None:
+        # Concrete validation is only for the public entry invocation. Recursive
+        # interface checks remain structural until their inputs are resolvable.
+        inputs = invocation.validate_inputs(flow.inputs, flow_input)
+        resolved_workspace = workspace.expanduser().resolve()
+        token = invocation.current_identity.set(invocation.identity(flow.source, flow.flow_root, resolved_workspace, inputs))
+        try:
+            cache: dict[str, FlowDefinition] = {}
+            validate_flow(flow, workspace=resolved_workspace, config_loader=config_loader,
+                          admin_config_loader=admin_config_loader, _cache=cache,
+                          delete_invalid_checkpoints=delete_invalid_checkpoints)
+            reserved = _collect_reserved_flow_input_paths(flow, workspace=resolved_workspace, cache=cache)
+            _capture_run_start_snapshots(workspace=resolved_workspace, root_flow=flow, cache=cache,
+                                         reserved_inputs=reserved, flow_input=inputs,
+                                         compact_markers=compact_checkpoints.snapshot_markers(resolved_workspace)
+                                         if any(not entry.retain_intermediate for entry in cache.values()) else None,
+                                         delete_invalid_checkpoints=delete_invalid_checkpoints)
+            _preflight_concrete_invocation_outputs(
+                flow, workspace=resolved_workspace, flow_input=inputs,
+                cache=cache, reserved_inputs=reserved, claimed_outputs={},
+                namespace="", budget=_SubflowTraversalBudget(),
+                compact_markers=compact_checkpoints.snapshot_markers(resolved_workspace)
+                if any(not entry.retain_intermediate for entry in cache.values()) else None,
+                delete_invalid_checkpoints=delete_invalid_checkpoints,
+            )
+        finally:
+            invocation.current_identity.reset(token)
+        return
     _set_flow_diagnostic(phase="validate-flow", flow=flow.source)
     workspace = workspace.expanduser().resolve()
+    if flow.workspace_root is not None and flow.workspace_root != workspace:
+        raise ValueError("Flow was loaded for a different fixed workspace.")
     traversal_budget = _budget or _SubflowTraversalBudget()
     traversal_budget.consume(purpose="Validierung")
     cache = _cache if _cache is not None else {}
@@ -7322,7 +7357,7 @@ async def _run_flow_internal(
                     step, workspace=workspace, flow_input=flow_input,
                     output=output, context=context,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json")
+                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7332,7 +7367,7 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id, output=output,
                     context=context, outputs=outputs,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json")
+                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, step.response_format == "json", iteration_id)
                 continue
 
@@ -7342,7 +7377,7 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id, output=output,
                     context=context,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json")
+                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7353,7 +7388,7 @@ async def _run_flow_internal(
                     item=item, iteration_id=iteration_id,
                     output=output, context=context,
                 )
-                invocation.record_output(workspace, output, step.response_format == "json")
+                invocation.record_output(workspace, output, step.response_format == "json", answer)
                 record_iteration_answer(answer, True, iteration_id)
                 continue
 
@@ -7370,7 +7405,7 @@ async def _run_flow_internal(
                 case_colliding_step_ids=case_colliding_step_ids,
                 system_prompt_layers=step_system_prompt_layers,
             )
-            invocation.record_output(workspace, output, step.response_format == "json")
+            invocation.record_output(workspace, output, step.response_format == "json", answer)
             record_iteration_answer(
                 answer, step.response_format == "json", iteration_id,
             )
@@ -7493,6 +7528,8 @@ async def run_flow(
     flow_input: dict[str, Any] | None = None,
 ) -> None:
     workspace = workspace.expanduser().resolve()
+    if flow.workspace_root is not None and flow.workspace_root != workspace:
+        raise ValueError("Flow was loaded for a different fixed workspace.")
     inputs = invocation.validate_inputs(flow.inputs, flow_input)
     identity = invocation.identity(flow.source, flow.flow_root, workspace, inputs)
     token = invocation.current_identity.set(identity)
@@ -7771,7 +7808,7 @@ def main() -> None:
             input_path = _flow_resource_path(workspace, args.input_file, purpose="Flow input file")
             flow = replace(flow, invocation_input_file=input_path)
         supplied_inputs = invocation.load_inputs(input_path, getattr(args, "input", []))
-        if supplied_inputs or flow.inputs or input_path is not None:
+        if supplied_inputs or getattr(flow, "inputs", ()) or input_path is not None:
             supplied_inputs = invocation.validate_inputs(flow.inputs, supplied_inputs)
         _set_flow_diagnostic(phase="configure-logging", flow=flow.source)
         config_source = (
@@ -7811,6 +7848,7 @@ def main() -> None:
             validate_flow(
                 flow,
                 workspace=workspace,
+                **({"flow_input": supplied_inputs} if args.command == "validate" and (supplied_inputs or getattr(flow, "flow_root", None) is not None) else {}),
             )
         if args.command == "validate":
             print(

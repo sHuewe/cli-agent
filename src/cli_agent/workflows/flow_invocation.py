@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import tomllib
 from pathlib import Path
@@ -125,7 +126,11 @@ def verify_output(workspace: Path, output: Path, fingerprint: bytes) -> None:
         return
     path = _marker(workspace, output, create=False)
     try:
-        with path.open("rb") as handle:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Invalid marker type.")
             raw = handle.read(1025)
         if len(raw) > 1024:
             raise ValueError("Oversized marker.")
@@ -136,11 +141,14 @@ def verify_output(workspace: Path, output: Path, fingerprint: bytes) -> None:
         raise ValueError(f"JSON checkpoint {output} belongs to a different flow invocation or has changed; remove it or use a new output path.")
 
 
-def record_output(workspace: Path, output: Path | None, is_json: bool) -> None:
+def record_output(workspace: Path, output: Path | None, is_json: bool, answer: str) -> None:
     expected = current_identity.get()
     if expected is None or output is None or not is_json:
         return
     text = read_existing_output_text(workspace, output, max_bytes=MAX_OUTPUT_BYTES)
+    canonical = answer.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if text != canonical:
+        raise ValueError("JSON output changed before checkpoint binding.")
     payload = {"identity": expected, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
     path = _marker(workspace, output, create=True)
     fd, temporary = tempfile.mkstemp(prefix=".binding-", suffix=".tmp", dir=path.parent)

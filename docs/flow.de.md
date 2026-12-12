@@ -1162,3 +1162,7 @@ Mit `cli-agent-flow run flow.toml --delete-invalid-checkpoints` (Alias: `--delet
 ## Fachliche Output-Validierung
 
 JSON-Modellschritte können optionale vertrauenswürdige [Python-Validatoren](flow-output-validator.md) verwenden, um Antworten vor dem Speichern zu prüfen und bei Bedarf zu korrigieren sowie Checkpoints beim Fortsetzen erneut zu validieren.
+
+## Wiederverwendbare Flows
+
+Mit `--flow-root` kann der Aufrufer einen festen, vertrauenswürdigen Definitionsordner unabhängig vom Workspace wählen. Ohne diese Option bleibt der Workspace die Basis für Flow-TOML, Subflows, Prompts, JSON-Schemas und Skripte. Projektkontext, Ausgaben und Checkpoints bleiben workspacegebunden. `--input-file` (TOML/JSON im Workspace) und wiederholbare `--input name=value` erlauben deklarierte Root-Inputs; CLI-Werte sind Strings und überschreiben Dateieinträge. Bei externen Roots oder Root-Inputs müssen JSON-Checkpoints zur jeweiligen Invocation passen. Siehe [englische Referenz](flow.md#reusable-flow-definitions).

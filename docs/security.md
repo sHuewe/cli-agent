@@ -292,3 +292,7 @@ Prompts, tool args/results, model messages and context dumps are not content-log
 ## Optional Docker MCPs
 
 Docker Compose and Python Validator are maintained separately in `sHuewe/cli-agent-mcp`. Docker daemon/container execution risks are not part of core approval unless this optional package is separately installed and connected under an explicit administrative launch profile.
+
+### Reusable Flow roots and invocation inputs
+
+The caller may explicitly choose one fixed trusted flow root outside the workspace. Subflows, prompts, schemas and trusted script/validator sources resolve against that root; agent tools are not granted access to it. Configuration files retain their existing selection rules. All runner-managed project data, outputs and checkpoint metadata remain workspace-bound. Root inputs are bounded typed data, never an interpolation mechanism for static orchestration resources or administrative policy. For external roots or parameterized root invocations, ordinary JSON checkpoints require matching invocation/content provenance and compact completion identities include the root invocation. The provenance markers are local integrity checks against accidental reuse and agent mutation, not signatures against a malicious local user. Trusted host subprocesses and external services retain their separate trust boundaries.

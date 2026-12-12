@@ -83,6 +83,7 @@ class FlowDefinition:
     system_prompt: FlowSystemPrompt | None = None
     flow_root: Path | None = None
     invocation_input_file: Path | None = None
+    workspace_root: Path | None = None
 
 
 @dataclass(frozen=True)

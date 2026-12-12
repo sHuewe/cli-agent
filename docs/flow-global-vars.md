@@ -44,6 +44,10 @@ language = "en"
 
 The `english` step receives `en` for `{{var:language}}`; other steps still use `de`.
 
+## Root invocation inputs
+
+Reusable flows should declare `inputs = [...]` and reference `${input.name}` in permitted dynamic fields, or in `[steps.vars]` for prompt substitution. `--input-file` reads a TOML/JSON object within the workspace; repeated `--input name=value` provides string overrides. This is separate from static `[vars]`; neither input source changes the declared capabilities, flow root or workspace. See [reusable flows](flow.md#reusable-flow-definitions).
+
 ## Static values
 
 Global variable keys and values must be strings. Dynamic expressions are not allowed in `[vars]`. Expressions involving item, conversation, iteration, previous-output or step-output references belong in `[steps.vars]`.

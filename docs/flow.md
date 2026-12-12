@@ -29,7 +29,7 @@ cli-agent-flow validate flow.toml --workspace C:\dev\project
 cli-agent-flow run flow.toml --workspace C:\dev\project
 ```
 
-All flow, subflow, prompt, context and output paths must remain within the fixed workspace. Relative `flow`, `prompt_file`, `add_file_context`/`context_file` and `output` paths resolve from the **workspace root**, regardless of the flow TOML's subdirectory. Unlike those paths, relative `config` paths resolve from the directory containing the flow TOML and may be outside the workspace, as with `cli-agent --config`.
+The caller may explicitly select a separate `--flow-root`; the default is the workspace, preserving existing path semantics. The flow TOML, subflows, prompts (including system and conversation final prompts), JSON Schemas and trusted Python scripts/validators resolve against this single fixed **flow root**, not the individual TOML directory. All context and project-data paths, outputs, ordinary and compact checkpoints, and context dumps remain in the fixed **workspace**. Relative `config` paths continue to resolve from the directory of the declaring flow TOML and may be outside the workspace, as with `cli-agent --config`. Relative interpreter paths remain workspace-relative. No child flow may change either root.
 
 Missing parent directories for outputs are created recursively during execution, including dynamic `foreach` outputs, but not during validation. Traversal using `..` is prohibited for workspace-relative data paths; any absolute path still has to remain in the fixed workspace. Symlink/reparse-point escapes are rejected.
 
@@ -155,9 +155,9 @@ analysis = "${steps.analyse.output}"
 
 The parent sees the declared child `result` as `steps.process.output`; it cannot inspect internal child steps implicitly. `foreach` retains the standard `iterations` aggregate and preserves child JSON results as structured values.
 
-**Inputs are never inherited.** Parent variables and step outputs also do not automatically appear in child flows. Data enter only through `[steps.input]` and are available as `${input.<name>}`. Passed names must exactly match the child's `inputs = [...]`. A flow declaring inputs cannot be run directly via `cli-agent-flow run`; it requires a parent. A top-level flow needs no `result`, but every child flow does. `result` is a reference such as `steps.review.output` or `steps.review.output.result`, not an extra step.
+**Inputs are never inherited.** Parent variables and step outputs also do not automatically appear in child flows. Data enter only through `[steps.input]` and are available as `${input.<name>}`. Passed names must exactly match the child's `inputs = [...]`. Root invocations can supply those same declared names via `--input-file` (workspace-relative TOML/JSON object) and repeatable `--input NAME=VALUE` (literal strings overriding file values), or via `run_flow(..., flow_input={...})`. Missing or unknown input names fail; children still receive inputs only through explicit `[steps.input]` mappings. A top-level flow needs no `result`, but every child flow does. `result` is a reference such as `steps.review.output` or `steps.review.output.result`, not an extra step.
 
-Parent and child run in the same process and the same fixed workspace. Parent `exclude_paths` remain restrictive through children. All statically referenced flow, prompt, context and workspace-local configuration files become protected inputs. Subflow paths cannot be derived from LLM output, iteration items or child inputs. Recursive validation rejects cycles and enforces maximum depth. There is no global runtime limit on the number of step iterations across the flow tree; per-`foreach` limits and other resource bounds still apply.
+Parent and child run in the same process with the same fixed workspace and flow root. Parent `exclude_paths` remain restrictive through children. All statically referenced flow, prompt, context and workspace-local configuration files become protected inputs. Subflow paths cannot be derived from LLM output, iteration items or child inputs. Recursive validation rejects cycles and enforces maximum depth. There is no global runtime limit on the number of step iterations across the flow tree; per-`foreach` limits and other resource bounds still apply.
 
 Child JSON checkpoints obey the normal rules. A subflow step does **not** create an extra parent checkpoint; make child steps individually resumable with `response_format="json"` and unique output paths. Child output paths may use explicit input variables, with resolved paths checked against the workspace and protected flow inputs.
 
@@ -255,9 +255,29 @@ The same rendered prompt runs three times. Across `agent.ask()` calls, the sessi
 
 Conversation items can originate from a static list, a previous step's list, or the current outer `foreach` item, with an optional final prompt. The last response is used as the step result when no separate final prompt is configured. The required response format is enforced for each turn, not just at the end. Follow the full examples in [the original detailed flow guide](flow.de.md) when configuring advanced conversation items.
 
+## Reusable flow definitions
+
+```shell
+cli-agent-flow validate flows/main.toml --flow-root /shared/cli-agent-utils --workspace /projects/a --input-file flow-inputs.toml
+cli-agent-flow run flows/main.toml --flow-root /shared/cli-agent-utils --workspace /projects/a --input-file flow-inputs.toml --input language=en
+```
+
+```toml
+# flow-inputs.toml (in the workspace)
+source_dir = "src"
+knowledge_dir = "knowledge"
+language = "de"
+```
+
+Declare `inputs = ["source_dir", "knowledge_dir", "language"]` in the flow; use `${input.knowledge_dir}` in permitted output templates and `[steps.vars]` for prompt variables. JSON/TOML input files preserve JSON-compatible scalar, array and object types; CLI overrides are strings. Input files are explicit, bounded and protected against runner/agent mutation. Do not store credentials in flow inputs or CLI arguments. `validate` checks the concrete root invocation as far as its inputs and startup checkpoints permit; outputs depending on fresh model results are checked later. The SDK supports `load_flow(..., workspace=..., flow_root=...)`, `validate_flow(..., workspace=..., flow_input=...)`, and `await run_flow(..., workspace=..., flow_input=...)`.
+
+The flow root is trusted local orchestration, not a second OS MCP workspace. Paths are static, bounded by the chosen root and reject traversal, symlinks/reparse points and hardlinked resource files. The project workspace remains the only general agent file-access boundary. Trusted Python subprocesses retain their separate host execution boundary and run with workspace as cwd; they are not sandboxed by this feature.
+
 ## JSON checkpoints and resume
 
 A step with `response_format="json"`, an `output`, and `overwrite_output=false` may reuse a valid existing output as a checkpoint. Only files present **at flow run startup**, recognized and validated before model execution, qualify. A file appearing later in the same run from an earlier step, tool or external process is never retrospectively accepted.
+
+For external roots or root inputs, ordinary JSON outputs additionally have a workspace-local provenance marker under `.cli-agent/flow-input-checkpoints/`, binding their content fingerprint to the chosen flow/root and typed root input values. Compact checkpoint identities also include the root invocation. Reusing an unbound, modified, or differently parameterized ordinary checkpoint fails closed; choose distinct output paths or explicitly remove the old checkpoint. Overwriting steps without `previous_output` still regenerate as before. Legacy workspace-local flows without root inputs keep their original resume semantics. A root-input binding is not a full source-data/definition freshness guarantee; existing source/checkpoint validation rules still apply. Concurrent runs writing the same workspace remain unsupported.
 
 Checkpoint reads use ordinary workspace/file safety checks and strict JSON parsing. For valid start-snapshot checkpoints the agent is not started for that step/iteration; the loaded JSON text becomes its output. Invalid JSON checkpoints fail instead of being silently overwritten. For text response steps, existing output with `overwrite_output=false` remains an error.
 

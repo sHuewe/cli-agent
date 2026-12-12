@@ -15,7 +15,7 @@ from pathlib import Path, PureWindowsPath
 import sys
 from typing import Any
 
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
+from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.interfaces.terminal_output import sanitize_terminal_text
 
 MAX_SCRIPT_BYTES = 2_000_000
@@ -39,6 +39,8 @@ def _safe_script_path(workspace: Path, value: str) -> Path:
     result = current.resolve(strict=True)
     if not result.is_file():
         raise ValueError("python_script.path must reference a regular file.")
+    if regular_file_has_multiple_links(result):
+        raise ValueError("python_script.path must not have multiple hardlinks.")
     try:
         result.relative_to(workspace)
     except ValueError as exc:
