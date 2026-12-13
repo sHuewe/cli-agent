@@ -22,6 +22,15 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 class EvidenceInputError(ValueError):
     pass
 
+
+class EvidenceValidationRejected(EvidenceInputError):
+    """A completed validator call rejected the proposed finding on its merits."""
+
+    def __init__(self, status: str, reason: str) -> None:
+        self.status = status
+        self.reason = reason
+        super().__init__(f"{status}: {reason}")
+
 def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
     """Expose only live, backend-verified artifacts cited by saved evidences.
 
@@ -153,6 +162,8 @@ MODEL_TOOLS = (
         "provided context (C...), or existing findings (E...). Never repeat "
         "facts already present in context merely to save them; derive new findings. "
         "Use exact server-issued refs, NOT tool call IDs or evidence IDs. "
+        "When correcting a rejected finding, reuse exactly its original evidence ID; "
+        "use a new ID only for a different finding. "
         "When a plan exists, provide its plan_step_id.",
         _EVIDENCE_FIELDS, ["id", "type", "statement", "source_refs"],
     ),
@@ -161,7 +172,8 @@ MODEL_TOOLS = (
         "Revise one existing session evidence by id; provide only changed "
         "fields. Omitted fields including sources remain unchanged. "
         "Set remove=true (and only id) to delete an obsolete evidence. "
-        "For source changes use exact S/C/E source refs, NOT tool call IDs.",
+        "For source changes use exact S/C/E source refs, NOT tool call IDs. "
+        "When correcting a rejected revision, retry using exactly the same evidence ID.",
         {**_EVIDENCE_FIELDS, "remove": {"type": "boolean"}},
         ["id"],
     ),
@@ -219,6 +231,7 @@ class EvidenceOperationsMixin:
         """Retain session findings, drop task plan and expired file references."""
         self.plan = None
         self.compacted.clear()
+        self.rejected_evidence_calls.clear()
         self.active_context_refs.clear()
         self.current_user_source_ref = None
         self.evidence_source_refs.clear()

@@ -40,7 +40,18 @@ sources, and the complete SKILL.md of all skills active in that run. It does
 not receive the plan, conversation history or tool access. It returns
 supported, contradicted or insufficient_sources. Rejection, missing source
 snapshots, an oversized request or provider/schema failure leaves the prior
-evidence and tool projection unchanged. The agent gets concise feedback.
+evidence and its source tool projection unchanged. The agent gets concise feedback.
+For a semantic rejection (contradicted or insufficient_sources), the tool
+response includes the original evidence ID, validation status, reason and
+an instruction to reuse that ID for a correction. Only the latest semantic
+rejection for that ID remains visible in the model projection; after a
+successfully validated and committed correction it is hidden as well.
+Different IDs are independent, and technical failures, invalid arguments,
+plan-only changes and deletion do not supersede rejection feedback.
+No rejection is registered as a source. The raw tool-response transcript
+and bounded validator diagnostics retain the attempts; the tracking resets
+with each task and is local to each main/sub-run. No new validator call or
+tool parameter is required.
 Plan-only changes and deletion do not need a validation call. Cleanup
 rewrites and merges pass the same gate when enabled.
 

@@ -28,7 +28,7 @@ from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, exe
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.evidence_state import EvidenceError
-from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError
+from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError, EvidenceValidationRejected
 from cli_agent.state.evidence_cleanup import maybe_cleanup_evidences, note_plan_update, note_tool_calls
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
 from cli_agent.models.model import ModelRequestError, log_model_call_diagnostics
@@ -856,9 +856,26 @@ async def run_model_loop(
                         "Do not save again unless a correction is needed."
                     )
                 if checked:
+                    evidence.note_evidence_validation_result(args["id"], None)
                     result_text += " Evidence validation: supported."
                 logger.info("evidence_state_updated entries=%d hidden=%d",
                             len(evidence.evidences), len(evidence.compacted))
+            except EvidenceValidationRejected as exc:
+                status = "error"
+                debug_error = f"{type(exc).__name__}: {exc}"
+                evidence.note_evidence_validation_result(args["id"], event_id)
+                result_text = json.dumps({
+                    "status": "rejected",
+                    "validation_status": exc.status,
+                    "evidence_id": args["id"],
+                    "reason": exc.reason,
+                    "retry_instruction": (
+                        f"Evidence update NOT applied. To correct this finding, retry {tool_name} "
+                        "with exactly the same id (evidence_id) and corrected statement or "
+                        "source_refs. Use a new id only for a different finding."
+                    ),
+                }, ensure_ascii=False)
+                logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
             except (EvidenceError, EvidenceInputError, TypeError, ValueError, json.JSONDecodeError) as exc:
                 status = "error"
                 debug_error = f"{type(exc).__name__}: {exc}"
