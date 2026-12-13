@@ -19,7 +19,7 @@ from mcp import ClientSession
 from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer, _normalize_mcp_url
 from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.runtime.skills import SkillManager, ACTIVATE_SKILL, SKILL_TOOL_NAMES
-from cli_agent.runtime.sandbox_tools import SandboxTools, is_sandbox_tool_name, EXECUTE_SKILL_SCRIPT
+from cli_agent.runtime.sandbox_tools import SandboxTools, is_sandbox_tool_name
 from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.settings.sandbox_config import SandboxConfig
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
@@ -174,6 +174,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             context_collections=skills.context_collections if skills else None,
             tools=skills.tools if skills else None,
             disabled_tools=skills.disabled_tools if skills else (),
+            script_execution=skills.script_execution if skills else None,
         )
         self._skills.initialize(initial_skills, resources=skill_resources)
         self._sandbox_tools = SandboxTools(sandbox_policy or SandboxConfig(),
@@ -659,7 +660,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         tools = manager.tools() if manager else []
         sandbox = getattr(self, "_sandbox_tools", None)
         if sandbox is not None and manager is not None:
-            tools.extend(sandbox.tools(manager.active, bindings=manager.tool_bindings()))
+            tools.extend(sandbox.tools(manager.active, bindings=manager.tool_bindings(),
+                                       generic_skills=manager.generic_script_skills()))
         return [t for t in tools if self._tool_is_enabled(t["function"]["name"])]
 
     def _skill_prompt_section(self) -> str:
@@ -667,12 +669,13 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         offered = {t["function"]["name"] for t in self._skill_tools()}
         section = manager.prompt_section(
             can_activate=self._tool_is_enabled(ACTIVATE_SKILL),
-            can_execute_scripts=EXECUTE_SKILL_SCRIPT in offered or any(is_skill_binding_name(n) for n in offered),
+            can_execute_scripts=any(is_skill_binding_name(n) for n in offered),
             source_state=getattr(self, "_evidence_state", None),
         ) if manager else ""
-        if any(is_skill_binding_name(n) for n in offered):
-            section += ("\n\nPrefer an offered typed skill tool over the generic script call when it covers the task. "
-                        "It is an equivalent authorized adapter for the installed script; pass only its declared parameters.")
+        if manager:
+            guidance = manager.execution_prompt(offered)
+            if guidance:
+                section += "\n\n" + guidance
         if any(is_sandbox_tool_name(n) for n in offered):
             section += ("\n\nSandbox execution is isolated. Generated code is always offline; network-enabled skills may only execute installed scripts. Supply only explicit inputs; "
                         "write files to /output. Use returned artifact references for subsequent calls "

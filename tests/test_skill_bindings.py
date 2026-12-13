@@ -292,3 +292,40 @@ def test_frontend_cannot_shadow_binding_namespace():
     with pytest.raises(ValueError, match="colliding"):
         normalize_frontend_tools([{"name": "skill__pdf__render", "description": "Shadow"}],
                                  server_names=set())
+
+
+def test_reserved_script_tool_name_and_modes():
+    from cli_agent.settings.skill_bindings import (
+        script_tool_name, validate_script_execution, merge_script_execution,
+    )
+    assert script_tool_name("table-tennis") == "skill__table_tennis__execute_script"
+    assert len(script_tool_name("a" * 64)) <= 64
+    assert script_tool_name("a" * 64) != script_tool_name("a" * 63 + "b")
+    raw = sample()
+    raw["table-tennis"]["execute_script"] = raw["table-tennis"].pop("search_club")
+    with pytest.raises(ValueError, match="reserved"):
+        validate_skill_tools(raw)
+    for mode in ("generic_only", "both", "bindings_only"):
+        entry = {"table-tennis": {"mode": mode}}
+        assert validate_script_execution(entry) == entry
+        assert merge_script_execution({}, entry) == entry
+    with pytest.raises(ValueError):
+        validate_script_execution({"table-tennis": {"mode": "other"}})
+    with pytest.raises(ValueError, match="restrictive"):
+        merge_script_execution({"table-tennis": {"mode": "bindings_only"}},
+                               {"table-tennis": {"mode": "both"}})
+
+
+def test_project_execution_mode_loads_and_cannot_broaden_global(tmp_path):
+    config = tmp_path / "config.toml"
+    workspace = tmp_path / "workspace"
+    folder = workspace / ".cli-agent"
+    folder.mkdir(parents=True)
+    project = folder / "project.toml"
+    config.write_text("[skills]\nenabled = true\n", encoding="utf-8")
+    project.write_text('[skills.script_execution.table-tennis]\nmode = "bindings_only"\n', encoding="utf-8")
+    assert load_config(config, workspace=workspace).skills.script_execution == {
+        "table-tennis": {"mode": "bindings_only"}}
+    config.write_text('[skills]\nenabled = true\n[skills.script_execution.table-tennis]\nmode = "generic_only"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="restrictive"):
+        load_config(config, workspace=workspace)

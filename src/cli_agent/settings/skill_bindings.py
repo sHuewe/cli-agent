@@ -8,6 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import hashlib
 import math
 import re
 from typing import Any
@@ -47,6 +48,43 @@ def binding_name(skill: str, tool: str) -> str:
     if len(name) > 64:
         raise ValueError("Skill tool name exceeds 64 characters.")
     return name
+
+
+SCRIPT_EXECUTION_MODES = frozenset({"generic_only", "both", "bindings_only"})
+
+
+def script_tool_name(skill: str) -> str:
+    """Stable per-skill identity, including for long valid skill names."""
+    normalized = skill.replace("-", "_")
+    name = BINDING_PREFIX + normalized + "__execute_script"
+    if len(name) <= 64:
+        return name
+    # Extra separator distinguishes the long-name namespace from bindings.
+    digest = hashlib.sha256(skill.encode("utf-8")).hexdigest()[:24]
+    return BINDING_PREFIX + normalized[:12] + "__" + digest + "__execute_script"
+
+
+def validate_script_execution(value: Any) -> dict:
+    if not isinstance(value, dict) or len(value) > 100:
+        raise ValueError("skills.script_execution must be a bounded skill table.")
+    result = {}
+    for skill, entry in value.items():
+        if (not isinstance(skill, str) or len(skill) > 64 or not _SKILL.fullmatch(skill)
+                or not isinstance(entry, dict) or set(entry) != {"mode"}
+                or not isinstance(entry["mode"], str) or entry["mode"] not in SCRIPT_EXECUTION_MODES):
+            raise ValueError("skills.script_execution requires a valid skill and mode.")
+        result[skill] = dict(entry)
+    return result
+
+
+def merge_script_execution(base: dict, project: dict) -> dict:
+    result = deepcopy(base)
+    for skill, entry in project.items():
+        previous = result.get(skill, {}).get("mode", "both")
+        if previous != "both" and entry["mode"] != previous:
+            raise ValueError("Project cannot replace a restrictive global skill execution mode.")
+        result[skill] = dict(entry)
+    return result
 
 
 def _text(value: Any, *, limit: int = MAX_VALUE, nonempty: bool = True) -> bool:
@@ -215,6 +253,8 @@ def validate_skill_tools(value: Any) -> dict:
         result[skill] = {}
         for name, entry in tools.items():
             label = binding_name(skill, name)
+            if name == "execute_script":
+                raise ValueError("execute_script is reserved for the per-skill script tool.")
             entry = _table(entry, {"description", "script", "args", "parameters"}, label)
             script = entry.get("script")
             if not _path(script) or not script.startswith("scripts/"):

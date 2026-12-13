@@ -16,6 +16,13 @@ from cli_agent.sandbox.runtime import ExecutionResult, SandboxError
 from cli_agent.security.mcp_result_artifacts import ArtifactError, McpResultArtifacts
 from cli_agent.settings.config import SkillsConfig
 from cli_agent.settings.sandbox_config import RuntimeConfig, SandboxConfig
+from cli_agent.settings.skill_bindings import script_tool_name
+
+PDF_SCRIPT = script_tool_name("pdf")
+
+
+async def approve_network_tool(name, arguments):
+    return True
 
 RUNTIME = RuntimeConfig("python", "sha256:" + "a" * 64)
 POLICY = SandboxConfig(True, (RUNTIME,), (("pdf", "python"),), "python")
@@ -80,16 +87,16 @@ async def test_skill_activation_authorization_and_artifact_chaining(tmp_path):
     agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)), sandbox_policy=POLICY)
     fake = FakeRuntime()
     agent._sandbox_tools.runtime = fake
-    assert EXECUTE_SKILL_SCRIPT not in tool_names(agent._skill_tools())
+    assert PDF_SCRIPT not in tool_names(agent._skill_tools())
     assert EXECUTE_CODE in tool_names(agent._skill_tools())
     with pytest.raises(SandboxError):
-        await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
-            {"skill": "pdf", "script": "scripts/run.py", "args": []})
+        await agent._sandbox_tools.call(agent, PDF_SCRIPT,
+            {"script": "scripts/run.py", "args": []})
     agent._skills.activate("pdf")
-    assert EXECUTE_SKILL_SCRIPT in tool_names(agent._skill_tools())
+    assert PDF_SCRIPT in tool_names(agent._skill_tools())
     assert "Use the authorized sandbox tool" in agent._skill_prompt_section()
-    result = json.loads(await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
-        {"skill": "pdf", "script": "scripts/run.py", "args": ["--input", "/work/input/data.json"],
+    result = json.loads(await agent._sandbox_tools.call(agent, PDF_SCRIPT,
+        {"script": "scripts/run.py", "args": ["--input", "/work/input/data.json"],
          "inputs": [{"name": "data.json", "text": "{}"}]}))
     runtime, argv, files = fake.calls[-1]
     assert runtime == RUNTIME
@@ -114,7 +121,8 @@ async def test_network_grant_is_only_for_selected_active_skill(tmp_path):
     (other / "scripts" / "run.py").write_text("print('done')", encoding="utf-8")
     policy = replace(POLICY, skills=(("pdf", "python"), ("docx", "python")),
                      network_enabled_skills=("pdf",))
-    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)), sandbox_policy=policy)
+    agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)), sandbox_policy=policy,
+                     approval_callback=approve_network_tool)
     fake = FakeRuntime()
     agent._sandbox_tools.runtime = fake
     with pytest.raises(SandboxError):
@@ -123,8 +131,8 @@ async def test_network_grant_is_only_for_selected_active_skill(tmp_path):
     agent._skills.activate("pdf")
     agent._skills.activate("docx")
     for skill in ("pdf", "docx"):
-        await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
-            {"skill": skill, "script": "scripts/run.py", "args": []})
+        await agent._sandbox_tools.call(agent, script_tool_name(skill),
+            {"script": "scripts/run.py", "args": []})
         assert fake.calls[-1][0].network_enabled is (skill == "pdf")
         if skill == "pdf":
             with pytest.raises(SandboxError, match="network-enabled"):
@@ -207,10 +215,10 @@ async def test_flow_explicit_skills_no_general_interpreter(tmp_path):
     model = Model()
     agent = CliAgent(workspace, model, (), sandbox_policy=POLICY,
                      skills=SkillsConfig(True, (root,)), initial_skills=("pdf",),
-                     automatic_skills=False, tool_allowlist=(EXECUTE_SKILL_SCRIPT,))
+                     automatic_skills=False, tool_allowlist=(PDF_SCRIPT,))
     async with agent:
         assert await agent.ask("Work") == "Done"
-    assert tool_names(model.seen[0][1]) == {EXECUTE_SKILL_SCRIPT}
+    assert tool_names(model.seen[0][1]) == {PDF_SCRIPT}
 
 
 @pytest.mark.asyncio
@@ -245,18 +253,18 @@ async def test_script_validation_feedback_and_runtime_redaction(tmp_path):
         async def chat(self, messages, tools, **kwargs):
             self.seen.append((list(messages), tools))
             requests = [
-                {"skill": "pdf", "script": "run.py", "args": []},
-                {"skill": "pdf", "script": "../private.py", "args": []},
-                {"skill": "pdf", "script": "scripts/missing.py", "args": []},
-                {"skill": "pdf", "script": "scripts/run.py", "args": [],
+                {"script": "run.py", "args": []},
+                {"script": "../private.py", "args": []},
+                {"script": "scripts/missing.py", "args": []},
+                {"script": "scripts/run.py", "args": [],
                  "inputs": [{"name": "a", "text": "x", "artifact": "bad"}]},
-                {"skill": "pdf", "script": "scripts/run.py", "args": []},
+                {"script": "scripts/run.py", "args": []},
             ]
             if len(self.seen) <= len(requests):
                 index = len(self.seen) - 1
                 return {"role": "assistant", "content": "", "tool_calls": [
                     {"id": f"run-{index}", "type": "function", "function": {
-                        "name": EXECUTE_SKILL_SCRIPT, "arguments": requests[index],
+                        "name": PDF_SCRIPT, "arguments": requests[index],
                     }},
                 ]}
             return {"role": "assistant", "content": "Done"}
@@ -274,7 +282,7 @@ async def test_script_validation_feedback_and_runtime_redaction(tmp_path):
     async with agent:
         assert await agent.ask("Work") == "Done"
         assert len(fake.calls) == 1
-        tool = next(t for t in model.seen[0][1] if t["function"]["name"] == EXECUTE_SKILL_SCRIPT)
+        tool = next(t for t in model.seen[0][1] if t["function"]["name"] == PDF_SCRIPT)
         assert "INCLUDING the scripts/ prefix" in tool["function"]["parameters"]["properties"]["script"]["description"]
         responses = {m["tool_call_id"]: m["content"] for m in model.seen[-1][0]
                      if m.get("role") == "tool" and "tool_call_id" in m}
@@ -320,8 +328,8 @@ async def test_skill_runtime_authorizes_generated_javascript_without_general_int
     assert argv == ["/usr/bin/node", "/work/main.cjs"]
     assert files["main.cjs"] == b"console.log('hello')"
     assert files["skill/assets/template.bin"] == b"\xff\x00"
-    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
-        "skill": "pdf", "script": "scripts/render.js", "args": [],
+    await agent._sandbox_tools.call(agent, PDF_SCRIPT, {
+        "script": "scripts/render.js", "args": [],
     })
     assert fake.calls[-1][1] == ["/usr/bin/node", "/work/skill/scripts/render.js"]
     for arguments in (
@@ -360,7 +368,7 @@ async def test_delegated_skill_sandbox_outcome_becomes_evidence(tmp_path, exit_c
         async def chat(self, messages, tools, **kwargs):
             self.seen.append((messages, tools))
             offered = tool_names(tools)
-            assert {EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, READ_SKILL_RESOURCE, "agent__add_evidence"} <= offered
+            assert {EXECUTE_CODE, PDF_SCRIPT, READ_SKILL_RESOURCE, "agent__add_evidence"} <= offered
             assert ACTIVATE_SKILL not in offered
             assert "agent__start_sub_run" not in offered and PUBLISH_TOOL_NAME not in offered
             assert "Use scripts/run.py." in messages[0]["content"]
@@ -420,7 +428,7 @@ async def test_sub_run_rejects_unactivated_and_does_not_inherit_skills(tmp_path,
     async def child_loop(child, **kwargs):
         assert not child._skills.active
         assert not child._skills.automatic_activation
-        assert not set(tool_names(kwargs["tools"])) & {EXECUTE_CODE, EXECUTE_SKILL_SCRIPT, ACTIVATE_SKILL}
+        assert not set(tool_names(kwargs["tools"])) & {EXECUTE_CODE, PDF_SCRIPT, ACTIVATE_SKILL}
         return json.dumps({"status": "blocked", "summary": "No assigned skills",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
@@ -514,12 +522,16 @@ def test_execution_tools_advertise_only_eligible_skills_and_languages():
                            network_enabled_skills=("tt",))
     sandbox = SandboxTools(policy, runtime=FakeRuntime())
     tools = {t["function"]["name"]: t["function"] for t in sandbox.tools({"tt": "", "docx": ""})}
-    script = tools[EXECUTE_SKILL_SCRIPT]
+    script = tools[script_tool_name("tt")]
+    offline_script = tools[script_tool_name("docx")]
     code = tools[EXECUTE_CODE]
-    assert script["parameters"]["properties"]["skill"]["enum"] == ["docx", "tt"]
-    assert script["parameters"]["properties"]["language"]["enum"] == ["bash", "javascript"]
-    assert "docx: javascript" in script["description"]
-    assert "tt: bash" in script["description"]
+    assert EXECUTE_SKILL_SCRIPT not in tools
+    assert "skill" not in script["parameters"]["properties"]
+    assert "skill" not in script["parameters"]["required"]
+    assert script["parameters"]["properties"]["language"]["enum"] == ["bash"]
+    assert offline_script["parameters"]["properties"]["language"]["enum"] == ["javascript"]
+    assert "approval required" in script["description"]
+    assert "Offline" in offline_script["description"]
     assert code["parameters"]["properties"]["skill"]["enum"] == ["docx"]
     assert code["parameters"]["properties"]["language"]["enum"] == ["javascript", "python"]
     assert "docx: javascript" in code["description"]
@@ -531,14 +543,14 @@ def test_execution_tools_advertise_only_eligible_skills_and_languages():
     assert "skill" not in general_only["parameters"]["properties"]
     assert general_only["parameters"]["properties"]["language"]["enum"] == ["python"]
     no_general = SandboxTools(replace(policy, code_interpreter=None), runtime=FakeRuntime())
-    assert tool_names(no_general.tools({"tt": ""})) == {EXECUTE_SKILL_SCRIPT}
+    assert tool_names(no_general.tools({"tt": ""})) == {script_tool_name("tt")}
     assert tool_names(no_general.tools({})) == set()
     code_only_skill = next(t["function"] for t in no_general.tools({"docx": "", "tt": ""})
                            if t["function"]["name"] == EXECUTE_CODE)
     assert "skill" in code_only_skill["parameters"]["required"]
     assert code_only_skill["parameters"]["properties"]["skill"]["enum"] == ["docx"]
     delegated = SandboxTools(policy, allow_interpreter=False, runtime=FakeRuntime())
-    assert tool_names(delegated.tools({"tt": ""})) == {EXECUTE_SKILL_SCRIPT}
+    assert tool_names(delegated.tools({"tt": ""})) == {script_tool_name("tt")}
 
 
 @pytest.mark.asyncio
@@ -546,7 +558,7 @@ async def test_network_enabled_only_skill_rejects_generated_code(tmp_path):
     root, _, workspace = fixture_skill(tmp_path)
     policy = replace(POLICY, code_interpreter=None, network_enabled_skills=("pdf",))
     agent = CliAgent(workspace, Model(), (), skills=SkillsConfig(True, (root,)),
-                     initial_skills=("pdf",), sandbox_policy=policy)
+                     initial_skills=("pdf",), sandbox_policy=policy, approval_callback=approve_network_tool)
     fake = FakeRuntime()
     agent._sandbox_tools.runtime = fake
     assert EXECUTE_CODE not in tool_names(agent._skill_tools())
@@ -554,8 +566,8 @@ async def test_network_enabled_only_skill_rejects_generated_code(tmp_path):
         await agent._sandbox_tools.call(agent, EXECUTE_CODE,
             {"skill": "pdf", "language": "python", "code": "print(1)"})
     assert not fake.calls
-    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT,
-        {"skill": "pdf", "script": "scripts/run.py", "args": []})
+    await agent._sandbox_tools.call(agent, PDF_SCRIPT,
+        {"script": "scripts/run.py", "args": []})
     assert fake.calls[-1][0].network_enabled
     await agent.close()
 
@@ -572,14 +584,14 @@ async def test_direct_context_input_is_selected_skill_scoped(tmp_path):
     fake = FakeRuntime()
     agent._sandbox_tools.runtime = fake
     assert "private-source" not in agent._skill_prompt_section()
-    await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
-        "skill": "pdf", "script": "scripts/run.py", "args": [],
+    await agent._sandbox_tools.call(agent, PDF_SCRIPT, {
+        "script": "scripts/run.py", "args": [],
         "inputs": [{"name": "source.csv", "context_file": "source"}]})
     assert fake.calls[-1][2]["input/source.csv"] == b"private-source"
     for name in ("../input.csv", "input.csv", "another-skill/source"):
         with pytest.raises(SandboxError):
-            await agent._sandbox_tools.call(agent, EXECUTE_SKILL_SCRIPT, {
-                "skill": "pdf", "script": "scripts/run.py", "args": [],
+            await agent._sandbox_tools.call(agent, PDF_SCRIPT, {
+                "script": "scripts/run.py", "args": [],
                 "inputs": [{"name": "source.csv", "context_file": name}]})
     with pytest.raises(SandboxError):
         await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
@@ -653,7 +665,7 @@ async def test_bound_tool_allowlist_and_dynamic_activation(tmp_path):
         async def chat(self, messages, tools, **kwargs):
             self.seen.append((messages, tools))
             offered = tool_names(tools)
-            assert EXECUTE_SKILL_SCRIPT not in offered
+            assert PDF_SCRIPT not in offered
             if len(self.seen) == 1:
                 assert BOUND_RENDER not in offered
                 return tool_call(ACTIVATE_SKILL, {"name": "pdf"}, "activate")
@@ -663,7 +675,7 @@ async def test_bound_tool_allowlist_and_dynamic_activation(tmp_path):
                 return tool_call(BOUND_RENDER, {"title": "Document"}, "bound")
             if len(self.seen) == 3:
                 # Stale/guessed generic or bound names must not reach the runtime.
-                return tool_call(EXECUTE_SKILL_SCRIPT, {"skill": "pdf", "script": "scripts/run.py",
+                return tool_call(PDF_SCRIPT, {"script": "scripts/run.py",
                                                         "args": []}, "forbidden")
             return {"role": "assistant", "content": "Done"}
 
@@ -676,14 +688,14 @@ async def test_bound_tool_allowlist_and_dynamic_activation(tmp_path):
         assert await agent.ask("Work") == "Done"
         assert len(fake.calls) == 1
         assert BOUND_RENDER in tool_names(agent._skill_tools())
-        assert EXECUTE_SKILL_SCRIPT not in tool_names(agent._skill_tools())
+        assert PDF_SCRIPT not in tool_names(agent._skill_tools())
 
 
 @pytest.mark.asyncio
 async def test_bound_tool_requires_authorized_runtime_and_respects_disabled_name(tmp_path):
     root, _, workspace = fixture_skill(tmp_path)
     settings = bound_config(root)
-    for policy, allowlist in ((SandboxConfig(), None), (POLICY, (EXECUTE_SKILL_SCRIPT,))):
+    for policy, allowlist in ((SandboxConfig(), None), (POLICY, (PDF_SCRIPT,))):
         agent = CliAgent(workspace, Model(), (), sandbox_policy=policy, skills=settings,
                          initial_skills=("pdf",), tool_allowlist=allowlist)
         fake = FakeRuntime()
@@ -766,3 +778,103 @@ async def test_bound_tool_real_delegated_loop_preserves_evidence_identity(tmp_pa
         assert evidence["tool_calls"][0]["tool_name"] == BOUND_RENDER
         assert evidence["tool_calls"][0]["sandbox_exit_code"] == 0
         assert len(fake.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,generic,bound", [
+    ("generic_only", True, False), ("both", True, True), ("bindings_only", False, True),
+])
+async def test_script_execution_modes_enforced_for_active_and_delegated_skills(tmp_path, mode, generic, bound):
+    root, _, workspace = fixture_skill(tmp_path)
+    settings = replace(bound_config(root), script_execution={"pdf": {"mode": mode}})
+    agent = CliAgent(workspace, Model(), (), skills=settings, sandbox_policy=POLICY,
+                     initial_skills=("pdf",))
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    offered = tool_names(agent._skill_tools())
+    assert (PDF_SCRIPT in offered) is generic
+    assert (BOUND_RENDER in offered) is bound
+    assert EXECUTE_SKILL_SCRIPT not in offered
+    prompt = agent._skill_prompt_section()
+    if bound:
+        assert "shortcuts to existing installed skill scripts" in prompt
+        assert BOUND_RENDER in prompt
+    delegated = agent._skills.delegated(("pdf",))
+    child_tools = agent._sandbox_tools.tools(delegated.active, bindings=delegated.tool_bindings(),
+                                            generic_skills=delegated.generic_script_skills())
+    assert (PDF_SCRIPT in tool_names(child_tools)) is generic
+    assert (BOUND_RENDER in tool_names(child_tools)) is bound
+    for name, args, allowed in ((PDF_SCRIPT, {"script": "scripts/run.py", "args": []}, generic),
+                                (BOUND_RENDER, {"title": "Doc"}, bound),
+                                (EXECUTE_SKILL_SCRIPT, {"skill": "pdf", "script": "scripts/run.py", "args": []}, False),
+                                (PDF_SCRIPT, {"skill": "other", "script": "scripts/run.py", "args": []}, False)):
+        if allowed:
+            await agent._sandbox_tools.call(agent, name, args)
+        else:
+            with pytest.raises(SandboxError):
+                await agent._sandbox_tools.call(agent, name, args)
+    assert len(fake.calls) == int(generic) + int(bound)
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_network_approval_is_exact_tool_scoped_and_offline_needs_none(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    other = root / "docx"
+    (other / "scripts").mkdir(parents=True)
+    (other / "SKILL.md").write_text("---\nname: docx\ndescription: Another skill.\n---\nUse scripts/run.py.", encoding="utf-8")
+    (other / "scripts" / "run.py").write_text("print('done')", encoding="utf-8")
+    policy = replace(POLICY, skills=(("pdf", "python"), ("docx", "python")),
+                     network_enabled_skills=("pdf", "docx"))
+    decisions = []
+    async def approval(name, args):
+        decisions.append((name, args))
+        return "session" if name == BOUND_RENDER else False
+    agent = CliAgent(workspace, Model(), (), skills=bound_config(root), sandbox_policy=policy,
+                     initial_skills=("pdf", "docx"), approval_callback=approval)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    for _ in range(2):
+        await agent._sandbox_tools.call(agent, BOUND_RENDER, {"title": "Doc"})
+    assert len(decisions) == 1
+    assert decisions[0][0] == BOUND_RENDER
+    assert decisions[0][1]["script"] == "scripts/run.py"
+    assert decisions[0][1]["args"] == ["--format", "pdf", "--title", "Doc"]
+    for name in (PDF_SCRIPT, script_tool_name("docx")):
+        with pytest.raises(SandboxError, match="not approved"):
+            await agent._sandbox_tools.call(agent, name, {"script": "scripts/run.py", "args": []})
+    assert [name for name, _ in decisions] == [BOUND_RENDER, PDF_SCRIPT, script_tool_name("docx")]
+    assert len(fake.calls) == 2
+    assert agent._session_approved_tools == {BOUND_RENDER}
+    await agent.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", [None, False, True])
+async def test_network_model_calls_require_approval_and_offline_does_not(tmp_path, decision):
+    root, _, workspace = fixture_skill(tmp_path)
+    class CallingModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((list(messages), tools))
+            if len(self.seen) == 1:
+                return tool_call(PDF_SCRIPT, {"script": "scripts/run.py", "args": []}, "network-call")
+            return {"role": "assistant", "content": "Done"}
+    approvals = []
+    async def approval(name, args):
+        approvals.append(name)
+        return decision
+    for online in (False, True):
+        approvals.clear()
+        model = CallingModel()
+        agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)),
+                         sandbox_policy=replace(POLICY, network_enabled_skills=("pdf",) if online else ()),
+                         initial_skills=("pdf",), approval_callback=approval if decision is not None else None)
+        fake = FakeRuntime()
+        agent._sandbox_tools.runtime = fake
+        async with agent:
+            assert await agent.ask("Work") == "Done"
+            assert len(fake.calls) == int(not online or decision is True)
+            assert approvals == ([PDF_SCRIPT] if online and decision is not None else [])
+            if online and decision is not True:
+                assert any("not approved" in m.get("content", "") for m in model.seen[-1][0]
+                           if m.get("role") == "tool")

@@ -289,7 +289,7 @@ Selection is supported for one-shot and conversation LLM steps, not for
 subflow calls or deterministic steps. A step's tool allowlist still applies:
 when using a tool policy, include `agent__read_skill_resource` in `allowed_tools`
 if skill resources should be accessible, and `agent__read_skill_context` for context reads. To execute authorized skill scripts,
-include `agent__execute_skill_script` and/or `agent__execute_code` as appropriate. Existing checkpoints are not invalidated
+include `skill__<skill>__execute_script`, exact typed binding names and/or `agent__execute_code` as appropriate (hyphens in skill names become underscores). Existing checkpoints are not invalidated
 automatically by changes to skill configuration or content.
 
 ### Explicit resource preloading
@@ -342,24 +342,39 @@ See [Sandbox](sandbox.md) for runtime authorization and artifact handoff.
 
 Skill activation and resource reads are authorized by the user-controlled skill
 configuration; sandbox execution is independently authorized by the administrator.
-None of these internal tools requests interactive approval:
 
-| Capability | Required authorization |
-| --- | --- |
-| `agent__activate_skill` | Available, enabled skill and automatic activation allowed |
-| `agent__read_skill_resource` | Active skill; bounded UTF-8 resource under its root |
-| `agent__read_skill_context` | Active skill; explicit registered context snapshot label |
-| Config/context-file injection | Active skill and explicit user/project configuration |
-| `agent__execute_skill_script` | Active skill mapped to an enabled admin sandbox runtime |
-| `agent__execute_code` (with skill) | Active skill mapped to an enabled **offline** runtime |
-| `agent__execute_code` (without skill) | Enabled admin sandbox with `code_interpreter`; ordinary agent runs only |
+| Capability | Required authorization | Interactive approval or exact-name preapproval |
+| --- | --- | --- |
+| `agent__activate_skill` | Available, enabled skill and automatic activation allowed | No |
+| `agent__read_skill_resource` | Active skill; bounded UTF-8 resource under its root | No |
+| `agent__read_skill_context` | Active skill; explicit registered context snapshot label | No |
+| Config/context-file injection | Active skill and explicit user/project configuration | No |
+| `skill__<skill>__execute_script` and typed bindings | Active skill, admin-approved runtime/interpreter | Only if the effective sandbox has network access |
+| `agent__execute_code` (with skill) | Active skill mapped to an enabled offline runtime | No |
+| `agent__execute_code` (without skill) | Enabled admin sandbox with `code_interpreter`; ordinary agent runs only | No |
 
-The internal dispatch does not use MCP's interactive approval callback or
-require `--approve-tool` / Flow `approve_tools`. Approval flags cannot enable
-missing capabilities. Existing MCP approval rules, workspace access, exclusions
-and Flow tool allowlists still apply. Read-only skills need no Docker setup.
-For the execution matrix, language selection and network limitations, see
-[Sandbox](sandbox.md#tool-availability-and-approval).
+Online installed-script calls reuse the existing approval callback, session
+approval, CLI `--approve-tool` and Flow `approve_tools`. For example:
+`--approve-tool skill__table_tennis__execute_script` approves only that skill's
+generic execution tool; `--approve-tool skill__table_tennis__search_club` approves
+only that binding. Neither grants the other or another skill. A generic approval
+covers any authorized installed script/arguments of the named skill; a binding
+approval covers its configured adapter, not a content hash. Review and trust
+the effective project configuration before preapproving a binding.
+Without approval, an online script cannot run. Approval never grants an
+unavailable capability or overrides administrative policy, workspace access,
+exclusions, execution modes or Flow tool allowlists. Sub-runs use the same
+session approvals, limited to explicitly delegated skills and allowed tools.
+Read-only skills need no Docker setup.
+
+Native deterministic Flow scripts are offline by default; with explicit
+`network = true`, administrator network authorization and the same exact-name
+approval are required. The native Flow step can set
+`approve_tools = ["skill__table_tennis__execute_script"]` or use the existing
+Flow approval callback. These are host-defined steps, not model-facing tools;
+model-facing execution modes do not alter deterministic Flow declarations.
+
+See [Sandbox](sandbox.md#tool-availability-and-approval).
 
 ## Trust model and security boundary
 
@@ -438,8 +453,12 @@ the first example exposes skill__table_tennis__search_club with an object
 schema requiring only name. The host validates arguments and translates
 {"name":"FC Pech"} into ["search-club","--name","FC Pech"]. A binding is
 not an MCP server; it uses the same installed-script sandbox, artifacts,
-evidence and security audit path as agent__execute_skill_script.
-The generic tool remains available under its existing policy.
+evidence and security audit path as the per-skill generic script tool.
+The old shared agent__execute_skill_script is no longer model-callable. The
+system prompt explains that existing skill instructions referring to it must
+use the offered per-skill tool without a skill argument, and that typed tools
+are shortcuts to existing scripts and should be preferred. No SKILL.md change
+is necessary.
 
 Each binding has a fixed description, script (relative scripts/... path),
 optional args (fixed initial argv tokens, e.g. global --output followed by
@@ -495,6 +514,31 @@ The model supplies exact context names, not file contents or sandbox paths.
 Artifact parameters use the same mechanism, with type = "artifact" and the
 existing session/sub-run artifact access controls. Use static --output paths
 for large results. Inputs are never read from arbitrary workspace paths.
+
+### Model-facing execution modes
+
+Set a per-skill mode in user config.toml or .cli-agent/project.toml:
+
+```toml
+[skills.script_execution.table-tennis]
+mode = "bindings_only"
+```
+
+| Mode | Generic per-skill script tool | Typed bindings |
+| --- | --- | --- |
+| generic_only | Yes | No |
+| both (default) | Yes | Yes |
+| bindings_only | No | Yes |
+
+Modes apply at tool advertisement and dispatch, including delegated sub-runs.
+A project may restrict the default/global both mode but cannot replace a
+restrictive global mode. An unavailable or disabled binding does not fall back
+to generic execution in bindings_only mode. The name execute_script is
+reserved for the generic tool. Existing Flow allowlists and approval lists
+must migrate the old shared name to exact per-skill names; no wildcard or
+legacy-name approval is inherited. Exception: long skill names receive a
+stable hashed suffix to stay within the provider's 64-character tool-name
+limit; use the actual advertised name.
 
 Global and project bindings are additive, and a duplicate full binding name
 is an error (no partial merge or silent replacement). In the [skills] table,

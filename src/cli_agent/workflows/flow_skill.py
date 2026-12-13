@@ -134,14 +134,19 @@ class FlowSkillSession:
                           "sha256": digest, "fingerprint": fingerprint.hexdigest()})
         return {"skill": self.skill, "collection": collection, "items": items}
 
-    async def execute(self, spec, *, workspace, args, inputs):
+    async def execute(self, spec, *, workspace, args, inputs, approval_callback=None):
         self.validate_script(spec)
         # Native steps are offline by default even if the skill has an
         # administrator grant. Explicit network=true can only retain that grant.
         policy = self.policy if spec.get("network", False) else replace(
             self.policy, network_enabled_skills=())
         store = McpResultArtifacts(workspace, ())
-        agent = SimpleNamespace(_skills=self.manager, _result_artifacts=store, workspace_access="none")
+        # Native Flow calls are host-defined, not model-facing tools; retain
+        # the same approval path for the effective online runtime.
+        from cli_agent.runtime.agent import CliAgent
+        agent = SimpleNamespace(_skills=self.manager, _result_artifacts=store, workspace_access="none",
+                                approval_callback=approval_callback, _session_approved_tools=set())
+        agent._approve_tool_call = lambda name, arguments: CliAgent._approve_tool_call(agent, name, arguments)
         try:
             tools = SandboxTools(policy, allow_interpreter=False)
             result = json.loads(await tools.call(agent, EXECUTE_SKILL_SCRIPT, {

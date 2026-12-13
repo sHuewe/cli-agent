@@ -526,9 +526,9 @@ values and `skills.context_files` snapshots when the step's agent activates them
 The administrator must separately authorize sandbox runtimes. Network-enabled
 skills can execute installed scripts but not generated code; the independent
 general interpreter is never offered to Flow steps. With an explicit tool
-policy, allow `agent__read_skill_resource`, `agent__execute_skill_script` and/or
+policy, allow `agent__read_skill_resource`, `skill__<skill>__execute_script`, exact typed binding names and/or
 `agent__execute_code` as needed. Internal skill/sandbox calls do not require
-interactive approval or `approve_tools`; the allowlist and admin authorization
+interactive approval or `approve_tools` for offline execution only; online script tools require exact-name approval as well as admin authorization. The allowlist and admin authorization
 still apply. See [Sandbox](sandbox.md#tool-availability-and-approval).
 Existing checkpoint reuse is unchanged; remove stale checkpoints explicitly
 when changing skill instructions, selection, configuration or context files.

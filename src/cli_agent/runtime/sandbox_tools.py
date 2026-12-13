@@ -19,9 +19,10 @@ from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse, read_bounded_regular_file,
 )
 from cli_agent.settings.sandbox_config import SandboxConfig
-from cli_agent.settings.skill_bindings import SkillToolBinding, is_skill_binding_name
+from cli_agent.settings.skill_bindings import SkillToolBinding, is_skill_binding_name, script_tool_name
+from cli_agent.security.audit import record_security_event
 
-EXECUTE_SKILL_SCRIPT = "agent__execute_skill_script"
+EXECUTE_SKILL_SCRIPT = "agent__execute_skill_script"  # Reserved legacy/internal deterministic Flow spelling.
 EXECUTE_CODE = "agent__execute_code"
 EXECUTE_PYTHON = "agent__execute_python"  # Reserved legacy spelling; not offered.
 SANDBOX_TOOL_NAMES = frozenset({EXECUTE_SKILL_SCRIPT, EXECUTE_CODE, EXECUTE_PYTHON})
@@ -145,7 +146,8 @@ class SandboxTools:
             wsl_distribution=policy.wsl_distribution, wsl_executable=policy.wsl_executable,
         ))
 
-    def tools(self, active_skills: dict, *, bindings: tuple[SkillToolBinding, ...] = ()) -> list[dict]:
+    def tools(self, active_skills: dict, *, bindings: tuple[SkillToolBinding, ...] = (),
+              generic_skills: frozenset[str] | None = None) -> list[dict]:
         if not self.policy.enabled:
             return []
         result = []
@@ -159,7 +161,6 @@ class SandboxTools:
                    if not runtime.network_enabled}
         if general is not None and general.network_enabled:
             general = None
-        network_skills = sorted(name for name, runtime in mapped.items() if runtime.network_enabled)
         def describe_environments(environments, general_runtime=None):
             entries = [f"{name}: {', '.join(sorted(rt.language_interpreters()))}"
                        for name, rt in sorted(environments.items())]
@@ -167,20 +168,26 @@ class SandboxTools:
                 entries.append("General (omit skill): "
                                + ", ".join(sorted(general_runtime.language_interpreters())))
             return " Available execution environments: " + "; ".join(entries) + "."
-        network_description = (" Network enabled only for these active skills: "
-                               + ", ".join(network_skills) + "." if network_skills
-                               else " All available executions are offline.")
-        if mapped:
+        allowed_generic = mapped.keys() if generic_skills is None else generic_skills
+        for skill, runtime in sorted(mapped.items()):
+            if skill not in allowed_generic:
+                continue
             tool = copy.deepcopy(SKILL_SCRIPT_TOOL)
-            tool["function"]["description"] += network_description + describe_environments(mapped)
-            properties = tool["function"]["parameters"]["properties"]
-            properties["skill"]["enum"] = sorted(mapped)
-            properties["language"]["enum"] = sorted({lang for rt in mapped.values()
-                                                        for lang in rt.language_interpreters()})
+            function = tool["function"]
+            function["name"] = script_tool_name(skill)
+            function["description"] += f" Fixed skill: {skill}. " + (
+                "Network-enabled; user approval required." if runtime.network_enabled else "Offline.")
+            parameters = function["parameters"]
+            parameters["properties"].pop("skill")
+            parameters["required"].remove("skill")
+            parameters["properties"]["language"]["enum"] = sorted(runtime.language_interpreters())
             result.append(tool)
         for binding in bindings:
             if self._binding_available(binding, mapped):
-                result.append(binding.tool())
+                tool = binding.tool()
+                if mapped[binding.skill].network_enabled:
+                    tool["function"]["description"] += " Network-enabled sandbox; user approval required."
+                result.append(tool)
         if offline or general:
             tool = copy.deepcopy(CODE_TOOL)
             tool["function"]["description"] += describe_environments(offline, general)
@@ -268,24 +275,45 @@ class SandboxTools:
 
     async def call(self, agent, name: str, arguments: dict, *,
                    skill_snapshot: dict[str, bytes] | None = None) -> str:
-        if is_skill_binding_name(name):
-            # The alias itself is the model-visible capability. Do not require
-            # the generic tool in an exact-name Flow allowlist; use the same
-            # internal script validation/runtime path below.
-            if hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(name):
-                raise SandboxError("Skill tool is disabled.")
-            binding = next((b for b in agent._skills.tool_bindings() if b.name == name), None)
-            if binding is None or not self._binding_available(
-                binding, {binding.skill: self.policy.skill_runtime(binding.skill)}
-            ):
-                raise SandboxError("Skill tool is not authorized.")
-            try:
-                arguments = binding.script_arguments(arguments)
-            except ValueError:
-                raise SandboxInputError("Invalid skill tool arguments; use the advertised schema, exact input references and values that cannot be mistaken for CLI options.") from None
-            name = EXECUTE_SKILL_SCRIPT
-        if name not in {t["function"]["name"] for t in self.tools(agent._skills.active)}:
-            raise SandboxError("Sandbox tool is not authorized.")
+        # The legacy name is reserved and never model-callable. Only the
+        # deterministic host Flow adapter can pass an installed frozen snapshot.
+        visible_name = name
+        approval_args = arguments
+        manager = agent._skills
+        if not isinstance(arguments, dict):
+            raise SandboxInputError("Tool arguments must be an object.")
+        if skill_snapshot is not None:
+            if name != EXECUTE_SKILL_SCRIPT:
+                raise SandboxError("Frozen snapshot is only for native Flow scripts.")
+            skill = arguments.get("skill")
+            if not isinstance(skill, str) or skill not in manager.active:
+                raise SandboxError("Activate the skill first.")
+            visible_name = script_tool_name(skill)
+            approval_args = {k: v for k, v in arguments.items() if k != "skill"}
+        else:
+            generic = manager.generic_script_skills()
+            offered = {t["function"]["name"] for t in self.tools(
+                manager.active, bindings=manager.tool_bindings(), generic_skills=generic)}
+            if name not in offered or (hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(name)):
+                raise SandboxError("Sandbox tool is not authorized.")
+            selected = next((skill for skill in generic if script_tool_name(skill) == name), None)
+            if selected is not None:
+                if "skill" in arguments:
+                    raise SandboxInputError("The skill is fixed by this tool name; omit skill.")
+                arguments = {**arguments, "skill": selected}
+                name = EXECUTE_SKILL_SCRIPT
+            elif is_skill_binding_name(name):
+                binding = next((b for b in manager.tool_bindings() if b.name == name), None)
+                if binding is None:
+                    raise SandboxError("Skill tool is not authorized.")
+                try:
+                    arguments = binding.script_arguments(arguments)
+                except ValueError:
+                    raise SandboxInputError("Invalid skill tool arguments; use the advertised schema, exact input references and values that cannot be mistaken for CLI options.") from None
+                # Show resolved argv and explicit inputs to the trusted
+                # approval callback, rather than hiding static binding args.
+                approval_args = arguments
+                name = EXECUTE_SKILL_SCRIPT
         if name == EXECUTE_SKILL_SCRIPT:
             if set(arguments) - {"skill", "script", "args", "inputs", "language"} or not {"skill", "script", "args"} <= set(arguments):
                 raise SandboxInputError("Provide skill, script and args; optional fields are inputs and language.")
@@ -340,6 +368,15 @@ class SandboxTools:
             raise SandboxError("Unknown sandbox tool.")
         self._inputs(agent, arguments.get("inputs", []), files,
                      context_skill=skill if name == EXECUTE_SKILL_SCRIPT else None)
+        if config.network_enabled:
+            # Authorization and all input checks precede approval; no network
+            # action is taken until the exact visible tool is approved.
+            if visible_name in getattr(agent, "_session_approved_tools", ()):
+                record_security_event(agent, "tool_approval", "session", identifier=visible_name)
+            else:
+                approve = getattr(agent, "_approve_tool_call", None)
+                if approve is None or not await approve(visible_name, approval_args):
+                    raise SandboxInputError("Network-enabled skill execution was not approved. Do not retry without explicit user approval.")
         result = await self.runtime.execute(config, argv, files)
         identifiers = agent._result_artifacts.save_binary_batch(result.files)
         scope = getattr(agent, "_sub_run_artifact_refs", None)

@@ -202,7 +202,12 @@ async def process_tool_calls(
                 }:
                     raise ValueError("Skill tool is not available in this phase.")
                 if is_sandbox_tool_name(exposed_name):
-                    result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
+                    approval_context = getattr(agent, "_agui_approval_call_id", None)
+                    agent._agui_approval_call_id = event_id
+                    try:
+                        result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
+                    finally:
+                        agent._agui_approval_call_id = approval_context
                     metadata = json.loads(result)
                     artifacts = metadata["artifacts"]
                     for item in artifacts:
