@@ -113,6 +113,72 @@ def test_invalid_parameter_config(parameter):
         validate_skill_tools(raw)
 
 
+@pytest.mark.parametrize("parameter,field", [
+    ({"type": "string", "flag": "--name", "default": "--help"}, "default"),
+    ({"type": "string", "flag": "--name", "default": "bad\x00value"}, "default"),
+    ({"type": "string", "flag": "--name", "enum": ["valid", "--help"]}, "enum member"),
+    ({"type": "string", "flag": "--name", "enum": ["bad\x00value"]}, "enum member"),
+    ({"type": "array", "items": "string", "flag": "--team",
+      "default": ["valid", "--help"]}, "default"),
+    ({"type": "array", "items": "string", "flag": "--team", "mode": "repeat",
+      "default": ["bad\x00value"]}, "default"),
+    ({"type": "context_file", "flag": "--input", "filename": "source.csv",
+      "default": " "}, "default"),
+    ({"type": "artifact", "flag": "--input", "filename": "source.csv",
+      "default": "bad\x00ref"}, "default"),
+])
+def test_configured_values_must_be_mappable(parameter, field):
+    raw = sample()
+    raw["table-tennis"]["search_club"]["parameters"] = {"x": parameter}
+    with pytest.raises(ValueError, match=f"invalid {field} for CLI argument mapping"):
+        validate_skill_tools(raw)
+
+
+def test_valid_configured_values_use_runtime_mapping():
+    raw = sample()
+    raw["table-tennis"]["search_club"]["parameters"] = {
+        "name": {"type": "string", "flag": "--name",
+                 "enum": ["FC Pech", "FC Other"], "default": "FC Pech"},
+        "numbers": {"type": "array", "items": "integer", "flag": "--numbers",
+                    "default": [-1, 2.0]},
+        "teams": {"type": "array", "items": "string", "flag": "--team",
+                  "mode": "repeat", "default": ["A B", "C D"]},
+        "source": {"type": "context_file", "flag": "--input", "filename": "source.csv",
+                   "default": "histories/player.csv"},
+    }
+    binding = build(raw)
+    result = binding.script_arguments({})
+    assert result["args"] == ["search-club", "--name", "FC Pech", "--numbers", "-1", "2",
+                              "--team", "A B", "--team", "C D", "--input", "/work/input/source.csv"]
+    assert result["inputs"] == [{"name": "source.csv", "context_file": "histories/player.csv"}]
+    assert binding.script_arguments({"name": "FC Other"})["args"][2] == "FC Other"
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_load_config_rejects_unmappable_default(tmp_path, project):
+    config = tmp_path / "config.toml"
+    workspace = tmp_path / "workspace"
+    folder = workspace / ".cli-agent"
+    folder.mkdir(parents=True)
+    config.write_text("[skills]\nenabled = true\n", encoding="utf-8")
+    binding = """
+[skills.tools.table-tennis.search_club]
+description = "Search club"
+script = "scripts/tt.py"
+args = ["search-club"]
+[skills.tools.table-tennis.search_club.parameters.name]
+type = "string"
+flag = "--name"
+default = "--help"
+"""
+    if project:
+        (folder / "project.toml").write_text(binding, encoding="utf-8")
+    else:
+        config.write_text(config.read_text(encoding="utf-8") + binding, encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid default for CLI argument mapping"):
+        load_config(config, workspace=workspace)
+
+
 def test_fixed_references_and_argument_limit():
     raw = sample()
     entry = raw["table-tennis"]["search_club"]

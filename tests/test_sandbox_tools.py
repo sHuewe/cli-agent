@@ -716,7 +716,7 @@ async def test_bound_tool_evidence_and_delegated_artifact_scope(tmp_path, monkey
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
 
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
-    await execute_sub_run(agent, {"task": "Check bound scope", "skills": ["pdf"]})
+    await execute_sub_run(agent, {"task": "Verify delegated binding and artifact scope", "skills": ["pdf"]})
     assert len(fake.calls) == 1
 
     async def no_skill_loop(child, **kwargs):
@@ -727,7 +727,7 @@ async def test_bound_tool_evidence_and_delegated_artifact_scope(tmp_path, monkey
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
 
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", no_skill_loop)
-    await execute_sub_run(agent, {"task": "Check no skill scope", "skills": []})
+    await execute_sub_run(agent, {"task": "Verify binding is unavailable without skill delegation", "skills": []})
     assert len(fake.calls) == 1
     await agent.close()
 

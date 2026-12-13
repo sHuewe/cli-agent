@@ -86,6 +86,23 @@ def _value_token(value: Any) -> str:
     return result
 
 
+def _parameter_arguments(p: dict, value: Any) -> tuple[list[str], list[dict]]:
+    """Translate a schema-validated value, including configured defaults."""
+    kind, flag = p["type"], p["flag"]
+    if kind in _FILE_TYPES:
+        if not _text(value):
+            raise ValueError("Select an exact registered skill context or artifact reference.")
+        return [flag, "/work/input/" + p["filename"]], [{"name": p["filename"], kind: value}]
+    if kind == "boolean" and p.get("mode", "switch") == "switch":
+        return ([flag] if value else []), []
+    if kind == "array":
+        tokens = [_value_token(int(v) if p["items"] == "integer" else v) for v in value]
+        if p.get("mode", "extend") == "repeat":
+            return [arg for token in tokens for arg in (flag, token)], []
+        return [flag, *tokens], []
+    return [flag, _value_token(int(value) if kind == "integer" else value)], []
+
+
 def _parameter_schema(p: dict) -> dict:
     kind = p["type"]
     schema: dict[str, Any] = {"type": "string" if kind in _FILE_TYPES else kind}
@@ -169,6 +186,15 @@ def _validate_parameter(value: Any, label: str) -> dict:
         raise ValueError(f"{label} has an invalid enum member.")
     if "default" in p and not Draft202012Validator(schema).is_valid(p["default"]):
         raise ValueError(f"{label} has an invalid default.")
+    # Schema-valid values can still violate the argv adapter contract.
+    # Check every configured value using precisely the runtime translation.
+    for field, values in (("enum member", p.get("enum", [])),
+                          ("default", [p["default"]] if "default" in p else [])):
+        for value in values:
+            try:
+                _parameter_arguments(p, value)
+            except ValueError as exc:
+                raise ValueError(f"{label} has an invalid {field} for CLI argument mapping.") from exc
     return deepcopy(p)
 
 
@@ -298,24 +324,9 @@ class SkillToolBinding:
             if name not in arguments and "default" not in p:
                 continue
             value = arguments[name] if name in arguments else p["default"]
-            kind, flag = p["type"], p["flag"]
-            if kind in _FILE_TYPES:
-                if not _text(value):
-                    raise ValueError("Select an exact registered skill context or artifact reference.")
-                inputs.append({"name": p["filename"], kind: value})
-                args.extend((flag, "/work/input/" + p["filename"]))
-            elif kind == "boolean" and p.get("mode", "switch") == "switch":
-                if value:
-                    args.append(flag)
-            elif kind == "array":
-                tokens = [_value_token(int(v) if p["items"] == "integer" else v) for v in value]
-                if p.get("mode", "extend") == "repeat":
-                    for token in tokens:
-                        args.extend((flag, token))
-                else:
-                    args.extend((flag, *tokens))
-            else:
-                args.extend((flag, _value_token(int(value) if kind == "integer" else value)))
+            parameter_args, parameter_inputs = _parameter_arguments(p, value)
+            args.extend(parameter_args)
+            inputs.extend(parameter_inputs)
             if len(args) > MAX_ARGS:
                 raise ValueError("Skill tool argument count exceeds the sandbox limit.")
         return {"skill": self.skill, "script": self.script, "args": args, "inputs": inputs}
