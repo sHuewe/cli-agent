@@ -22,7 +22,7 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL, UnknownSkillError
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name, SandboxInputError
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
@@ -231,6 +231,9 @@ async def process_tool_calls(
                         source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
                         if source_ref:
                             result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+            except UnknownSkillError as exc:
+                status = "error"
+                result = str(exc)
             except SandboxInputError as exc:
                 # Only explicit adapter validation errors carry fixed public
                 # guidance. Never forward arbitrary runtime/filesystem errors.

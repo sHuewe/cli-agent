@@ -26,6 +26,10 @@ ACTIVATE_SKILL = "agent__activate_skill"
 READ_SKILL_RESOURCE = "agent__read_skill_resource"
 READ_SKILL_CONTEXT = "agent__read_skill_context"
 SKILL_TOOL_NAMES = frozenset({ACTIVATE_SKILL, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT})
+class UnknownSkillError(ValueError):
+    """Safe, model-facing activation error containing only catalog names."""
+
+
 MAX_SKILLS = 100
 MAX_ACTIVE_SKILLS = 8
 MAX_SKILL_BYTES = 32 * 1024
@@ -276,7 +280,14 @@ class SkillManager:
 
     def activate(self, name: str) -> None:
         if not isinstance(name, str) or name not in self.catalog:
-            raise ValueError("Unknown or unavailable skill.")
+            # Do not echo arbitrary model input (paths, control characters,
+            # or secrets). Only disclose names already in the allowed catalog.
+            available = ", ".join(sorted(self.catalog)) or "(none)"
+            raise UnknownSkillError(
+                "Unknown or unavailable skill name. "
+                f"Available skill names: {available}. "
+                "Use the exact skill name from the catalog."
+            )
         if name in self.active:
             return
         if len(self.active) >= MAX_ACTIVE_SKILLS:
