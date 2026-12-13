@@ -22,7 +22,8 @@ from cli_agent.runtime.knowledge_diagnostics import (
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
+from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES, is_sandbox_tool_name
+from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run, sub_run_tool
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
@@ -237,7 +238,7 @@ async def run_model_loop(
                 })
         offered_tools = tools
         if phase in {"main", "sub"}:
-            offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES]
+            offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES and not is_sandbox_tool_name(t["function"]["name"])]
             if phase in {"main", "sub"} and hasattr(agent, "_skill_tools"):
                 dynamic = agent._skill_tools()
                 # Sub-runs use the immutable explicitly delegated skill scope.
@@ -246,7 +247,7 @@ async def run_model_loop(
                     dynamic = [t for t in dynamic if t["function"]["name"] in allowed]
                 offered_tools.extend(dynamic)
                 # A skill may have been activated only in the preceding call.
-                if (phase == "main" and any(t["function"]["name"] in SANDBOX_TOOL_NAMES for t in dynamic)
+                if (phase == "main" and any(is_sandbox_tool_name(t["function"]["name"]) for t in dynamic)
                         and agent._tool_is_enabled(PUBLISH_TOOL_NAME)
                         and not any(t["function"]["name"] == PUBLISH_TOOL_NAME for t in offered_tools)):
                     from cli_agent.platform.artifact_publication import PUBLISH_TOOL
@@ -661,7 +662,8 @@ async def run_model_loop(
         if tool_calls and phase in {"main", "sub"}:
             # Internal calls bypass the MCP router. Enforce project capability
             # flags even for hallucinated or stale tool calls.
-            disabled = set(SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES) - {t["function"]["name"] for t in offered_tools}
+            offered_names = {t["function"]["name"] for t in offered_tools}
+            disabled = set(SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES) - offered_names
             if not getattr(agent, "_evidence_enabled", True):
                 disabled.update({PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME,
                                  UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, START_SUB_RUN})
@@ -670,7 +672,7 @@ async def run_model_loop(
             retained = []
             for tool_call in tool_calls:
                 name = (tool_call.get("function") or {}).get("name")
-                if isinstance(name, str) and name in disabled:
+                if isinstance(name, str) and (name in disabled or (is_skill_binding_name(name) and name not in offered_names)):
                     calls += 1
                     state.tool_calls = calls
                     if calls > max_tool_calls:

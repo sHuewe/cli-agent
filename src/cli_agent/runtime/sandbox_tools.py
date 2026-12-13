@@ -19,11 +19,16 @@ from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse, read_bounded_regular_file,
 )
 from cli_agent.settings.sandbox_config import SandboxConfig
+from cli_agent.settings.skill_bindings import SkillToolBinding, is_skill_binding_name
 
 EXECUTE_SKILL_SCRIPT = "agent__execute_skill_script"
 EXECUTE_CODE = "agent__execute_code"
 EXECUTE_PYTHON = "agent__execute_python"  # Reserved legacy spelling; not offered.
 SANDBOX_TOOL_NAMES = frozenset({EXECUTE_SKILL_SCRIPT, EXECUTE_CODE, EXECUTE_PYTHON})
+def is_sandbox_tool_name(name: str) -> bool:
+    return name in SANDBOX_TOOL_NAMES or is_skill_binding_name(name)
+
+
 MAX_ARGUMENTS = 64
 MAX_CODE_BYTES = 64_000
 MAX_INPUTS = 64
@@ -140,7 +145,7 @@ class SandboxTools:
             wsl_distribution=policy.wsl_distribution, wsl_executable=policy.wsl_executable,
         ))
 
-    def tools(self, active_skills: dict) -> list[dict]:
+    def tools(self, active_skills: dict, *, bindings: tuple[SkillToolBinding, ...] = ()) -> list[dict]:
         if not self.policy.enabled:
             return []
         result = []
@@ -173,6 +178,9 @@ class SandboxTools:
             properties["language"]["enum"] = sorted({lang for rt in mapped.values()
                                                         for lang in rt.language_interpreters()})
             result.append(tool)
+        for binding in bindings:
+            if self._binding_available(binding, mapped):
+                result.append(binding.tool())
         if offline or general:
             tool = copy.deepcopy(CODE_TOOL)
             tool["function"]["description"] += describe_environments(offline, general)
@@ -189,6 +197,12 @@ class SandboxTools:
                                                         for lang in rt.language_interpreters()})
             result.append(tool)
         return result
+
+    @staticmethod
+    def _binding_available(binding: SkillToolBinding, mapped: dict) -> bool:
+        runtime = mapped.get(binding.skill)
+        language = _SUFFIX_LANGUAGES.get(Path(binding.script).suffix)
+        return runtime is not None and language in runtime.language_interpreters()
 
     @staticmethod
     def _workspace_input(agent, source: str, limit: int) -> bytes:
@@ -254,6 +268,22 @@ class SandboxTools:
 
     async def call(self, agent, name: str, arguments: dict, *,
                    skill_snapshot: dict[str, bytes] | None = None) -> str:
+        if is_skill_binding_name(name):
+            # The alias itself is the model-visible capability. Do not require
+            # the generic tool in an exact-name Flow allowlist; use the same
+            # internal script validation/runtime path below.
+            if hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(name):
+                raise SandboxError("Skill tool is disabled.")
+            binding = next((b for b in agent._skills.tool_bindings() if b.name == name), None)
+            if binding is None or not self._binding_available(
+                binding, {binding.skill: self.policy.skill_runtime(binding.skill)}
+            ):
+                raise SandboxError("Skill tool is not authorized.")
+            try:
+                arguments = binding.script_arguments(arguments)
+            except ValueError:
+                raise SandboxInputError("Invalid skill tool arguments; use the advertised schema, exact input references and values that cannot be mistaken for CLI options.") from None
+            name = EXECUTE_SKILL_SCRIPT
         if name not in {t["function"]["name"] for t in self.tools(agent._skills.active)}:
             raise SandboxError("Sandbox tool is not authorized.")
         if name == EXECUTE_SKILL_SCRIPT:

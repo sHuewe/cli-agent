@@ -397,3 +397,120 @@ policy. A separate admin-only `sandbox.network_enabled_skills` allowlist may
 grant bridge networking for installed scripts of named mapped skills. Such
 skills are excluded from generated code execution; only offline skill runtimes
 are eligible for agent__execute_code. See [Sandbox](sandbox.md).
+
+
+## Typed skill tool bindings (cli-agent extension)
+
+A skill can remain standard-compatible: no new files in the installed skill
+are necessary. User config.toml and workspace .cli-agent/project.toml can
+optionally bind existing installed scripts to model-facing typed tools.
+
+```toml
+[skills.config.table-tennis]
+club_number = "22610"
+association = "WTTV"
+
+[skills.tools.table-tennis.search_club]
+description = "Find a German table-tennis club by name."
+script = "scripts/tt.py"
+args = ["search-club"]
+
+[skills.tools.table-tennis.search_club.parameters.name]
+type = "string"
+required = true
+flag = "--name"
+description = "Club name"
+
+[skills.tools.table-tennis.own_club_schedule]
+description = "Return the configured club's match schedule."
+script = "scripts/tt.py"
+args = ["club-schedule", "--club-number", "${config.club_number}",
+        "--association", "${config.association}"]
+
+[skills.tools.table-tennis.own_club_schedule.parameters.season]
+type = "string"
+flag = "--season"
+description = "Season YY--YY"
+```
+
+On activation (and only with an administrator-approved runtime/interpreter),
+the first example exposes skill__table_tennis__search_club with an object
+schema requiring only name. The host validates arguments and translates
+{"name":"FC Pech"} into ["search-club","--name","FC Pech"]. A binding is
+not an MCP server; it uses the same installed-script sandbox, artifacts,
+evidence and security audit path as agent__execute_skill_script.
+The generic tool remains available under its existing policy.
+
+Each binding has a fixed description, script (relative scripts/... path),
+optional args (fixed initial argv tokens, e.g. global --output followed by
+the command), and optional parameters table. Parameter names are lowercase
+snake_case; generated names are at most 64 characters. Each parameter requires
+a type and a fixed long CLI flag. Supported types:
+
+| Type | Mapping |
+|---|---|
+| string, integer, number | Flag followed by one stringified value |
+| boolean | Flag present for true, omitted for false; mode = "value" passes true/false |
+| array | items = "string", "integer" or "number"; mode = "extend" (one flag with all values) or "repeat" (flag per value) |
+| context_file, artifact | Registered resource label or artifact reference; fixed filename mapped under /work/input |
+
+Optional metadata: description, required (default false), default (validated
+and applied by host if omitted), enum (scalar), minimum/maximum (numbers),
+min_length/max_length (strings), min_items/max_items (nonempty arrays).
+Required parameters must be supplied even if a default is declared.
+No model-provided script, runtime, option names, arbitrary argv or host paths.
+String argument values beginning with '-' are rejected to prevent option
+injection. No shell is used. Static args support only whole-token scalar
+references to merged skill config values after a fixed long option.
+No general expression evaluation. Limits: 32 bindings per skill, 24
+parameters per binding, 64 final argv tokens, existing sandbox byte/file
+quotas. Unknown fields and duplicate CLI options are rejected.
+
+File inputs example:
+
+```toml
+[skills.tools.table-tennis.player_analysis]
+description = "Analyze a player's registered match history."
+script = "scripts/tt.py"
+args = ["player-analysis"]
+
+[skills.tools.table-tennis.player_analysis.parameters.player_id]
+type = "string"
+required = true
+flag = "--player-id"
+
+[skills.tools.table-tennis.player_analysis.parameters.matches]
+type = "context_file"
+required = true
+filename = "matches.csv"
+flag = "--matches-file"
+
+[skills.tools.table-tennis.player_analysis.parameters.ratings]
+type = "context_file"
+filename = "ratings.csv"
+flag = "--ratings-file"
+```
+
+The model supplies exact context names, not file contents or sandbox paths.
+Artifact parameters use the same mechanism, with type = "artifact" and the
+existing session/sub-run artifact access controls. Use static --output paths
+for large results. Inputs are never read from arbitrary workspace paths.
+
+Global and project bindings are additive, and a duplicate full binding name
+is an error (no partial merge or silent replacement). In the [skills] table,
+disabled_tools can list full names (e.g. "skill__table_tennis__search_club");
+global and project exclusions are combined. Disabled skills, inactive skills
+and skills without a permitted runtime expose no bound tools. A delegated
+sub-run receives only its explicitly selected active skills' bindings.
+Conversation reset removes bindings with their dynamically activated skill.
+Flow exact-name tool allowlists apply to the model-visible binding name;
+allowing the binding does not expose the generic script tool. An allowlist
+is not a signature of a script or its configuration: only reference
+project-defined binding names in trusted flows when the workspace's project
+configuration is trusted. Review project configuration before use, as
+bindings may supply arbitrary fixed arguments to already-authorized scripts.
+A project cannot override a global binding's script or schema, but existing
+merged context configuration remains project-overridable data. Neither a
+binding nor its description grants additional permissions. No model-created
+or model-modifiable bindings; no host imports or execution outside the
+existing sandbox.

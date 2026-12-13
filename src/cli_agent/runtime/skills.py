@@ -12,6 +12,9 @@ from typing import Any
 import yaml
 
 from cli_agent.settings.config import application_directory, validate_skill_config, validate_context_files, validate_context_collections
+from cli_agent.settings.skill_bindings import (
+    SkillToolBinding, binding_name, validate_skill_tools, validate_disabled_skill_tools,
+)
 from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse,
     read_bounded_regular_file,
@@ -208,7 +211,8 @@ class SkillManager:
                  selected: tuple[str, ...] | None = None,
                  config: dict[str, dict[str, Any]] | None = None,
                  context_files: dict[str, dict[str, str | dict[str, str]]] | None = None,
-                 context_collections: dict | None = None) -> None:
+                 context_collections: dict | None = None,
+                 tools: dict | None = None, disabled_tools: tuple[str, ...] = ()) -> None:
         self.automatic_activation = selected is None
         self._selected = frozenset(selected) if selected is not None else None
         excluded = frozenset(disabled)
@@ -259,6 +263,12 @@ class SkillManager:
         self._context_files = {name: references[name] for name in self.catalog if name in references}
         self._context_collections = {name: collections[name] for name in self.catalog if name in collections}
         self._active_context_resources: dict[str, dict[str, dict[str, str]]] = {}
+        definitions = validate_skill_tools(tools if tools is not None else {})
+        excluded_tools = set(validate_disabled_skill_tools(list(disabled_tools)))
+        self._tool_definitions = {name: {key: value for key, value in entries.items()
+                                        if binding_name(name, key) not in excluded_tools}
+                                  for name, entries in definitions.items() if name in self.catalog}
+        self._active_bindings: dict[str, tuple[SkillToolBinding, ...]] = {}
 
     def activate(self, name: str) -> None:
         if not isinstance(name, str) or name not in self.catalog:
@@ -306,6 +316,9 @@ class SkillManager:
         catalog = _resource_prompt_catalog(resources)
         if len(json.dumps(catalog, ensure_ascii=False).encode("utf-8")) > MAX_CONTEXT_CATALOG_BYTES:
             raise ValueError("Skill context resource catalog exceeds 64 KiB.")
+        bindings = tuple(SkillToolBinding.from_config(name, key, entry, self._config.get(name, {}))
+                         for key, entry in self._tool_definitions.get(name, {}).items())
+        self._active_bindings[name] = bindings
         self.active[name] = content
         if snapshot:
             self._active_context_files[name] = snapshot
@@ -342,6 +355,7 @@ class SkillManager:
         child.catalog = {name: self.catalog[name] for name in names}
         child.active = {name: self.active[name] for name in names}
         child.initial = names
+        child._active_bindings = {name: deepcopy(self._active_bindings.get(name, ())) for name in names}
         child._preloaded_resources = {name: deepcopy(self._preloaded_resources[name])
                                       for name in names if name in self._preloaded_resources}
         child._config = {name: deepcopy(self._config[name]) for name in names if name in self._config}
@@ -368,7 +382,12 @@ class SkillManager:
                 return entries[skill][label]["content"]
         raise ValueError("Unknown context resource in selected skill; use an exact catalog name.")
 
+    def tool_bindings(self) -> tuple[SkillToolBinding, ...]:
+        return tuple(binding for name in self.active for binding in self._active_bindings.get(name, ()))
+
     def reset(self) -> None:
+        self._active_bindings = {name: self._active_bindings[name] for name in self.initial
+                                 if name in self._active_bindings}
         self.active = {name: self.active[name] for name in self.initial}
         self._active_context_files = {name: self._active_context_files[name]
                                       for name in self.initial if name in self._active_context_files}
