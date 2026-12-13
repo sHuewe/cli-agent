@@ -345,7 +345,7 @@ jobs:
           tests/test_agent.py tests/test_agent_conversation.py tests/test_web_context.py
           tests/test_network_policy.py tests/test_os_operations.py
           tests/test_agent_mcp.py tests/test_flow_external_root.py
-          tests/test_sandbox_tools.py
+          tests/test_sandbox_tools.py tests/test_skill_bindings.py
           --junitxml=adversarial.xml
       - name: Verify security boundaries with Python optimization enabled
         env:
@@ -355,7 +355,7 @@ jobs:
           tests/test_optimized_security.py tests/test_security_audit.py tests/test_output_labels.py
           tests/test_agent_tool_calls.py tests/test_network_policy.py
           tests/test_os_operations.py tests/test_agent_mcp.py
-          tests/test_flow_external_root.py tests/test_sandbox_tools.py
+          tests/test_flow_external_root.py tests/test_sandbox_tools.py tests/test_skill_bindings.py
           --junitxml=optimized.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

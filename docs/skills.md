@@ -29,7 +29,7 @@ by untrusted processes or external tools.
 The `--config` file replaces the default global configuration rather than
 merging with it. Skills are disabled by default; omitting `[skills]` or setting
 `enabled = false` in that replacement configuration disables them. A workspace
-`project.toml` can supply skill context data (see below) and restrict the configured skills: set `[skills].enabled = false`
+`project.toml` can supply skill context data and typed tool bindings (see below) and restrict the configured skills: set `[skills].enabled = false`
 to disable all skills, or `disabled = ["pdf", "data-analysis"]` to exclude
 specific names. Global and project exclusions are combined; a project cannot
 re-enable skills or configure new roots. Disabled skills are not discovered and

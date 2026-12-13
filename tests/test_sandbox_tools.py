@@ -587,3 +587,182 @@ async def test_direct_context_input_is_selected_skill_scoped(tmp_path):
             "inputs": [{"name": "source.csv", "context_file": "source"}]})
     assert len(fake.calls) == 1
     await agent.close()
+
+
+BOUND_RENDER = "skill__pdf__render"
+
+
+def bound_config(root, *, context_files=None):
+    return SkillsConfig(True, (root,), context_files=context_files or {}, tools={"pdf": {
+        "render": {
+            "description": "Render a registered document",
+            "script": "scripts/run.py",
+            "args": ["--format", "pdf"],
+            "parameters": {
+                "title": {"type": "string", "flag": "--title", "required": True},
+                "source": {"type": "context_file", "flag": "--source", "filename": "source.csv"},
+                "previous": {"type": "artifact", "flag": "--previous", "filename": "previous.pdf"},
+            },
+        },
+    }})
+
+
+@pytest.mark.asyncio
+async def test_bound_tool_uses_existing_sandbox_and_scoped_inputs(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    context = workspace / ".cli-agent" / "context"
+    context.mkdir(parents=True)
+    (context / "input.csv").write_text("private-source", encoding="utf-8")
+    settings = bound_config(root, context_files={"pdf": {
+        "source": {"path": "input.csv", "mode": "resource"}}})
+    agent = CliAgent(workspace, Model(), (), skills=settings, sandbox_policy=POLICY)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    assert BOUND_RENDER not in tool_names(agent._skill_tools())
+    with pytest.raises(SandboxError):
+        await agent._sandbox_tools.call(agent, BOUND_RENDER, {"title": "Doc"})
+    agent._skills.activate("pdf")
+    assert BOUND_RENDER in tool_names(agent._skill_tools())
+    previous = agent._result_artifacts.save_binary_batch({"previous.pdf": b"old"})["previous.pdf"]
+    result = json.loads(await agent._sandbox_tools.call(agent, BOUND_RENDER, {
+        "title": "A B", "source": "source", "previous": previous}))
+    runtime, argv, files = fake.calls[-1]
+    assert runtime == RUNTIME
+    assert argv == [RUNTIME.interpreter, "-B", "-u", "/work/skill/scripts/run.py",
+                    "--format", "pdf", "--title", "A B",
+                    "--source", "/work/input/source.csv", "--previous", "/work/input/previous.pdf"]
+    assert files["input/source.csv"] == b"private-source"
+    assert files["input/previous.pdf"] == b"old"
+    assert result["exit_code"] == 0
+    assert agent._result_artifacts.read_registered(result["artifacts"][0]["artifact"]) == b"\x00\xff"
+    for arguments in ({"title": "--help"}, {"title": "Doc", "source": "../input.csv"},
+                      {"title": "Doc", "script": "scripts/other.py"}):
+        with pytest.raises(SandboxError):
+            await agent._sandbox_tools.call(agent, BOUND_RENDER, arguments)
+    assert len(fake.calls) == 1
+    agent._skills.reset()
+    assert BOUND_RENDER not in tool_names(agent._skill_tools())
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_tool_allowlist_and_dynamic_activation(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+
+    class CallingModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((messages, tools))
+            offered = tool_names(tools)
+            assert EXECUTE_SKILL_SCRIPT not in offered
+            if len(self.seen) == 1:
+                assert BOUND_RENDER not in offered
+                return tool_call(ACTIVATE_SKILL, {"name": "pdf"}, "activate")
+            if len(self.seen) == 2:
+                assert BOUND_RENDER in offered
+                assert len([t for t in tools if t["function"]["name"] == BOUND_RENDER]) == 1
+                return tool_call(BOUND_RENDER, {"title": "Document"}, "bound")
+            if len(self.seen) == 3:
+                # Stale/guessed generic or bound names must not reach the runtime.
+                return tool_call(EXECUTE_SKILL_SCRIPT, {"skill": "pdf", "script": "scripts/run.py",
+                                                        "args": []}, "forbidden")
+            return {"role": "assistant", "content": "Done"}
+
+    model = CallingModel()
+    agent = CliAgent(workspace, model, (), sandbox_policy=POLICY,
+                     skills=bound_config(root), tool_allowlist=(ACTIVATE_SKILL, BOUND_RENDER))
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    async with agent:
+        assert await agent.ask("Work") == "Done"
+        assert len(fake.calls) == 1
+        assert BOUND_RENDER in tool_names(agent._skill_tools())
+        assert EXECUTE_SKILL_SCRIPT not in tool_names(agent._skill_tools())
+
+
+@pytest.mark.asyncio
+async def test_bound_tool_requires_authorized_runtime_and_respects_disabled_name(tmp_path):
+    root, _, workspace = fixture_skill(tmp_path)
+    settings = bound_config(root)
+    for policy, allowlist in ((SandboxConfig(), None), (POLICY, (EXECUTE_SKILL_SCRIPT,))):
+        agent = CliAgent(workspace, Model(), (), sandbox_policy=policy, skills=settings,
+                         initial_skills=("pdf",), tool_allowlist=allowlist)
+        fake = FakeRuntime()
+        agent._sandbox_tools.runtime = fake
+        assert BOUND_RENDER not in tool_names(agent._skill_tools())
+        with pytest.raises(SandboxError):
+            await agent._sandbox_tools.call(agent, BOUND_RENDER, {"title": "Doc"})
+        assert not fake.calls
+        await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_tool_evidence_and_delegated_artifact_scope(tmp_path, monkeypatch):
+    from cli_agent.state.sub_runs import execute_sub_run
+    root, _, workspace = fixture_skill(tmp_path)
+    agent = CliAgent(workspace, Model(), (), sandbox_policy=POLICY,
+                     skills=bound_config(root), initial_skills=("pdf",))
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    previous = agent._result_artifacts.save_binary_batch({"private.pdf": b"private"})["private.pdf"]
+
+    async def child_loop(child, **kwargs):
+        assert BOUND_RENDER in tool_names(child._skill_tools())
+        with pytest.raises(SandboxError, match="not delegated"):
+            await child._sandbox_tools.call(child, BOUND_RENDER,
+                                            {"title": "Doc", "previous": previous})
+        result = json.loads(await child._sandbox_tools.call(child, BOUND_RENDER, {"title": "Doc"}))
+        assert result["artifacts"][0]["artifact"] in child._sub_run_artifact_refs
+        return json.dumps({"status": "blocked", "summary": "Scope verified",
+                           "evidence_ids": [], "confidence": "high", "uncertainties": []})
+
+    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    await execute_sub_run(agent, {"task": "Check bound scope", "skills": ["pdf"]})
+    assert len(fake.calls) == 1
+
+    async def no_skill_loop(child, **kwargs):
+        assert BOUND_RENDER not in tool_names(child._skill_tools())
+        with pytest.raises(SandboxError):
+            await child._sandbox_tools.call(child, BOUND_RENDER, {"title": "Doc"})
+        return json.dumps({"status": "blocked", "summary": "Scope verified",
+                           "evidence_ids": [], "confidence": "high", "uncertainties": []})
+
+    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", no_skill_loop)
+    await execute_sub_run(agent, {"task": "Check no skill scope", "skills": []})
+    assert len(fake.calls) == 1
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_tool_real_delegated_loop_preserves_evidence_identity(tmp_path):
+    from cli_agent.state.sub_runs import execute_sub_run
+
+    class ChildModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((messages, tools))
+            assert BOUND_RENDER in tool_names(tools)
+            if len(self.seen) == 1:
+                return tool_call(BOUND_RENDER, {"title": "Doc"}, "bound-child")
+            if len(self.seen) == 2:
+                result = next(json.loads(m["content"]) for m in messages if m.get("tool_call_id") == "bound-child")
+                assert result["exit_code"] == 0
+                return tool_call("agent__add_evidence", {
+                    "id": "bound-result", "type": "observation",
+                    "statement": "Verified bound execution", "source_refs": [result["source_ref"]],
+                }, "save-child")
+            return {"role": "assistant", "content": json.dumps({
+                "status": "completed", "summary": "Verified",
+                "evidence_ids": ["bound-result"], "confidence": "high", "uncertainties": [],
+            })}
+
+    root, _, workspace = fixture_skill(tmp_path)
+    agent = CliAgent(workspace, ChildModel(), (), sandbox_policy=POLICY,
+                     skills=bound_config(root), initial_skills=("pdf",))
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    async with agent:
+        result = await execute_sub_run(agent, {"task": "Verify bound execution", "skills": ["pdf"]})
+        assert result["evidence_ids"] == ["bound-result"]
+        evidence = agent._evidence_state.evidences["bound-result"]
+        assert evidence["tool_calls"][0]["tool_name"] == BOUND_RENDER
+        assert evidence["tool_calls"][0]["sandbox_exit_code"] == 0
+        assert len(fake.calls) == 1

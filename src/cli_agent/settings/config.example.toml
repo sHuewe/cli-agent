@@ -25,7 +25,17 @@ dump_llm_context = false
 # enabled = true
 # paths = ["~/.cli-agent/skills"]  # absolute after expanding ~; default: application directory/skills
 # disabled = ["pdf"]  # global exclusions; project exclusions are additive
-# No skill scripts are executed. See docs/skills.md.
+# Scripts and typed bindings require an administrator-approved sandbox.
+# disabled_tools = ["skill__table_tennis__search_club"]  # additive exclusions
+# [skills.tools.table-tennis.search_club]
+# description = "Find a German table-tennis club by name."
+# script = "scripts/tt.py"
+# args = ["search-club"]
+# [skills.tools.table-tennis.search_club.parameters.name]
+# type = "string"
+# flag = "--name"
+# required = true
+# See docs/skills.md.
 
 # Optional local OpenTelemetry/Jaeger tracing. Install cli-agent[telemetry].
 # Only local loopback collector endpoints are permitted.

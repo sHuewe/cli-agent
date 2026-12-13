@@ -13,6 +13,9 @@ import re
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+
+from cli_agent.sandbox.runtime import SandboxError, safe_relative_path
 
 BINDING_PREFIX = "skill__"
 MAX_BINDINGS_PER_SKILL = 32
@@ -52,10 +55,11 @@ def _text(value: Any, *, limit: int = MAX_VALUE, nonempty: bool = True) -> bool:
 
 
 def _path(value: Any) -> bool:
-    # Runtime additionally applies its existing secure relative-path validator.
-    return (_text(value) and not any(c in value for c in ("\\", ":"))
-            and all(part not in {"", ".", ".."} and not part.endswith((".", " "))
-                    for part in value.split("/")))
+    try:
+        safe_relative_path(value)
+    except SandboxError:
+        return False
+    return True
 
 
 def _table(value: Any, fields: set[str], label: str) -> dict:
@@ -155,7 +159,10 @@ def _validate_parameter(value: Any, label: str) -> dict:
                         or not 1 <= len(p["enum"]) <= 64):
         raise ValueError(f"{label}.enum requires a nonempty scalar enum.")
     schema = _parameter_schema(p)
-    Draft202012Validator.check_schema(schema)
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError as exc:
+        raise ValueError(f"{label} has an invalid parameter schema.") from exc
     # Check enum members against the underlying type/bounds, not just against themselves.
     validator = Draft202012Validator({k: v for k, v in schema.items() if k != "enum"})
     if any(not validator.is_valid(v) for v in p.get("enum", [])):
@@ -301,14 +308,14 @@ class SkillToolBinding:
                 if value:
                     args.append(flag)
             elif kind == "array":
-                tokens = [_value_token(v) for v in value]
+                tokens = [_value_token(int(v) if p["items"] == "integer" else v) for v in value]
                 if p.get("mode", "extend") == "repeat":
                     for token in tokens:
                         args.extend((flag, token))
                 else:
                     args.extend((flag, *tokens))
             else:
-                args.extend((flag, _value_token(value)))
+                args.extend((flag, _value_token(int(value) if kind == "integer" else value)))
             if len(args) > MAX_ARGS:
                 raise ValueError("Skill tool argument count exceeds the sandbox limit.")
         return {"skill": self.skill, "script": self.script, "args": args, "inputs": inputs}
