@@ -776,3 +776,46 @@ def test_flow_preloaded_resource_selection_forwarded(tmp_path, monkeypatch, conv
     assert seen[0].skill_resources == {"development": ("references/guidelines.md",)}
     assert seen[0].tool_allowlist == ()
     assert seen[0].initial_skills == ("development",)
+
+
+@pytest.mark.asyncio
+async def test_unknown_skill_activation_feedback_after_history_reset(tmp_path):
+    from cli_agent.runtime.agent import CliAgent
+    from cli_agent.settings.config import SkillsConfig
+
+    root, _, workspace = setup_skill(tmp_path)
+    class Model:
+        model = "test"
+        base_url = "test://model"
+
+        def __init__(self):
+            self.seen = []
+
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((list(messages), tools))
+            index = len(self.seen)
+            if index in (1, 3, 4):
+                name = "wrong-private-path" if index == 3 else "development"
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"activate-{index}", "type": "function", "function": {
+                        "name": ACTIVATE_SKILL, "arguments": {"name": name},
+                    }},
+                ]}
+            if index == 5:
+                error = next(m["content"] for m in messages if m.get("tool_call_id") == "activate-3")
+                assert "Unknown or unavailable skill name." in error
+                assert "Available skill names: development." in error
+                assert "Use the exact skill name" in error
+                assert "wrong-private-path" not in error
+            return {"role": "assistant", "content": "Finished"}
+
+    model = Model()
+    agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)))
+    async with agent:
+        assert await agent.ask("Develop software") == "Finished"
+        assert "development" in agent._skills.active
+        agent.reset_history()
+        assert not agent._skills.active
+        assert await agent.ask("Develop software again") == "Finished"
+        assert "development" in agent._skills.active
+        assert ACTIVATE_SKILL in names(model.seen[2][1])

@@ -12,6 +12,10 @@ from typing import Any
 import yaml
 
 from cli_agent.settings.config import application_directory, validate_skill_config, validate_context_files, validate_context_collections
+from cli_agent.settings.skill_bindings import (
+    SkillToolBinding, binding_name, validate_skill_tools, validate_disabled_skill_tools,
+    script_tool_name, validate_script_execution,
+)
 from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse,
     read_bounded_regular_file,
@@ -22,6 +26,10 @@ ACTIVATE_SKILL = "agent__activate_skill"
 READ_SKILL_RESOURCE = "agent__read_skill_resource"
 READ_SKILL_CONTEXT = "agent__read_skill_context"
 SKILL_TOOL_NAMES = frozenset({ACTIVATE_SKILL, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT})
+class UnknownSkillError(ValueError):
+    """Safe, model-facing activation error containing only catalog names."""
+
+
 MAX_SKILLS = 100
 MAX_ACTIVE_SKILLS = 8
 MAX_SKILL_BYTES = 32 * 1024
@@ -208,7 +216,9 @@ class SkillManager:
                  selected: tuple[str, ...] | None = None,
                  config: dict[str, dict[str, Any]] | None = None,
                  context_files: dict[str, dict[str, str | dict[str, str]]] | None = None,
-                 context_collections: dict | None = None) -> None:
+                 context_collections: dict | None = None,
+                 tools: dict | None = None, disabled_tools: tuple[str, ...] = (),
+                 script_execution: dict | None = None) -> None:
         self.automatic_activation = selected is None
         self._selected = frozenset(selected) if selected is not None else None
         excluded = frozenset(disabled)
@@ -259,10 +269,25 @@ class SkillManager:
         self._context_files = {name: references[name] for name in self.catalog if name in references}
         self._context_collections = {name: collections[name] for name in self.catalog if name in collections}
         self._active_context_resources: dict[str, dict[str, dict[str, str]]] = {}
+        definitions = validate_skill_tools(tools if tools is not None else {})
+        excluded_tools = set(validate_disabled_skill_tools(list(disabled_tools)))
+        self._excluded_tools = frozenset(excluded_tools)
+        self._script_execution = validate_script_execution(script_execution if script_execution is not None else {})
+        self._tool_definitions = {name: {key: value for key, value in entries.items()
+                                        if binding_name(name, key) not in excluded_tools}
+                                  for name, entries in definitions.items() if name in self.catalog}
+        self._active_bindings: dict[str, tuple[SkillToolBinding, ...]] = {}
 
     def activate(self, name: str) -> None:
         if not isinstance(name, str) or name not in self.catalog:
-            raise ValueError("Unknown or unavailable skill.")
+            # Do not echo arbitrary model input (paths, control characters,
+            # or secrets). Only disclose names already in the allowed catalog.
+            available = ", ".join(sorted(self.catalog)) or "(none)"
+            raise UnknownSkillError(
+                "Unknown or unavailable skill name. "
+                f"Available skill names: {available}. "
+                "Use the exact skill name from the catalog."
+            )
         if name in self.active:
             return
         if len(self.active) >= MAX_ACTIVE_SKILLS:
@@ -306,6 +331,10 @@ class SkillManager:
         catalog = _resource_prompt_catalog(resources)
         if len(json.dumps(catalog, ensure_ascii=False).encode("utf-8")) > MAX_CONTEXT_CATALOG_BYTES:
             raise ValueError("Skill context resource catalog exceeds 64 KiB.")
+        bindings = tuple(SkillToolBinding.from_config(name, key, entry, self._config.get(name, {}))
+                         for key, entry in self._tool_definitions.get(name, {}).items()
+                         if self.execution_mode(name) != "generic_only")
+        self._active_bindings[name] = bindings
         self.active[name] = content
         if snapshot:
             self._active_context_files[name] = snapshot
@@ -342,6 +371,10 @@ class SkillManager:
         child.catalog = {name: self.catalog[name] for name in names}
         child.active = {name: self.active[name] for name in names}
         child.initial = names
+        child._excluded_tools = self._excluded_tools
+        child._script_execution = {name: deepcopy(self._script_execution[name])
+                                   for name in names if name in self._script_execution}
+        child._active_bindings = {name: deepcopy(self._active_bindings.get(name, ())) for name in names}
         child._preloaded_resources = {name: deepcopy(self._preloaded_resources[name])
                                       for name in names if name in self._preloaded_resources}
         child._config = {name: deepcopy(self._config[name]) for name in names if name in self._config}
@@ -368,7 +401,43 @@ class SkillManager:
                 return entries[skill][label]["content"]
         raise ValueError("Unknown context resource in selected skill; use an exact catalog name.")
 
+    def execution_mode(self, skill: str) -> str:
+        return self._script_execution.get(skill, {}).get("mode", "both")
+
+    def generic_script_skills(self) -> frozenset[str]:
+        return frozenset(name for name in self.active
+                         if self.execution_mode(name) != "bindings_only"
+                         and script_tool_name(name) not in self._excluded_tools)
+
+    def generated_code_skills(self) -> frozenset[str]:
+        # A generated script can invoke other installed skill files. Do not
+        # expose that indirect path for a bindings-only skill.
+        return frozenset(name for name in self.active
+                         if self.execution_mode(name) != "bindings_only")
+
+    def execution_prompt(self, offered: set[str]) -> str:
+        parts = []
+        for skill in self.active:
+            generic = script_tool_name(skill)
+            names = [b.name for b in self.tool_bindings() if b.skill == skill and b.name in offered]
+            if generic not in offered and not names:
+                parts.append(f"Skill {skill}: no installed-script execution tool is currently offered. Do not use the legacy shared script tool.")
+                continue
+            parts.append(f"Skill {skill}: use only the currently offered execution tools, not the legacy agent__execute_skill_script tool referenced by skill documentation.")
+            if generic in offered:
+                parts.append(f"Use {generic} for generic installed scripts; omit the skill argument (the skill is fixed by the tool name).")
+            if names:
+                parts.append("The following typed tools are shortcuts to existing installed skill scripts and should be preferred whenever they cover the task: " + ", ".join(names) + ". Follow their parameter schemas instead of translating CLI examples.")
+            if generic not in offered:
+                parts.append("Generic script execution is unavailable for this skill; do not bypass the restriction.")
+        return "\n".join(parts)
+
+    def tool_bindings(self) -> tuple[SkillToolBinding, ...]:
+        return tuple(binding for name in self.active for binding in self._active_bindings.get(name, ()))
+
     def reset(self) -> None:
+        self._active_bindings = {name: self._active_bindings[name] for name in self.initial
+                                 if name in self._active_bindings}
         self.active = {name: self.active[name] for name in self.initial}
         self._active_context_files = {name: self._active_context_files[name]
                                       for name in self.initial if name in self._active_context_files}

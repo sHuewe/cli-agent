@@ -12,6 +12,10 @@ from urllib.parse import urlsplit
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from cli_agent.settings.skill_bindings import (
+    validate_skill_tools, validate_disabled_skill_tools, merge_skill_tools,
+    validate_script_execution, merge_script_execution,
+)
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, DEFAULT_OKF_MAX_TOOL_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, validate_mcp_tool_timeout
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS, validate_planning_options
@@ -222,6 +226,9 @@ class SkillsConfig:
     config: dict[str, dict[str, Any]] = field(default_factory=dict)
     context_files: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     context_collections: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    tools: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    disabled_tools: tuple[str, ...] = ()
+    script_execution: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
@@ -352,7 +359,7 @@ def validate_context_collections(values: Any, *, section: str = "skills.context_
 
 
 def _skills_config(values: Any) -> SkillsConfig:
-    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config", "context_files", "context_collections"}:
+    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:
         raise ValueError("[skills] contains invalid options.")
     enabled = _bool_value(values, "enabled", False, section="skills")
     paths = values.get("paths", [str(application_directory() / "skills")])
@@ -362,7 +369,10 @@ def _skills_config(values: Any) -> SkillsConfig:
     return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths), disabled,
                         validate_skill_config(values.get("config", {})),
                         validate_context_files(values.get("context_files", {})),
-                        validate_context_collections(values.get("context_collections", {})))
+                        validate_context_collections(values.get("context_collections", {})),
+                        validate_skill_tools(values.get("tools", {})),
+                        validate_disabled_skill_tools(values.get("disabled_tools", [])),
+                        validate_script_execution(values.get("script_execution", {})))
 
 
 @dataclass(frozen=True)
@@ -891,8 +901,8 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
         overrides = read_project_overrides(workspace)
         if "skills" in overrides:
             project_skills = overrides["skills"]
-            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections"}:
-                raise ValueError("Project [skills] may only restrict globally configured skills or supply context data.")
+            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:
+                raise ValueError("Project [skills] may only restrict globally configured skills or supply context data and tool bindings.")
             if "enabled" in project_skills and project_skills["enabled"] is not False:
                 raise ValueError("Project skills.enabled may only be false.")
             disabled = validate_skill_names(
@@ -906,11 +916,17 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
                                                    section="project skills.context_files")
             project_collections = validate_context_collections(project_skills.get("context_collections", {}),
                                                                section="project skills.context_collections")
+            project_tools = validate_skill_tools(project_skills.get("tools", {}))
+            project_disabled_tools = validate_disabled_skill_tools(project_skills.get("disabled_tools", []))
+            project_execution = validate_script_execution(project_skills.get("script_execution", {}))
             values["skills"] = {
                 "enabled": base_skills.enabled and project_skills.get("enabled", True),
                 "paths": [str(p) for p in base_skills.paths],
                 "disabled": list(dict.fromkeys((*base_skills.disabled, *disabled))),
                 "config": merge_project_overrides(base_skills.config, project_context),
+                "tools": merge_skill_tools(base_skills.tools, project_tools),
+                "script_execution": merge_script_execution(base_skills.script_execution, project_execution),
+                "disabled_tools": list(dict.fromkeys((*base_skills.disabled_tools, *project_disabled_tools))),
                 # A reference (path + description) is atomic: a changed
                 # path must not inherit stale metadata from the user entry.
                 "context_files": {

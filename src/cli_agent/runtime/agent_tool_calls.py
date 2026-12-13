@@ -22,8 +22,8 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES, SandboxInputError
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL, UnknownSkillError
+from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name, SandboxInputError
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.evidence_tools import annotate_source_result
@@ -187,7 +187,7 @@ async def process_tool_calls(
             transient_rejections.append((assistant_message, tool_call, tool_message))
             continue
 
-        if isinstance(exposed_name, str) and exposed_name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES:
+        if isinstance(exposed_name, str) and (exposed_name in SKILL_TOOL_NAMES or is_sandbox_tool_name(exposed_name)):
             callback = getattr(agent, "event_callback", None)
             event_id = tool_call["id"]
             if callback is not None:
@@ -201,8 +201,13 @@ async def process_tool_calls(
                     t["function"]["name"] for t in agent._skill_tools()
                 }:
                     raise ValueError("Skill tool is not available in this phase.")
-                if exposed_name in SANDBOX_TOOL_NAMES:
-                    result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
+                if is_sandbox_tool_name(exposed_name):
+                    approval_context = getattr(agent, "_agui_approval_call_id", None)
+                    agent._agui_approval_call_id = event_id
+                    try:
+                        result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
+                    finally:
+                        agent._agui_approval_call_id = approval_context
                     metadata = json.loads(result)
                     artifacts = metadata["artifacts"]
                     for item in artifacts:
@@ -226,6 +231,9 @@ async def process_tool_calls(
                         source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
                         if source_ref:
                             result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+            except UnknownSkillError as exc:
+                status = "error"
+                result = str(exc)
             except SandboxInputError as exc:
                 # Only explicit adapter validation errors carry fixed public
                 # guidance. Never forward arbitrary runtime/filesystem errors.
@@ -235,7 +243,7 @@ async def process_tool_calls(
                 # Do not expose host paths from filesystem errors.
                 status = "error"
                 result = ("Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
-                          if exposed_name in SANDBOX_TOOL_NAMES else
+                          if is_sandbox_tool_name(exposed_name) else
                           "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
             record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result})

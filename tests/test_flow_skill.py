@@ -199,3 +199,28 @@ path = "run.py"
     (workspace / "flow.toml").write_text(source, encoding="utf-8")
     with pytest.raises(ValueError, match="require response_format=json"):
         load_flow(Path("flow.toml"), workspace=workspace)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preapprove", [False, True])
+async def test_network_native_skill_step_requires_approval(tmp_path, monkeypatch, preapprove):
+    workspace, _, _, deps = setup(tmp_path, monkeypatch)
+    approvals = 'approve_tools = ["skill__example__execute_script"]\n' if preapprove else ""
+    (workspace / "flow.toml").write_text(
+        'version = 1\n[[steps]]\nid = "online"\noutput = "results/online.json"\n'
+        + approvals + '[steps.skill_script]\nskill = "example"\nscript = "scripts/run.py"\nnetwork = true\n',
+        encoding="utf-8")
+    calls = []
+    async def execute(self, runtime, argv, files):
+        assert runtime.network_enabled
+        calls.append(argv)
+        return ExecutionResult(0, "{}", "", {})
+    monkeypatch.setattr(SandboxRuntime, "execute", execute)
+    flow = load_flow(Path("flow.toml"), workspace=workspace)
+    if preapprove:
+        await run_flow(flow, workspace=workspace, dependencies=deps)
+        assert len(calls) == 1
+    else:
+        with pytest.raises((ValueError, RuntimeError), match="not approved"):
+            await run_flow(flow, workspace=workspace, dependencies=deps)
+        assert not calls

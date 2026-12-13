@@ -1590,7 +1590,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
                     "python_script", "filesystem_operation", "json_operation", "flow", "prompt_file")) != 1:
                 raise ValueError("A native skill step cannot combine other execution kinds.")
             forbidden = {"model", "skills", "with_mcp", "with_data", "workspace_access",
-                         "approve_tools", "tool_policy", "vars", "retry", "exclude_paths",
+                         "tool_policy", "vars", "retry", "exclude_paths",
                          "conversation_items", "conversation_final_prompt_file", "context_file",
                          "add_file_context", "add_web_context", "json_restart_attempts",
                          "output_schema_enums", "input"}
@@ -1599,6 +1599,8 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
             if "output" not in raw:
                 raise ValueError("Native skill steps require an output file.")
             if raw_skill_inventory is not None:
+                if "approve_tools" in raw:
+                    raise ValueError("skill_context_inventory cannot configure approvals.")
                 raw_skill_inventory = validate_inventory(raw_skill_inventory)
                 if raw.get("overwrite_output") is not True or raw.get("foreach") is not None or "json_inputs" in raw:
                     raise ValueError("skill_context_inventory requires overwrite_output=true and no foreach/json_inputs.")
@@ -6094,7 +6096,8 @@ async def _execute_native_skill_step(
                 inputs.append({"name": entry["name"], source: render(entry[source])})
         answer = await session.execute(spec, workspace=workspace,
                                        args=[render(arg) for arg in spec.get("args", [])],
-                                       inputs=inputs)
+                                       inputs=inputs, approval_callback=build_preapproval_callback(
+                                           step.approve_tools, fallback=context.approval_callback))
     if step.response_format == "json":
         answer = _json_dumps_preserving_numbers(_parse_structured_output(answer, step_id=step.step_id))
     if step.output_schema is not None:
