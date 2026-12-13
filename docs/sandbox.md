@@ -264,7 +264,7 @@ be written below /output. No direct host path is visible.
 
 For generated code, use agent__execute_code. Select an active skill with
 an offline effective runtime or omit skill to use the independently authorized
-general runtime. Network-enabled skills are never eligible for generated code.
+general runtime. Network-enabled and bindings-only skills are never eligible for generated code.
 If neither an eligible active skill nor the general runtime is available,
 the tool is not offered. Each generic script tool describes its own skill and
 languages; generated code lists eligible environments and the union of their

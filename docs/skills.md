@@ -533,7 +533,9 @@ mode = "bindings_only"
 Modes apply at tool advertisement and dispatch, including delegated sub-runs.
 A project may restrict the default/global both mode but cannot replace a
 restrictive global mode. An unavailable or disabled binding does not fall back
-to generic execution in bindings_only mode. The name execute_script is
+to generic execution in bindings_only mode. Generated code is also unable to
+select that skill, because otherwise it could invoke installed scripts
+indirectly. The independent general offline interpreter is unaffected. The name execute_script is
 reserved for the generic tool. Existing Flow allowlists and approval lists
 must migrate the old shared name to exact per-skill names; no wildcard or
 legacy-name approval is inherited. Exception: long skill names receive a

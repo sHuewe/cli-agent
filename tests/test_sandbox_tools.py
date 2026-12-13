@@ -801,7 +801,8 @@ async def test_script_execution_modes_enforced_for_active_and_delegated_skills(t
         assert BOUND_RENDER in prompt
     delegated = agent._skills.delegated(("pdf",))
     child_tools = agent._sandbox_tools.tools(delegated.active, bindings=delegated.tool_bindings(),
-                                            generic_skills=delegated.generic_script_skills())
+                                            generic_skills=delegated.generic_script_skills(),
+                                            code_skills=delegated.generated_code_skills())
     assert (PDF_SCRIPT in tool_names(child_tools)) is generic
     assert (BOUND_RENDER in tool_names(child_tools)) is bound
     for name, args, allowed in ((PDF_SCRIPT, {"script": "scripts/run.py", "args": []}, generic),
@@ -814,6 +815,17 @@ async def test_script_execution_modes_enforced_for_active_and_delegated_skills(t
             with pytest.raises(SandboxError):
                 await agent._sandbox_tools.call(agent, name, args)
     assert len(fake.calls) == int(generic) + int(bound)
+    code = next(t for t in agent._skill_tools() if t["function"]["name"] == EXECUTE_CODE)
+    if mode == "bindings_only":
+        assert "skill" not in code["function"]["parameters"]["properties"]
+        with pytest.raises(SandboxError, match="bindings-only"):
+            await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+                "skill": "pdf", "code": "print(1)", "language": "python"})
+        # The independent offline interpreter remains usable without the skill.
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, {"code": "print(1)", "language": "python"})
+        assert not any(k.startswith("skill/") for k in fake.calls[-1][2])
+    else:
+        assert code["function"]["parameters"]["properties"]["skill"]["enum"] == ["pdf"]
     await agent.close()
 
 

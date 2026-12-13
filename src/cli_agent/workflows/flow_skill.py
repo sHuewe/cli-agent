@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -94,6 +94,7 @@ class FlowSkillSession:
     files: dict[str, bytes]
     skill: str
     fingerprint: str
+    session_approved_tools: set[str] = field(default_factory=set)
 
     def validate_script(self, spec):
         if self.policy.skill_runtime(self.skill) is None:
@@ -145,7 +146,7 @@ class FlowSkillSession:
         # the same approval path for the effective online runtime.
         from cli_agent.runtime.agent import CliAgent
         agent = SimpleNamespace(_skills=self.manager, _result_artifacts=store, workspace_access="none",
-                                approval_callback=approval_callback, _session_approved_tools=set())
+                                approval_callback=approval_callback, _session_approved_tools=self.session_approved_tools)
         agent._approve_tool_call = lambda name, arguments: CliAgent._approve_tool_call(agent, name, arguments)
         try:
             tools = SandboxTools(policy, allow_interpreter=False)

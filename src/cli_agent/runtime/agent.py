@@ -661,7 +661,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         sandbox = getattr(self, "_sandbox_tools", None)
         if sandbox is not None and manager is not None:
             tools.extend(sandbox.tools(manager.active, bindings=manager.tool_bindings(),
-                                       generic_skills=manager.generic_script_skills()))
+                                       generic_skills=manager.generic_script_skills(),
+                                       code_skills=manager.generated_code_skills()))
         return [t for t in tools if self._tool_is_enabled(t["function"]["name"])]
 
     def _skill_prompt_section(self) -> str:

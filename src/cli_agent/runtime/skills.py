@@ -398,12 +398,19 @@ class SkillManager:
                          if self.execution_mode(name) != "bindings_only"
                          and script_tool_name(name) not in self._excluded_tools)
 
+    def generated_code_skills(self) -> frozenset[str]:
+        # A generated script can invoke other installed skill files. Do not
+        # expose that indirect path for a bindings-only skill.
+        return frozenset(name for name in self.active
+                         if self.execution_mode(name) != "bindings_only")
+
     def execution_prompt(self, offered: set[str]) -> str:
         parts = []
         for skill in self.active:
             generic = script_tool_name(skill)
             names = [b.name for b in self.tool_bindings() if b.skill == skill and b.name in offered]
             if generic not in offered and not names:
+                parts.append(f"Skill {skill}: no installed-script execution tool is currently offered. Do not use the legacy shared script tool.")
                 continue
             parts.append(f"Skill {skill}: use only the currently offered execution tools, not the legacy agent__execute_skill_script tool referenced by skill documentation.")
             if generic in offered:

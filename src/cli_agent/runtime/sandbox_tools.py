@@ -147,7 +147,8 @@ class SandboxTools:
         ))
 
     def tools(self, active_skills: dict, *, bindings: tuple[SkillToolBinding, ...] = (),
-              generic_skills: frozenset[str] | None = None) -> list[dict]:
+              generic_skills: frozenset[str] | None = None,
+              code_skills: frozenset[str] | None = None) -> list[dict]:
         if not self.policy.enabled:
             return []
         result = []
@@ -158,7 +159,7 @@ class SandboxTools:
         ) else None
         # A network grant disqualifies the effective skill runtime from generated code.
         offline = {name: runtime for name, runtime in mapped.items()
-                   if not runtime.network_enabled}
+                   if not runtime.network_enabled and (code_skills is None or name in code_skills)}
         if general is not None and general.network_enabled:
             general = None
         def describe_environments(environments, general_runtime=None):
@@ -293,7 +294,8 @@ class SandboxTools:
         else:
             generic = manager.generic_script_skills()
             offered = {t["function"]["name"] for t in self.tools(
-                manager.active, bindings=manager.tool_bindings(), generic_skills=generic)}
+                manager.active, bindings=manager.tool_bindings(), generic_skills=generic,
+                code_skills=manager.generated_code_skills())}
             if name not in offered or (hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(name)):
                 raise SandboxError("Sandbox tool is not authorized.")
             selected = next((skill for skill in generic if script_tool_name(skill) == name), None)
@@ -351,6 +353,8 @@ class SandboxTools:
                     raise SandboxError("No approved runtime for this skill.")
                 if config.network_enabled:
                     raise SandboxError("Generated code is not allowed for network-enabled skills.")
+                if skill not in manager.generated_code_skills():
+                    raise SandboxError("Generated code cannot access a bindings-only skill.")
                 files = snapshot_skill(agent._skills.catalog[skill].root)
             else:
                 if not self.allow_interpreter or not self.policy.code_interpreter:

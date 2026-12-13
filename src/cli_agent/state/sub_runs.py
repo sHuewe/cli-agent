@@ -350,7 +350,8 @@ async def execute_sub_run(
         dynamic = child_skills.tools()
         if child_sandbox is not None:
             dynamic.extend(child_sandbox.tools(child_skills.active, bindings=child_skills.tool_bindings(),
-                                               generic_skills=child_skills.generic_script_skills()))
+                                               generic_skills=child_skills.generic_script_skills(),
+                                               code_skills=child_skills.generated_code_skills()))
         tools.extend(t for t in dynamic if agent._tool_is_enabled(t["function"]["name"]))
     tools = [
         tool for tool in tools if tool["function"]["name"] not in {
