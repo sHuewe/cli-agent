@@ -170,6 +170,8 @@ class EvidenceState(EvidenceOperationsMixin):
         self.context_source_aliases = ContextSourceAliases()
         self._next_source_number = 1
         self.compacted: set[str] = set()
+        # Task-local latest semantic rejection per evidence ID; never a source.
+        self.rejected_evidence_calls: dict[str, str] = {}
         self.pending_error: str | None = None
         # Not part of snapshot(), and never included in model-facing messages.
         # Populated only when dump_llm_context is explicitly enabled.
@@ -307,6 +309,14 @@ class EvidenceState(EvidenceOperationsMixin):
             if ref:
                 self.evidence_source_refs[evidence_id] = ref
         self.refresh_model_tools()
+
+    def note_evidence_validation_result(self, evidence_id: str, rejected_call_id: str | None) -> None:
+        """Hide superseded rejection pairs only; keep sources and diagnostics intact."""
+        previous = self.rejected_evidence_calls.pop(evidence_id, None)
+        if previous is not None:
+            self.compacted.add(previous)
+        if rejected_call_id is not None:
+            self.rejected_evidence_calls[evidence_id] = rejected_call_id
 
     def compact_sources(self, sources: list[dict]) -> None:
         self.compacted.update(source["call_id"] for source in sources

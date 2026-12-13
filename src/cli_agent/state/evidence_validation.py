@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any
 
-from cli_agent.state.evidence_tools import EvidenceInputError
+from cli_agent.state.evidence_tools import EvidenceInputError, EvidenceValidationRejected
 
 LOGGER = logging.getLogger(__name__)
 MAX_VALIDATION_BYTES = 2 * 1024 * 1024
@@ -178,7 +178,7 @@ async def validate_record(agent: Any, state: Any, record: dict) -> None:
                 "Technical retry exhausted; do not rewrite the claim solely because of this error."
             ) from failure
         if result["status"] != "supported":
-            raise EvidenceInputError(result["status"] + ": " + result["reason"])
+            raise EvidenceValidationRejected(result["status"], result["reason"])
         return
 
 
