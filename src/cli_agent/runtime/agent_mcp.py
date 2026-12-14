@@ -552,12 +552,22 @@ class McpLifecycleMixin:
                 purpose="MCP-Server",
             )
             headers = self._http_headers(server_config)
+            # A client with host-specific roots must never be reused for a
+            # different origin, even if a future MCP SDK follows redirects.
+            origin = httpx.URL(server_url)
+
+            async def check_origin(request: httpx.Request) -> None:
+                target = request.url
+                if (target.scheme, target.host, target.port) != (origin.scheme, origin.host, origin.port):
+                    raise ValueError("MCP request attempted to leave the configured origin.")
+
             http_client = await stack.enter_async_context(
                 httpx.AsyncClient(
                     headers=headers,
                     follow_redirects=False,
                     trust_env=False,
-                    verify=create_tls_context(),
+                    verify=create_tls_context(server_url, self.network.tls_trust),
+                    event_hooks={"request": [check_origin]},
                 )
             )
             connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection
