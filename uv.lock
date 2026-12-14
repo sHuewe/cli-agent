@@ -528,76 +528,6 @@ wheels = [
 ]
 
 [[package]]
-name = "cli-agent"
-version = "1.0.0"
-source = { editable = "." }
-dependencies = [
-    { name = "certifi" },
-    { name = "google-re2" },
-    { name = "httpx" },
-    { name = "jsonschema" },
-    { name = "markdown-it-py" },
-    { name = "mcp" },
-    { name = "pandas" },
-    { name = "pypdf" },
-    { name = "pyyaml" },
-    { name = "trafilatura" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "coverage" },
-    { name = "cryptography" },
-    { name = "jinja2" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-]
-rag = [
-    { name = "chromadb" },
-]
-telemetry = [
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc" },
-    { name = "opentelemetry-sdk" },
-]
-web = [
-    { name = "jinja2" },
-    { name = "starlette" },
-    { name = "uvicorn" },
-    { name = "websockets" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "certifi", specifier = ">=2026.10.18" },
-    { name = "chromadb", marker = "extra == 'rag'", specifier = ">=1.3,<2" },
-    { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.10.6,<8" },
-    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=50,<51" },
-    { name = "google-re2", specifier = ">=1.1.20251105,<2" },
-    { name = "httpx", specifier = ">=0.27,<1" },
-    { name = "jinja2", marker = "extra == 'dev'", specifier = ">=3.1.6,<4" },
-    { name = "jinja2", marker = "extra == 'web'", specifier = ">=3.1.6,<4" },
-    { name = "jsonschema", specifier = ">=4.26,<5" },
-    { name = "markdown-it-py", specifier = ">=4.2,<5" },
-    { name = "mcp", specifier = ">=1.30,<2" },
-    { name = "opentelemetry-api", marker = "extra == 'telemetry'", specifier = ">=1.28,<2" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'telemetry'", specifier = ">=1.28,<2" },
-    { name = "opentelemetry-sdk", marker = "extra == 'telemetry'", specifier = ">=1.28,<2" },
-    { name = "pandas", specifier = ">=2.2,<4" },
-    { name = "pypdf", specifier = ">=6.21.4,<7" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3,<10" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1,<2" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6,<8" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "starlette", marker = "extra == 'web'", specifier = ">=1.6,<2" },
-    { name = "trafilatura", specifier = ">=2.2,<3" },
-    { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.35,<1" },
-    { name = "websockets", marker = "extra == 'web'", specifier = ">=17,<18" },
-]
-provides-extras = ["rag", "telemetry", "web", "dev"]
-
-[[package]]
 name = "click"
 version = "8.5.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3062,6 +2992,76 @@ sdist = { url = "https://files.pythonhosted.org/packages/58/15/8b3609fd3830ef7b2
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl", hash = "sha256:7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686", size = 9755, upload-time = "2023-10-24T04:13:38.866Z" },
 ]
+
+[[package]]
+name = "shuewe-cli-agent"
+version = "1.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "certifi" },
+    { name = "google-re2" },
+    { name = "httpx" },
+    { name = "jsonschema" },
+    { name = "markdown-it-py" },
+    { name = "mcp" },
+    { name = "pandas" },
+    { name = "pypdf" },
+    { name = "pyyaml" },
+    { name = "trafilatura" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "coverage" },
+    { name = "cryptography" },
+    { name = "jinja2" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+]
+rag = [
+    { name = "chromadb" },
+]
+telemetry = [
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc" },
+    { name = "opentelemetry-sdk" },
+]
+web = [
+    { name = "jinja2" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+    { name = "websockets" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "certifi", specifier = ">=2026.10.18" },
+    { name = "chromadb", marker = "extra == 'rag'", specifier = ">=1.3,<2" },
+    { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.10.6,<8" },
+    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=50,<51" },
+    { name = "google-re2", specifier = ">=1.1.20251105,<2" },
+    { name = "httpx", specifier = ">=0.27,<1" },
+    { name = "jinja2", marker = "extra == 'dev'", specifier = ">=3.1.6,<4" },
+    { name = "jinja2", marker = "extra == 'web'", specifier = ">=3.1.6,<4" },
+    { name = "jsonschema", specifier = ">=4.26,<5" },
+    { name = "markdown-it-py", specifier = ">=4.2,<5" },
+    { name = "mcp", specifier = ">=1.30,<2" },
+    { name = "opentelemetry-api", marker = "extra == 'telemetry'", specifier = ">=1.28,<2" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'telemetry'", specifier = ">=1.28,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'telemetry'", specifier = ">=1.28,<2" },
+    { name = "pandas", specifier = ">=2.2,<4" },
+    { name = "pypdf", specifier = ">=6.21.4,<7" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3,<10" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1,<2" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6,<8" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "starlette", marker = "extra == 'web'", specifier = ">=1.6,<2" },
+    { name = "trafilatura", specifier = ">=2.2,<3" },
+    { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.35,<1" },
+    { name = "websockets", marker = "extra == 'web'", specifier = ">=17,<18" },
+]
+provides-extras = ["rag", "telemetry", "web", "dev"]
 
 [[package]]
 name = "six"
