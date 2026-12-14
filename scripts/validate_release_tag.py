@@ -9,14 +9,12 @@ from pathlib import Path
 
 
 def validate_release_tag(root: Path, tag: str) -> None:
-    match = re.fullmatch(
-        r"v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:\.rc\.([1-9][0-9]*))?",
+    if re.fullmatch(
+        r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?",
         tag,
-    )
-    if match is None:
-        raise ValueError("Release tag must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH.rc.N.")
-    # PyPI/PEP 440 uses the canonical spelling 1.2.3rcN.
-    version = match[1] + (f"rc{match[2]}" if match[2] is not None else "")
+    ) is None:
+        raise ValueError("Release tag must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCHrcN.")
+    version = tag[1:]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     if project["name"] != "shuewe-cli-agent":
         raise ValueError("Unexpected PyPI distribution name.")
@@ -37,7 +35,7 @@ def validate_release_tag(root: Path, tag: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("Usage: validate_release_tag.py vMAJOR.MINOR.PATCH[.rc.N]")
+        sys.exit("Usage: validate_release_tag.py vMAJOR.MINOR.PATCH[rcN]")
     try:
         validate_release_tag(Path(__file__).resolve().parents[1], sys.argv[1])
     except (ValueError, KeyError, OSError, SyntaxError) as exc:

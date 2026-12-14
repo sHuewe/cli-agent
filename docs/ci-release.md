@@ -147,16 +147,16 @@ the release PR into main. Check the tagged commit before publishing:
 ```sh
 git switch main
 git pull --ff-only
-python scripts/validate_release_tag.py v1.1.0.rc.1
-git tag -a v1.1.0.rc.1 -m "Release candidate 1.1.0rc1"
-git push origin v1.1.0.rc.1
+python scripts/validate_release_tag.py v1.1.0rc1
+git tag -a v1.1.0rc1 -m "Release candidate 1.1.0rc1"
+git push origin v1.1.0rc1
 ```
 
 Only newly created pushed tags matching `vMAJOR.MINOR.PATCH` (stable)
-or `vMAJOR.MINOR.PATCH.rc.N` (release candidate, positive integer N) can
-publish. The RC tag is normalized to the PEP 440 version, e.g.
-`v1.1.0.rc.1` becomes `1.1.0rc1`. The package/module/lock versions must
-use that canonical spelling. Release candidates use the same security gates
+or `vMAJOR.MINOR.PATCHrcN` (release candidate, positive integer N) can
+publish. The Git tag must be exactly `v` followed by the configured version,
+without any version conversion. For example, `v1.1.0rc1` requires
+`1.1.0rc1` in the project, Python module and lockfile. Release candidates use the same security gates
 and main ancestry requirement as stable releases. PyPI marks RCs as
 pre-releases; install an exact candidate version explicitly for testing:
 
@@ -166,7 +166,8 @@ pipx install "shuewe-cli-agent[web]==1.1.0rc1"
 
 For the stable release, first update all three version declarations to
 `1.1.0`, merge into main, then create and push `v1.1.0`.
- The release-check job requires the tagged commit to
+
+The release-check job requires the tagged commit to
 be reachable from main and verifies the distribution name and exact version
 against the project, Python module and lockfile. A mismatch fails the release;
 the workflow does not modify version metadata. Normal pushes, pull requests

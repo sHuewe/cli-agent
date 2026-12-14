@@ -41,12 +41,12 @@ def test_inconsistent_release_metadata(tmp_path, overrides):
 def test_matching_release_candidate_tag(tmp_path, number):
     version = f"2.3.4rc{number}"
     fixture_project(tmp_path, version=version, module_version=version, lock_version=version)
-    validate(tmp_path, f"v2.3.4.rc.{number}")
+    validate(tmp_path, f"v2.3.4rc{number}")
 
 
-@pytest.mark.parametrize("tag", ["v2.3.4", "v2.3.4.rc.2", "v2.3.4.rc.0",
-                                  "v2.3.4.rc.01", "v2.3.4.rc.-1", "v2.3.4rc1",
-                                  "v2.3.4.rc.1\n"])
+@pytest.mark.parametrize("tag", ["v2.3.4", "v2.3.4rc2", "v2.3.4rc0",
+                                  "v2.3.4rc01", "v2.3.4rc-1", "v2.3.4.rc.1",
+                                  "2.3.4rc1", "v2.3.4rc1\n"])
 def test_release_candidate_rejects_mismatched_or_invalid_tag(tmp_path, tag):
     fixture_project(tmp_path, version="2.3.4rc1", module_version="2.3.4rc1",
                     lock_version="2.3.4rc1")
@@ -57,4 +57,4 @@ def test_release_candidate_rejects_mismatched_or_invalid_tag(tmp_path, tag):
 def test_release_candidate_tag_cannot_publish_stable_version(tmp_path):
     fixture_project(tmp_path)
     with pytest.raises(ValueError):
-        validate(tmp_path, "v2.3.4.rc.1")
+        validate(tmp_path, "v2.3.4rc1")
