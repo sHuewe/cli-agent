@@ -64,6 +64,14 @@ Supported Python versions: CPython 3.11–3.14, on Windows x86-64 and Linux
 x86-64/ARM64. These targets have prebuilt wheels for the security-critical
 RE2 dependency. CI also tests Windows and Linux.
 
+For an approved published version from PyPI, install the distribution `shuewe-cli-agent` with pipx:
+
+```powershell
+pipx install "shuewe-cli-agent[web]==1.1.0"
+```
+
+This package name is distinct from the unrelated PyPI package `cli-agent`. All five command names and the Python import package `cli_agent` remain unchanged. If migrating an earlier local `cli-agent` pipx installation, uninstall that distribution before installing the renamed package to avoid conflicting console scripts. The PyPI install command applies once the release has been published.
+
 For an editable local installation on Windows:
 
 ```powershell
@@ -351,7 +359,7 @@ untrusted user/LLM-controlled template source.
 Install the optional web dependencies:
 
 ```powershell
-pipx install "cli-agent[web]"
+pipx install "shuewe-cli-agent[web]"
 ```
 
 Start the UI with:

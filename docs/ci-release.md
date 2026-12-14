@@ -133,50 +133,77 @@ Retention is currently 30 days. An Actions artifact is therefore neither a perma
 The [v1.0.0 GitHub Release](https://github.com/sHuewe/cli-agent/releases/tag/v1.0.0)
 already includes the wheel, source distribution, SBOM and checksums as
 permanent release assets. The Tests workflow itself does not automatically
-create a GitHub Release or publish on tag creation.
+create a GitHub Release. Valid new release tags now trigger PyPI publishing.
 
-## Manual publishing
+## Tag-driven PyPI publishing
 
-The workflow may be started manually through `workflow_dispatch`, with a boolean `publish` parameter defaulting to `false`.
+The PyPI distribution is `shuewe-cli-agent`; the product name, five console
+script names and Python import package `cli_agent` remain unchanged.
 
-The publish job executes only when `publish = true`, the workflow was explicitly started from the `main` branch, and test/package, dependency-audit, consolidated security evidence and provenance jobs passed. A manual run from a feature branch or tag cannot publish production packages.
+Prepare the version in `pyproject.toml`, `src/cli_agent/__init__.py` and
+`uv.lock` (use the pinned uv version to refresh the lock), review and merge
+the release PR into main. Check the tagged commit before publishing:
 
-Publishing additionally uses the GitHub Environment `package-publish`. For production it should be protected in repository settings, e.g. with required reviewers and restrictions to `main`.
-
-The job downloads exactly the Python distributions built in the same workflow and uploads wheel and source distribution using `uv publish`.
-
-Two repository variables are required:
-
-```text
-PYTHON_PUBLISH_URL
-PYTHON_PUBLISH_CHECK_URL
+```sh
+git switch main
+git pull --ff-only
+python scripts/validate_release_tag.py v1.1.0
+git tag -a v1.1.0 -m "Release v1.1.0"
+git push origin v1.1.0
 ```
 
-`PYTHON_PUBLISH_URL` is the package repository upload URL. `PYTHON_PUBLISH_CHECK_URL` is the corresponding index/check URL. `uv publish --check-url` can use it to identify already existing distribution artifacts before upload, allowing a restarted partially successful run to skip uploaded files instead of failing on duplicates.
+Only newly created pushed tags matching the stable `vMAJOR.MINOR.PATCH`
+format can publish. The release-check job requires the tagged commit to
+be reachable from main and verifies the distribution name and exact version
+against the project, Python module and lockfile. A mismatch fails the release;
+the workflow does not modify version metadata. Normal pushes, pull requests
+and manual workflow dispatches build/test without publishing. Do not move
+or reuse release tags. For a failed release, rerun the original workflow
+after resolving external configuration issues; code changes require a new
+version and a new tag.
 
-Authentication supports exactly one of the following alternatives:
+Publishing uses the same-run wheel and sdist and requires successful tests,
+the full compatibility matrix, dependency audits, consolidated security
+evidence and provenance. The PyPI job uses `uv publish --trusted-publishing always`
+with fixed production PyPI URLs. The GitHub environment `package-publish`
+and job-scoped `id-token: write` authorize short-lived OIDC authentication.
+No permanent upload token, username/password or configurable upload URL
+is required. The index check supports retrying already uploaded matching
+artifacts; mismatching immutable files are not overwritten.
 
-```text
-Token:
-PYTHON_PUBLISH_TOKEN
+### One-time external setup
 
-or username/password:
-PYTHON_PUBLISH_USERNAME
-PYTHON_PUBLISH_PASSWORD
-```
+In the PyPI account, create a pending Trusted Publisher (or add a Trusted
+Publisher to the existing project) using:
 
-Token authentication and username/password must **not** both be configured. The workflow enforces this before upload and exports only the selected credentials to `uv publish`.
+| PyPI field | Value |
+| --- | --- |
+| Project name | shuewe-cli-agent |
+| Owner | sHuewe |
+| Repository | cli-agent |
+| Workflow | tests.yml |
+| Environment | package-publish |
 
-Normal pushes and pull requests do not publish packages.
+The pending publisher creates the PyPI project on the first successful upload;
+it is not a reservation. Protect the GitHub environment with deployment tag
+rules permitting only `v*` tags and, where available, required reviewers.
+Protect main and restrict creation, updates and deletion of release tags
+to authorized maintainers using repository rulesets. These settings are
+repository/account operations, not automatically configured by the YAML.
+The tag ancestry check is defense in depth, not a substitute for protected
+refs: a maliciously altered workflow could omit its own checks.
+
+See [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/) and
+[uv publishing](https://docs.astral.sh/uv/guides/package/).
 
 ## Release baseline and outstanding controls
 
 The Tests workflow reproducibly builds candidates from a specific commit,
-and provides a manual, main-only publishing job. Permanent GitHub Release
-assets exist, but automatic tag-based release creation and PyPI Trusted
-Publishing are not implemented by this workflow. Main-branch build provenance
-attestations are generated for the package artifacts; these are not detached
-package signatures.
+and provides a validated, tag-driven PyPI Trusted Publishing job. Permanent
+GitHub Release assets exist, but automatic GitHub Release creation and asset
+attachment are not implemented by this workflow. Main-branch and validated
+release-tag build provenance attestations are generated for the package
+artifacts; these are not detached package signatures.
 Automated Python dependency vulnerability scans are included as described above.
 Do not equate checksums with authenticity or lockfile consistency with a
 vulnerability assessment.
@@ -187,7 +214,7 @@ MCP servers or sandbox images need inventory for the actual deployment.
 The isolated wheel installation check is not a second locked deployment
 environment.
 
-The overall deployment strategy is documented in [deployment.md](deployment.md). A future release chain could follow:
+The overall deployment strategy is documented in [deployment.md](deployment.md). The current release chain (with optional downstream stages) is:
 
 ```text
 Git tag
@@ -196,8 +223,8 @@ Git tag
   -> CycloneDX SBOM
   -> Checksums
   -> Vulnerability scan / approval
-  -> GitHub Release
   -> Publish to Python Package Index
+  -> optional GitHub Release / permanent evidence assets
   -> optional organization-specific MSI / software package
 ```
 
@@ -205,4 +232,4 @@ Git tag
 
 See [security audit evidence](security-audit.md) for the deterministic Windows/Linux security test job (including optimized Python), mandatory Bandit static security gate (zero unresolved findings), redacted Gitleaks scan, pinned action references, consolidated same-run evidence bundle and main-branch artifact attestations. Package publishing requires successful evidence and provenance jobs in addition to the existing gates. The report is not an independent audit; optional Chroma and Docker evidence remain separate.
 
-The Python 3.12–3.14 compatibility matrix runs for PRs and main-branch runs, including manual publishing. A deliberate skip on a non-main push or dispatch is recorded as not required for that ref; it is not accepted on PR or main runs.
+The Python 3.12–3.14 compatibility matrix runs for PRs, main-branch runs and release-tag runs. A deliberate skip on a non-main branch push or dispatch is recorded as not required for that ref; it is not accepted on PR, main or release-tag runs.

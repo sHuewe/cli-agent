@@ -732,7 +732,7 @@ files, upsert chunks, or delete records. Your separate ingestion scripts
 Install the optional `rag` extra (this does not change the default core dependencies):
 
 ```bash
-pip install 'cli-agent[rag]'
+pip install 'shuewe-cli-agent[rag]'
 ```
 
 For the full CLI installation from a source checkout, including Web UI and ChromaDB, use `pipx install '.[web,rag]'`.
