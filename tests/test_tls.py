@@ -231,7 +231,11 @@ async def test_web_redirect_reselects_ca_for_destination(monkeypatch, local_cert
 
     def respond(request):
         if request.url.host == "demo-mcp":
-            return httpx.Response(302, headers={"location": "https://other.example/page"})
+            return httpx.Response(302, headers={
+                "location": "https://other.example/page",
+                "set-cookie": "session=demo; Path=/; Secure",
+            })
+        assert "cookie" not in request.headers
         return httpx.Response(200, headers={"content-type": "text/plain"}, text="Hello from web.")
 
     def client(**kwargs):

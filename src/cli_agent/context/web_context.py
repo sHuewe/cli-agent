@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
 from html.parser import HTMLParser
+from http.cookiejar import CookieJar
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -435,6 +436,10 @@ async def fetch_web_context(
 
     timeout = httpx.Timeout(WEB_REQUEST_TIMEOUT_SECONDS)
 
+    # Keep cookies scoped to this fetch, independently of the per-hop TLS
+    # context. Pass the actual CookieJar (not a copied httpx.Cookies object)
+    # so HTTPX applies normal domain, path, expiry and Secure restrictions.
+    cookies = CookieJar()
     current_url = requested_url
     for redirect_count in range(MAX_WEB_REDIRECTS + 1):
         current_url = _validate_web_url(
@@ -448,6 +453,7 @@ async def fetch_web_context(
             timeout=timeout,
             trust_env=False,
             verify=create_tls_context(current_url, tls_trust),
+            cookies=cookies,
         ) as client:
             async with client.stream(
                 "GET",

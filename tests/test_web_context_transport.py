@@ -38,6 +38,15 @@ class _Handler(BaseHTTPRequestHandler):
                 Content_Type="text/plain; charset=utf-8",
             )
             return
+        if self.path == "/cookie-start":
+            self._send(302, Location="/cookie-final", Set_Cookie="session=demo; Path=/")
+            return
+        if self.path == "/cookie-final":
+            if self.headers.get("Cookie") != "session=demo":
+                self._send(403, b"missing session", Content_Type="text/plain")
+                return
+            self._send(200, b"session accepted", Content_Type="text/plain")
+            return
         if self.path.startswith("/redirect/"):
             number = int(self.path.rsplit("/", 1)[1])
             self._send(302, Location=f"/redirect/{number + 1}")
@@ -79,6 +88,30 @@ def test_fetch_web_context_follows_real_local_redirect() -> None:
     assert context.final_url == f"{base_url}/final"
     assert context.content == "transport test content"
     assert context.truncated is False
+
+
+def test_fetch_web_context_preserves_redirect_cookies_only_within_fetch() -> None:
+    import httpx
+
+    with _http_server() as base_url:
+        context = asyncio.run(
+            fetch_web_context(
+                f"{base_url}/cookie-start",
+                allowed_hosts=("127.0.0.1",),
+            )
+        )
+        assert context.final_url == f"{base_url}/cookie-final"
+        assert context.content == "session accepted"
+
+        # Independent fetches must not inherit the previous session cookie.
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            asyncio.run(
+                fetch_web_context(
+                    f"{base_url}/cookie-final",
+                    allowed_hosts=("127.0.0.1",),
+                )
+            )
+        assert exc_info.value.response.status_code == 403
 
 
 def test_fetch_web_context_revalidates_redirect_target() -> None:
