@@ -67,10 +67,10 @@ RE2 dependency. CI also tests Windows and Linux.
 For an approved published version from PyPI, install the distribution `shuewe-cli-agent` with pipx:
 
 ```powershell
-pipx install "shuewe-cli-agent[web]==1.1.0"
+pipx install "shuewe-cli-agent[web]==1.1.0rc1"
 ```
 
-This package name is distinct from the unrelated PyPI package `cli-agent`. All five command names and the Python import package `cli_agent` remain unchanged. If migrating an earlier local `cli-agent` pipx installation, uninstall that distribution before installing the renamed package to avoid conflicting console scripts. The PyPI install command applies once the release has been published.
+This package name is distinct from the unrelated PyPI package `cli-agent`. All five command names and the Python import package `cli_agent` remain unchanged. If migrating an earlier local `cli-agent` pipx installation, uninstall that distribution before installing the renamed package to avoid conflicting console scripts. The example pins the release candidate for testing and applies once it has been published. For production, select an approved stable version.
 
 For an editable local installation on Windows:
 
