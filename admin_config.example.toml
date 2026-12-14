@@ -134,12 +134,21 @@ enabled = false
 # javascript = "/usr/bin/node"
 # bash = "/bin/bash"
 
-# Optional metadata-only security audit stream (independent of telemetry/logging).
+# Metadata-only security audit stream (independent of telemetry/logging).
 # Collect stderr in a protected enterprise sink; local output is not tamper-proof.
 # revision is a non-secret deployment policy identifier, not a content hash.
-# [security_audit]
+[security_audit]
+enabled = true
+revision = "default"
+#
+# Optional independent remote export; requires security_audit.enabled = true.
+# [security_audit.remote]
 # enabled = true
-# revision = "policy-2026-01"
+# protocol = "otlp-http" # OTLP/HTTP JSON encoding
+# endpoint = "https://collector.example.org:4318/v1/logs"
+# timeout_seconds = 3
+# ca_file = "/etc/cli-agent/collector-ca.pem" # optional, absolute path
+# token_env = "SECURITY_LOG_TOKEN" # optional, raw bearer token from environment
 
 # Optional mandatory minimum for explicit model output labeling.
 # User/CLI/Flow choices cannot reduce this minimum. Default: none.

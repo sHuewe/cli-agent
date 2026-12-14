@@ -60,3 +60,27 @@ def test_audit_write_failure_is_counted_without_repeating_operation(monkeypatch,
     assert record["previous_write_failures"] == 1
     assert record["sequence"] == 2
     assert audit.write_failures == 0
+
+
+def test_distributed_admin_config_enables_local_audit_only():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    policy = load_admin_config(root / "admin_config.example.toml")
+    assert policy.security_audit_enabled is True
+    assert policy.security_audit_remote.enabled is False
+    assert policy.security_audit_remote.endpoint == ""
+
+
+def test_windows_admin_setup_enables_local_audit_only():
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts" / "setup-admin-config.ps1").read_text(encoding="utf-8")
+    template = script.split('$content = @"', 1)[1].split('"@', 1)[0]
+    for name in ("modelHosts", "mcpAllowedHosts", "webAllowedHosts"):
+        template = template.replace(f"$(Toml-Array ${name})", "[]")
+    policy = tomllib.loads(template)
+    assert policy["security_audit"]["enabled"] is True
+    assert "remote" not in policy["security_audit"]

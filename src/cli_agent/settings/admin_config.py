@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from cli_agent.security.audit_remote import RemoteAuditConfig, parse_remote_audit_config
 from cli_agent.settings.sandbox_config import SandboxConfig, parse_sandbox_config
 from cli_agent.security.mcp_contracts import validate_tool_contract_fingerprint
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig
@@ -136,6 +137,7 @@ class AdminConfig:
     telemetry_enabled: bool = False
     security_audit_enabled: bool = False
     security_audit_revision: str = "unspecified"
+    security_audit_remote: RemoteAuditConfig = RemoteAuditConfig()
     minimum_output_ai_label: str = "none"
 
 
@@ -395,15 +397,18 @@ def _parse_telemetry_policy(values: Any) -> bool:
     return enabled
 
 
-def _parse_security_audit_policy(values: Any) -> tuple[bool, str]:
+def _parse_security_audit_policy(values: Any) -> tuple[bool, str, RemoteAuditConfig]:
     from cli_agent.security.audit import validate_audit_revision
 
-    if not isinstance(values, dict) or set(values) - {"enabled", "revision"}:
-        raise ValueError("[security_audit] in admin_config.toml must contain only enabled and revision.")
+    if not isinstance(values, dict) or set(values) - {"enabled", "revision", "remote"}:
+        raise ValueError("[security_audit] in admin_config.toml must contain only enabled, revision and remote.")
     enabled = values.get("enabled", False)
     if type(enabled) is not bool:
         raise ValueError("Admin security_audit.enabled must be a boolean.")
-    return enabled, validate_audit_revision(values.get("revision", "unspecified"))
+    remote = parse_remote_audit_config(values.get("remote", {}))
+    if remote.enabled and not enabled:
+        raise ValueError("Admin security_audit.remote requires security_audit.enabled.")
+    return enabled, validate_audit_revision(values.get("revision", "unspecified")), remote
 
 
 def load_admin_config(path: Path | None = None) -> AdminConfig:
@@ -473,7 +478,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         raise ValueError("[[mcp.trusted_servers]].name darf nicht doppelt vorkommen.")
 
     from cli_agent.settings.output_labels import parse_output_policy
-    audit_enabled, audit_revision = _parse_security_audit_policy(values.get("security_audit", {}))
+    audit_enabled, audit_revision, audit_remote = _parse_security_audit_policy(values.get("security_audit", {}))
     return AdminConfig(
         network=network,
         model_credentials=model_credentials,
@@ -483,5 +488,6 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         telemetry_enabled=_parse_telemetry_policy(values.get("telemetry", {})),
         security_audit_enabled=audit_enabled,
         security_audit_revision=audit_revision,
+        security_audit_remote=audit_remote,
         minimum_output_ai_label=parse_output_policy(values.get("output", {}), "minimum_ai_label"),
     )
