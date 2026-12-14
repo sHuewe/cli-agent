@@ -140,6 +140,15 @@ enabled = false
 # [security_audit]
 # enabled = true
 # revision = "policy-2026-01"
+#
+# Optional independent remote export; requires security_audit.enabled = true.
+# [security_audit.remote]
+# enabled = true
+# protocol = "otlp-http" # OTLP/HTTP JSON encoding
+# endpoint = "https://collector.example.org:4318/v1/logs"
+# timeout_seconds = 3
+# ca_file = "/etc/cli-agent/collector-ca.pem" # optional, absolute path
+# token_env = "SECURITY_LOG_TOKEN" # optional, raw bearer token from environment
 
 # Optional mandatory minimum for explicit model output labeling.
 # User/CLI/Flow choices cannot reduce this minimum. Default: none.

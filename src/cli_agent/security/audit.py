@@ -12,6 +12,8 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
+from cli_agent.security.audit_remote import RemoteAuditConfig, remote_audit_sink
+
 _LOCK = threading.Lock()
 _EVENTS = {
     "policy_active", "mcp_connection", "mcp_contract", "tool_rejected",
@@ -31,14 +33,24 @@ def validate_audit_revision(value: object) -> str:
     return value
 
 
+class StderrAuditSink:
+    def emit(self, line: str) -> None:
+        written = sys.stderr.write(line)
+        if written != len(line):
+            raise OSError("Incomplete audit record")
+        sys.stderr.flush()
+
+
 class SecurityAudit:
     """One runtime instance; only fixed events and bounded metadata are emitted."""
 
-    def __init__(self, revision: str) -> None:
+    def __init__(self, revision: str, remote: RemoteAuditConfig | None = None) -> None:
         self.revision = validate_audit_revision(revision)
         self.session = uuid.uuid4().hex
         self.sequence = 0
         self.write_failures = 0
+        self._local_sink = StderrAuditSink()
+        self._remote_sink = remote_audit_sink(remote)
 
     def emit(self, event: str, outcome: str, *, identifier: str | None = None) -> None:
         if event not in _EVENTS or outcome not in _OUTCOMES:
@@ -65,18 +77,17 @@ class SecurityAudit:
                 record["previous_write_failures"] = self.write_failures
             # A single bounded JSON line. No arguments, results, paths, URLs,
             # exceptions, credentials or user identities are serialized.
+            line = json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n"
             try:
-                line = json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n"
-                written = sys.stderr.write(line)
-                if written != len(line):
-                    raise OSError("Incomplete audit record")
-                sys.stderr.flush()
+                self._local_sink.emit(line)
             except Exception:
                 # The process cannot guarantee stderr delivery. Do not retry
                 # or change a tool's outcome after it may have had side effects.
                 self.write_failures += 1
             else:
                 self.write_failures = 0
+            if self._remote_sink is not None:
+                self._remote_sink.emit(line)
 
 
 def record_security_event(owner: object, event: str, outcome: str, *, identifier: str | None = None) -> None:

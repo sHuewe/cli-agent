@@ -17,7 +17,8 @@ bounded JSON lines to stderr with timestamp, random runtime correlation ID,
 sequence number, policy revision, event/outcome and an optional SHA-256 of
 a registered server/tool identifier. Unknown model-generated names are
 omitted. Hashes of registered identifiers provide correlation, not secrecy.
-The stream is independent of ordinary diagnostic logging and OpenTelemetry.
+The stream is independent of ordinary diagnostic logging and OpenTelemetry tracing.
+An optional administrator-only OTLP/HTTP JSON sink exports the same records.
 
 Events cover MCP connection outcomes, contract drift, admin/session/callback
 approval decisions, dispatch and result status, and selected rejected tool
@@ -37,6 +38,88 @@ failure is counted and reported on a subsequent successful record, if any;
 no delivery or complete accounting guarantee is made. Do not enable until
 the recipient, handling of ordinary stderr and data classification are reviewed.
 Do not place the revision label or source in the public deployment repo.
+
+## Optional remote security audit sink
+
+To additionally export the same JSON audit records to an OTLP/HTTP receiver,
+set the following in the protected machine-wide admin configuration:
+
+```toml
+[security_audit]
+enabled = true
+revision = "policy-2026-01"
+
+[security_audit.remote]
+enabled = true
+protocol = "otlp-http"
+endpoint = "https://collector.example.org:4318/v1/logs"
+timeout_seconds = 3
+# ca_file = "/etc/cli-agent/collector-ca.pem"
+# token_env = "SECURITY_LOG_TOKEN"
+```
+
+The endpoint is a complete HTTPS URL. The transport uses the standardized
+OTLP/HTTP JSON ExportLogsServiceRequest format (not arbitrary REST JSON);
+the original compact audit JSON is the log body and its timestamp is mapped
+to OTLP timeUnixNano. The static service name is cli-agent and the scope is
+cli-agent.security-audit. The receiving collector must accept OTLP/HTTP JSON.
+No tracing extra is needed; the existing HTTPX dependency is used. Tracing
+configuration and OTEL_* variables do not affect this sink.
+
+TLS verification is mandatory (TLS 1.2 minimum, default certifi trust roots).
+An optional administrator-selected absolute CA file adds enterprise trust
+roots; protect that file too. Redirects, proxy environment settings and
+environment-derived CA settings are not honored. Optional token_env names
+a process environment variable containing a raw bearer token, not a header
+or a secret stored in TOML. Missing or invalid configured credentials and
+unreadable CA files fail initialization. Keep credentials under deployment
+control; the token is not emitted in audit events.
+
+The exporter is disabled by default and independent of user/project logging
+and tracing. Remote activation requires the security audit to be enabled.
+It preserves local stderr output even on remote failures. A bounded
+256-record in-memory queue is shared per effective remote configuration;
+a daemon worker exports batches of up to 32. Queue insertion does not wait
+for network I/O. Failed/partially rejected batches are counted, not retried;
+overflow drops new remote records. Warnings are metadata-only, and dropped
+records are reported at orderly process exit. Transport timeouts apply to
+HTTP operations, not a guaranteed wall-clock deadline. Normal process exit
+attempts a bounded three-second flush; abrupt termination or a slow receiver
+can lose records. No persistent queue or exactly-once delivery is provided.
+Restart processes after policy changes. Monitor collector ingestion and
+sequence gaps; the remote stream is not a tamper-resistant host audit log.
+
+### Collector integration example
+
+An administrator can run an OpenTelemetry Collector configured with an
+OTLP HTTPS receiver and a log pipeline. For a test deployment only, a
+minimal collector configuration (certificate and key must be provisioned,
+and the ingestion port restricted to approved clients):
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        tls:
+          cert_file: /etc/otel/tls/collector.crt
+          key_file: /etc/otel/tls/collector.key
+exporters:
+  debug:
+    verbosity: basic
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+Replace the debug exporter in production with the enterprise-approved sink,
+configure authentication, access controls, retention and monitoring, and
+validate ingestion of security audit events. The collector can transform
+or forward these events to the enterprise logging system without changing
+cli-agent. The original stderr stream also remains an integration option.
 
 ## Deterministic adversarial regression suite
 

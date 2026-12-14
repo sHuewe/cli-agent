@@ -753,7 +753,9 @@ def prepare_agent(
     if getattr(policy, "security_audit_enabled", False) is True:
         from cli_agent.security.audit import SecurityAudit
 
-        agent._security_audit = SecurityAudit(policy.security_audit_revision)
+        agent._security_audit = SecurityAudit(
+            policy.security_audit_revision, getattr(policy, "security_audit_remote", None),
+        )
         agent._security_audit.emit("policy_active", "active")
     return PreparedAgent(
         agent=agent,
