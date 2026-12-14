@@ -17,9 +17,9 @@ from cli_agent.workflows.flow import load_flow, run_flow, validate_flow
 
 
 def configure(target, workspace, *, mode="sidecar", response_format="text", model="model-a",
-              protected=()):
+              protected=(), position="end"):
     target.configure_ai_label(workspace, mode=mode, model=model, provider="openai",
-                              response_format=response_format, protected_paths=protected)
+                              response_format=response_format, protected_paths=protected, position=position)
     return target
 
 
@@ -50,7 +50,7 @@ def test_output_formats(tmp_path, filename, mode, format_, inline):
     raw = target.path.read_bytes()
     if inline:
         assert b"AI-generated content" in raw and b"router/model:1" in raw
-        assert raw.endswith(answer.encode())
+        assert raw.startswith(answer.encode())
     else:
         assert raw == answer.encode()
     if mode == "none":
@@ -256,3 +256,83 @@ def test_inline_escapes_markup_in_configured_model_id(tmp_path):
     text = target.path.read_text(encoding="utf-8")
     assert "<tag>" not in text and "model%60%3Ctag%3E" in text
     check_sidecar(target.path, model)
+
+
+def test_restrictive_admin_default_and_position_default(tmp_path):
+    missing = tmp_path / "missing.toml"
+    assert AdminConfig().minimum_output_ai_label == "inline"
+    assert load_admin_config(missing).minimum_output_ai_label == "inline"
+    admin = tmp_path / "admin.toml"
+    admin.write_text("[network]\n", encoding="utf-8")
+    assert load_admin_config(admin).minimum_output_ai_label == "inline"
+    admin.write_text('[output]\nminimum_ai_label = "none"\n', encoding="utf-8")
+    assert load_admin_config(admin).minimum_output_ai_label == "none"
+    assert AppConfig().output_ai_label_position == "end"
+
+
+@pytest.mark.parametrize("position", ["start", "end"])
+def test_markdown_frontmatter_preserved_and_hash_matches(tmp_path, position):
+    text = '\ufeff---\ntitle: example\n---\n# Example\n\nBody\n'
+    output = tmp_path / "concept.md"
+    target = configure(
+        prepare_output_target(tmp_path, output, overwrite=False), tmp_path,
+        mode="inline", position=position,
+    )
+    target.write_text(text)
+    raw = output.read_text(encoding="utf-8")
+    assert raw.startswith('\ufeff---\ntitle: example\n---\n')
+    assert raw.count("AI-generated content") == 1
+    if position == "end":
+        assert raw.startswith(text)
+        assert raw.index("# Example") < raw.index("AI-generated content")
+    else:
+        assert raw.index("AI-generated content") < raw.index("# Example")
+    check_sidecar(output, "model-a")
+
+
+def test_position_user_project_and_invalid_values(tmp_path):
+    from cli_agent.settings.output_labels import effective_position
+
+    user = tmp_path / "config.toml"
+    user.write_text('[output]\nai_label_position = "start"\n', encoding="utf-8")
+    assert load_config(user).output_ai_label_position == "start"
+    project = tmp_path / ".cli-agent"
+    project.mkdir()
+    (project / "project.toml").write_text('[output]\nai_label_position = "end"\n', encoding="utf-8")
+    assert load_config(user, workspace=tmp_path).output_ai_label_position == "end"
+    assert effective_position("end", "start") == "start"
+    with pytest.raises(ValueError):
+        effective_position("end", "invalid")
+    user.write_text('[output]\nai_label_position = "invalid"\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(user)
+
+
+@pytest.mark.parametrize("position", [None, "start", "end"])
+def test_explicit_output_position_with_enforced_inline(tmp_path, position):
+    result = asyncio.run(run_once(OneShotRunOptions(
+        workspace=tmp_path, prompt="generate", output=Path("result.md"),
+        ai_label="none", ai_label_position=position,
+    ), dependencies=dependencies([], minimum="inline")))
+    output = tmp_path / "result.md"
+    text = output.read_text(encoding="utf-8")
+    assert result.answer == '{"count":42}'
+    if position == "start":
+        assert text.startswith("> **AI-generated content**")
+    else:
+        assert text.startswith(result.answer)
+    check_sidecar(output, "default-model")
+
+
+def test_flow_position_override_with_admin_minimum(tmp_path):
+    source = flow_source(tmp_path)
+    source.write_text(source.read_text().replace(
+        'output = "report.json"\nresponse_format = "json"\nai_label = "inline"',
+        'output = "report.md"\nresponse_format = "text"\nai_label = "none"\nai_label_position = "start"'),
+        encoding="utf-8")
+    deps = dependencies([], minimum="inline")
+    flow = load_flow(source, workspace=tmp_path)
+    asyncio.run(run_flow(flow, workspace=tmp_path, dependencies=deps))
+    output = tmp_path / "report.md"
+    assert output.read_text(encoding="utf-8").startswith("> **AI-generated content**")
+    check_sidecar(output, "final-model")
