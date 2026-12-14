@@ -54,15 +54,17 @@ class OutputTarget:
     path: Path
     allow_initial_overwrite: bool
     _written: bool = field(default=False, init=False, repr=False)
-    _label: tuple[str, str, str, str] | None = field(default=None, init=False, repr=False)
+    _label: tuple[str, str, str, str, str] | None = field(default=None, init=False, repr=False)
     _sidecar: OutputTarget | None = field(default=None, init=False, repr=False)
     _label_workspace: Path | None = field(default=None, init=False, repr=False)
 
     def configure_ai_label(self, workspace: Path, *, mode: str, model: str,
                            provider: str, response_format: str,
-                           protected_paths: Iterable[Path] = ()) -> None:
-        from cli_agent.settings.output_labels import is_sidecar, sidecar_path, validate_identity, validate_mode
+                           protected_paths: Iterable[Path] = (),
+                           position: str = "end") -> None:
+        from cli_agent.settings.output_labels import is_sidecar, sidecar_path, validate_identity, validate_mode, validate_position
         mode = validate_mode(mode)
+        position = validate_position(position)
         if mode == "none":
             self._label = None
             self._sidecar = None
@@ -76,7 +78,7 @@ class OutputTarget:
                     or (companion.exists() and protected.exists() and companion.samefile(protected))):
                 raise ValueError("AI output metadata conflicts with a protected input.")
         self._sidecar = prepare_ai_sidecar(workspace, self.path, overwrite=self.allow_initial_overwrite or self._written)
-        self._label = (mode, model, provider, response_format)
+        self._label = (mode, model, provider, response_format, position)
         self._label_workspace = workspace
 
     @property
@@ -86,7 +88,7 @@ class OutputTarget:
     def write_text(self, text: str) -> None:
         if self._label is not None:
             from cli_agent.settings.output_labels import metadata, render_output
-            mode, model, provider, response_format = self._label
+            mode, model, provider, response_format, position = self._label
             if self._label_workspace is None:
                 raise RuntimeError("Missing AI label workspace.")
             # Recheck ownership and path safety before writing; no unrelated
@@ -94,7 +96,7 @@ class OutputTarget:
             companion = prepare_ai_sidecar(self._label_workspace, self.path,
                                            overwrite=self.allow_initial_overwrite or self._written)
             text = render_output(text, self.path, mode=mode, response_format=response_format,
-                                 model=model, provider=provider)
+                                 model=model, provider=provider, position=position)
             evidence = metadata(text, model=model, provider=provider)
             self._write_text(text)
             companion._write_text(evidence)

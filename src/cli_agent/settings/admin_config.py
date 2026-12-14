@@ -138,7 +138,7 @@ class AdminConfig:
     security_audit_enabled: bool = False
     security_audit_revision: str = "unspecified"
     security_audit_remote: RemoteAuditConfig = RemoteAuditConfig()
-    minimum_output_ai_label: str = "none"
+    minimum_output_ai_label: str = "inline"
 
 
 def default_admin_config_file() -> Path:
