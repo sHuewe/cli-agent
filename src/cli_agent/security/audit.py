@@ -11,6 +11,7 @@ import sys
 import threading
 import uuid
 from datetime import datetime, timezone
+from typing import Protocol
 
 from cli_agent.security.audit_remote import RemoteAuditConfig, remote_audit_sink
 
@@ -33,6 +34,10 @@ def validate_audit_revision(value: object) -> str:
     return value
 
 
+class SecurityAuditSink(Protocol):
+    def emit(self, line: str) -> None: ...
+
+
 class StderrAuditSink:
     def emit(self, line: str) -> None:
         written = sys.stderr.write(line)
@@ -49,8 +54,8 @@ class SecurityAudit:
         self.session = uuid.uuid4().hex
         self.sequence = 0
         self.write_failures = 0
-        self._local_sink = StderrAuditSink()
-        self._remote_sink = remote_audit_sink(remote)
+        self._local_sink: SecurityAuditSink = StderrAuditSink()
+        self._remote_sink: SecurityAuditSink | None = remote_audit_sink(remote)
 
     def emit(self, event: str, outcome: str, *, identifier: str | None = None) -> None:
         if event not in _EVENTS or outcome not in _OUTCOMES:

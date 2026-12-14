@@ -159,3 +159,97 @@ def test_missing_configured_token_fails_initialization(monkeypatch):
     config = RemoteAuditConfig(enabled=True, endpoint=ENDPOINT, token_env="TEST_AUDIT_TOKEN")
     with pytest.raises(ValueError, match="bearer token"):
         OtlpAuditSink(config)
+
+
+def test_remote_still_receives_record_when_stderr_fails(monkeypatch):
+    import sys
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return _response(request)
+
+    class BrokenStream:
+        def write(self, line):
+            raise OSError("synthetic write failure")
+
+    sink = _sink(monkeypatch, handler)
+    monkeypatch.setattr("cli_agent.security.audit.remote_audit_sink", lambda _: sink)
+    try:
+        audit = SecurityAudit("test")
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stderr", BrokenStream())
+            audit.emit("policy_active", "active")
+        assert sink.close()
+    finally:
+        sink.close()
+    assert audit.write_failures == 1
+    assert len(requests) == 1 and sink.failed == 0
+
+
+def test_otlp_https_receiver_with_explicit_ca(tmp_path):
+    """Real loopback TLS/HTTP transport, using a temporary self-signed test CA."""
+    import shutil
+    import ssl
+    import subprocess
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("OpenSSL command is required to generate temporary TLS test material")
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    subprocess.run([
+        openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(key), "-out", str(cert), "-days", "1",
+        "-subj", "/CN=127.0.0.1",
+        "-addext", "subjectAltName=IP:127.0.0.1",
+    ], check=True, capture_output=True, timeout=30)
+    received = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, json.loads(data)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"https://127.0.0.1:{server.server_port}/v1/logs"
+    line = '{"timestamp":"2026-01-01T00:00:00+00:00"}'
+    try:
+        untrusted = OtlpAuditSink(RemoteAuditConfig(enabled=True, endpoint=endpoint))
+        try:
+            untrusted.emit(line)
+            assert untrusted.close(timeout=5)
+            assert untrusted.failed == 1
+            assert not received
+        finally:
+            untrusted.close()
+        trusted = OtlpAuditSink(RemoteAuditConfig(
+            enabled=True, endpoint=endpoint, ca_file=str(cert),
+        ))
+        try:
+            trusted.emit(line)
+            assert trusted.close(timeout=5)
+            assert trusted.failed == 0
+            assert received[0][0] == "/v1/logs"
+            assert received[0][1]["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"]["stringValue"] == line
+        finally:
+            trusted.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

@@ -81,8 +81,8 @@ It preserves local stderr output even on remote failures. A bounded
 256-record in-memory queue is shared per effective remote configuration;
 a daemon worker exports batches of up to 32. Queue insertion does not wait
 for network I/O. Failed/partially rejected batches are counted, not retried;
-overflow drops new remote records. Warnings are metadata-only, and dropped
-records are reported at orderly process exit. Transport timeouts apply to
+overflow drops new remote records. Warnings are metadata-only; queue drops are reported by the worker and
+remaining drops at orderly process exit. Transport timeouts apply to
 HTTP operations, not a guaranteed wall-clock deadline. Normal process exit
 attempts a bounded three-second flush; abrupt termination or a slow receiver
 can lose records. No persistent queue or exactly-once delivery is provided.

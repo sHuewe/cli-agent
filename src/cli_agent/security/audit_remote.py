@@ -145,6 +145,7 @@ class OtlpAuditSink:
         self._stop = threading.Event()
         self._state_lock = threading.Lock()
         self.dropped = 0
+        self._reported_dropped = 0
         self.failed = 0
         self._worker = threading.Thread(
             target=self._run, name="cli-agent-security-audit", daemon=True,
@@ -159,8 +160,16 @@ class OtlpAuditSink:
                     self._queue.put_nowait(line)
                     return
                 except queue.Full:
-                    pass
+                    self.dropped += 1
+                    return
             self.dropped += 1
+
+    def report_drops(self) -> None:
+        with self._state_lock:
+            count = self.dropped - self._reported_dropped
+            self._reported_dropped = self.dropped
+        if count:
+            logger.warning("Security audit remote queue dropped %d record(s).", count)
 
     def _send(self, records: list[str]) -> int:
         # The response is untrusted. Do not retain or log its body or error text.
@@ -216,6 +225,7 @@ class OtlpAuditSink:
                     logger.warning("Security audit remote delivery failed for %d record(s).", failed)
                 for _ in batch:
                     self._queue.task_done()
+                self.report_drops()
         finally:
             self._client.close()
 
@@ -256,8 +266,7 @@ def _shutdown() -> None:
     for sink in sinks:
         if not sink.wait(deadline - time.monotonic()):
             logger.warning("Security audit remote shutdown timed out; records may be lost.")
-        if sink.dropped:
-            logger.warning("Security audit remote queue dropped %d record(s).", sink.dropped)
+        sink.report_drops()
 
 
 atexit.register(_shutdown)
