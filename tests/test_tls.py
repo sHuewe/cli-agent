@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from cli_agent.security.tls import create_tls_context
+from cli_agent.security.tls import TlsTrustRule, create_tls_context
 
 
 @pytest.fixture
@@ -140,3 +140,110 @@ def test_wrong_hostname_rejected(monkeypatch, local_certificate):
             server_context(local_certificate, ssl.TLSVersion.TLSv1_2),
             hostname="other.example",
         )
+
+
+@pytest.mark.parametrize("include_defaults", [True, False])
+def test_custom_ca_is_only_trusted_for_configured_host(local_certificate, include_defaults):
+    cert, _ = local_certificate
+    rule = TlsTrustRule("LOCALHOST.", str(cert), include_defaults)
+    server = server_context(local_certificate, ssl.TLSVersion.TLSv1_2)
+    ctx = create_tls_context("https://localhost:8001/mcp", (rule,))
+    assert ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert handshake(ctx, server) == "TLSv1.2"
+    assert ctx.cert_store_stats()["x509_ca"] == (
+        create_tls_context().cert_store_stats()["x509_ca"] + 1 if include_defaults else 1
+    )
+    for other in ("other.example", "localhost.evil.example", "127.0.0.1"):
+        with pytest.raises(ssl.SSLCertVerificationError):
+            handshake(create_tls_context(f"https://{other}", (rule,)), server)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        handshake(ctx, server, hostname="other.example")
+    with pytest.raises(ssl.SSLCertVerificationError):
+        handshake(create_tls_context("http://localhost", (rule,)), server)
+
+
+def test_ca_snapshot_is_stable_until_policy_reload(local_certificate):
+    cert, _ = local_certificate
+    rule = TlsTrustRule("localhost", str(cert), False)
+    cert_path, key_path = local_certificate
+    server = server_context((cert_path, key_path), ssl.TLSVersion.TLSv1_2)
+    cert.unlink()
+    assert handshake(create_tls_context("https://localhost", (rule,)), server) == "TLSv1.2"
+    with pytest.raises(ValueError, match="Cannot load TLS trust CA"):
+        TlsTrustRule("localhost", str(cert), False)
+
+
+@pytest.mark.parametrize("host", ["*.example.org", "https://example.org", "example.org:443", "", "a/b"])
+def test_invalid_tls_trust_host(local_certificate, host):
+    with pytest.raises(ValueError, match="exact hostname"):
+        TlsTrustRule(host, str(local_certificate[0]))
+
+
+def test_invalid_ca_material(tmp_path):
+    path = tmp_path / "invalid.pem"
+    path.write_text("not a certificate", encoding="ascii")
+    with pytest.raises(ValueError, match="Cannot load TLS trust CA"):
+        TlsTrustRule("localhost", str(path))
+    with pytest.raises(ValueError, match="absolute path"):
+        TlsTrustRule("localhost", "relative.pem")
+    with pytest.raises(ValueError, match="boolean"):
+        TlsTrustRule("localhost", str(path), "false")
+
+
+def test_admin_tls_trust_policy(tmp_path, local_certificate):
+    import json
+    from cli_agent.settings.admin_config import load_admin_config
+
+    config = tmp_path / "admin.toml"
+    entry = (
+        '[[network.tls_trust]]\n'
+        'host = "demo-mcp"\n'
+        f'ca_file = {json.dumps(str(local_certificate[0]))}\n'
+        'include_default_cas = false\n'
+    )
+    prefix = '[network]\nmcp_allowed_hosts = ["demo-mcp"]\n'
+    config.write_text(prefix + entry, encoding="utf-8")
+    network = load_admin_config(config).network
+    assert len(network.tls_trust) == 1
+    assert network.tls_trust[0].host == "demo-mcp"
+    assert not network.tls_trust[0].include_default_cas
+    config.write_text(prefix + entry + entry, encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate"):
+        load_admin_config(config)
+    config.write_text('[network]\n' + entry, encoding="utf-8")
+    with pytest.raises(ValueError, match="allowlist"):
+        load_admin_config(config)
+    config.write_text(prefix + entry + 'unknown = true\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid"):
+        load_admin_config(config)
+
+
+@pytest.mark.asyncio
+async def test_web_redirect_reselects_ca_for_destination(monkeypatch, local_certificate):
+    import httpx
+    from cli_agent.context import web_context
+
+    cert, _ = local_certificate
+    rule = TlsTrustRule("demo-mcp", str(cert), False)
+    seen = []
+    real_client = httpx.AsyncClient
+
+    def respond(request):
+        if request.url.host == "demo-mcp":
+            return httpx.Response(302, headers={"location": "https://other.example/page"})
+        return httpx.Response(200, headers={"content-type": "text/plain"}, text="Hello from web.")
+
+    def client(**kwargs):
+        seen.append(kwargs["verify"].cert_store_stats()["x509_ca"])
+        assert kwargs["trust_env"] is False
+        return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(web_context.httpx, "AsyncClient", client)
+    result = await web_context.fetch_web_context(
+        "https://demo-mcp/start",
+        allowed_hosts=("demo-mcp", "other.example"),
+        tls_trust=(rule,),
+    )
+    assert result.final_url == "https://other.example/page"
+    assert seen == [1, create_tls_context().cert_store_stats()["x509_ca"]]
