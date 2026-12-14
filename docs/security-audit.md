@@ -10,8 +10,10 @@ enabled = true
 revision = "approved-policy-2026-01"
 ```
 
-The default is disabled. User/project logging or telemetry settings do not
-enable the stream. The administrative revision is a non-secret operator
+The distributed admin example and Windows setup script enable the local
+stream by default, without configuring remote export. If no admin policy
+or security_audit section exists, the runtime default remains disabled.
+User/project logging or telemetry settings do not enable the stream. The administrative revision is a non-secret operator
 label, not proof of the effective policy content. Prepared runtimes emit
 bounded JSON lines to stderr with timestamp, random runtime correlation ID,
 sequence number, policy revision, event/outcome and an optional SHA-256 of
@@ -35,8 +37,8 @@ stderr, stop the process, or use other applications. A deployment owner must
 collect the stream through a trusted host/collector, restrict access, define
 retention, monitor ingestion failures and review privileged events. A write
 failure is counted and reported on a subsequent successful record, if any;
-no delivery or complete accounting guarantee is made. Do not enable until
-the recipient, handling of ordinary stderr and data classification are reviewed.
+no delivery or complete accounting guarantee is made. Review the recipient,
+handling of ordinary stderr and data classification before deployment.
 Do not place the revision label or source in the public deployment repo.
 
 ## Optional remote security audit sink
