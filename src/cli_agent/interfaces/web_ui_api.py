@@ -7,6 +7,19 @@ API_APP_JS = files("cli_agent.interfaces").joinpath("static", "app.js").read_tex
 API_I18N_JS = files("cli_agent.interfaces").joinpath("static", "i18n.js").read_text(encoding="utf-8")
 
 
+def _bind_web_ui_socket(sock, host: str, port: int) -> None:
+    import os
+    import socket
+
+    # POSIX permits reusing a port with connections in TIME_WAIT without
+    # sharing an active listening socket. Windows SO_REUSEADDR has different
+    # semantics and can permit overlapping binds, so retain its default.
+    if os.name == "posix":
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen(128)
+    sock.setblocking(False)
+
 
 async def run_web_ui_via_api(
     *,
@@ -138,9 +151,8 @@ async def run_web_ui_via_api(
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind((API_HOST, 0))
-        sock.listen(128)
-        sock.setblocking(False)
+        requested_port = getattr(args, "web_ui_port", None)
+        _bind_web_ui_socket(sock, API_HOST, 0 if requested_port is None else requested_port)
         port = int(sock.getsockname()[1])
         origin = f"http://{API_HOST}:{port}"
         session = await service.create()

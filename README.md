@@ -368,6 +368,9 @@ Start the UI with:
 cli-agent --config config.toml --with-os-read --with-web-ui
 ```
 
+Optionally add `--web-ui-port 8765` to use a fixed localhost port instead of
+automatic port selection.
+
 The browser uses the same agent capabilities and approval rules as the
 terminal interface. The UI provides session management, chat, tool approval,
 and inspection of model messages, tools, and active reference contexts.
