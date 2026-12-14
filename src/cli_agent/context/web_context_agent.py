@@ -79,6 +79,7 @@ class WebContextCliAgent(CliAgent):
         web_providers = kwargs.pop("web_providers", ())
         super().__init__(*args, **kwargs)
         self._web_allowed_hosts = network.web_allowed_hosts
+        self._web_tls_trust = network.tls_trust
         self._web_providers: tuple[WebProviderConfig, ...] = tuple(web_providers)
         self._web_contexts: list[WebContext] = []
         self._disabled_web_context_urls: set[str] = set()
@@ -184,6 +185,7 @@ class WebContextCliAgent(CliAgent):
                 url,
                 allowed_hosts=self._web_allowed_hosts,
                 providers=self._web_providers,
+                tls_trust=self._web_tls_trust,
             )
             replaced = any(existing.requested_url == context.requested_url for existing in self._web_contexts)
             self._web_contexts = [existing for existing in self._web_contexts if existing.requested_url != context.requested_url]

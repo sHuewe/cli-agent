@@ -12,6 +12,7 @@ from cli_agent.security.audit_remote import RemoteAuditConfig, parse_remote_audi
 from cli_agent.settings.sandbox_config import SandboxConfig, parse_sandbox_config
 from cli_agent.security.mcp_contracts import validate_tool_contract_fingerprint
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig
+from cli_agent.security.tls import TlsTrustRule
 from cli_agent.platform.workspace_access import is_reserved_workspace_environment_name
 
 
@@ -170,6 +171,26 @@ def _host_list(values: dict[str, Any], key: str, default: tuple[str, ...]) -> tu
     if len(normalized) != len(set(normalized)):
         raise ValueError(f"[network].{key} darf keine doppelten Hosts enthalten.")
     return normalized
+
+
+def _parse_tls_trust(values: Any, allowed_hosts: tuple[str, ...]) -> tuple[TlsTrustRule, ...]:
+    if not isinstance(values, list):
+        raise ValueError("[[network.tls_trust]] must be an array of tables.")
+    rules = []
+    seen = set()
+    for entry in values:
+        if (not isinstance(entry, dict)
+                or set(entry) - {"host", "ca_file", "include_default_cas"}
+                or not {"host", "ca_file"} <= set(entry)):
+            raise ValueError("Invalid [[network.tls_trust]] entry.")
+        rule = TlsTrustRule(**entry)
+        if rule.host in seen:
+            raise ValueError("Duplicate [[network.tls_trust]] host.")
+        if rule.host not in allowed_hosts:
+            raise ValueError("TLS trust host must also be in an administrative network allowlist.")
+        seen.add(rule.host)
+        rules.append(rule)
+    return tuple(rules)
 
 
 def _model_credential_rule(values: dict[str, Any], index: int) -> ModelCredentialRule:
@@ -421,10 +442,16 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     network_values = values.get("network", {})
     if not isinstance(network_values, dict):
         raise ValueError("[network] in admin_config.toml muss eine Tabelle sein.")
+    model_hosts = _host_list(network_values, "model_allowed_hosts", LOCAL_HOSTS)
+    mcp_hosts = _host_list(network_values, "mcp_allowed_hosts", LOCAL_HOSTS)
+    web_hosts = _host_list(network_values, "web_allowed_hosts", ())
     network = NetworkConfig(
-        model_allowed_hosts=_host_list(network_values, "model_allowed_hosts", LOCAL_HOSTS),
-        mcp_allowed_hosts=_host_list(network_values, "mcp_allowed_hosts", LOCAL_HOSTS),
-        web_allowed_hosts=_host_list(network_values, "web_allowed_hosts", ()),
+        model_allowed_hosts=model_hosts,
+        mcp_allowed_hosts=mcp_hosts,
+        web_allowed_hosts=web_hosts,
+        tls_trust=_parse_tls_trust(
+            network_values.get("tls_trust", []), model_hosts + mcp_hosts + web_hosts,
+        ),
     )
 
     model_values = values.get("model", {})

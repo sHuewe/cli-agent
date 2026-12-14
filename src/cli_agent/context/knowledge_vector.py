@@ -223,6 +223,7 @@ def _embedding_endpoint_identity(base_url: str) -> str:
 class EmbeddingProvider:
     def __init__(self, config: VectorKnowledgeConfig, network: NetworkConfig, credential_rules: tuple[Any, ...] = ()) -> None:
         self.config = config
+        self.tls_trust = network.tls_trust
         self.base_url = validate_http_url(config.base_url, allowed_hosts=network.model_allowed_hosts, purpose="Embedding-Modell").rstrip("/")
         self.endpoint_identity = _embedding_endpoint_identity(self.base_url)
         if config.provider == "openai":
@@ -248,7 +249,7 @@ class EmbeddingProvider:
             payload = {"model": config.model, "input": texts}
         async with httpx.AsyncClient(
             timeout=90, follow_redirects=False, trust_env=False,
-            verify=create_tls_context(),
+            verify=create_tls_context(url, self.tls_trust),
         ) as client:
             response = await client.post(url, json=payload, headers=headers)
             response.raise_for_status()

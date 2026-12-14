@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
 from html.parser import HTMLParser
+from http.cookiejar import CookieJar
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -14,7 +15,7 @@ from trafilatura import bare_extraction
 
 from cli_agent.settings.admin_config import WebProviderConfig
 from cli_agent.security.network_policy import validate_http_url
-from cli_agent.security.tls import create_tls_context
+from cli_agent.security.tls import TlsTrustRule, create_tls_context
 
 MAX_WEB_RESPONSE_BYTES = 5_000_000
 MAX_WEB_CONTEXT_CHARS = 500_000
@@ -277,6 +278,7 @@ async def _confluence_get_json(
     provider: WebProviderConfig,
     allowed_hosts: tuple[str, ...] | list[str],
     token: str,
+    tls_trust: tuple[TlsTrustRule, ...] = (),
 ) -> dict[str, object]:
     timeout = httpx.Timeout(WEB_REQUEST_TIMEOUT_SECONDS)
     request_url = _validate_confluence_credential_url(
@@ -289,7 +291,7 @@ async def _confluence_get_json(
         follow_redirects=False,
         timeout=timeout,
         trust_env=False,
-        verify=create_tls_context(),
+        verify=create_tls_context(request_url, tls_trust),
     ) as client:
         async with client.stream(
             "GET",
@@ -379,6 +381,7 @@ async def _fetch_confluence_context(
     *,
     provider: WebProviderConfig,
     allowed_hosts: tuple[str, ...] | list[str],
+    tls_trust: tuple[TlsTrustRule, ...] = (),
 ) -> WebContext:
     token = os.environ.get(provider.token_env, "")
     if not token:
@@ -394,6 +397,7 @@ async def _fetch_confluence_context(
         provider=provider,
         allowed_hosts=allowed_hosts,
         token=token,
+        tls_trust=tls_trust,
     )
     title, content = _confluence_document(payload)
 
@@ -416,6 +420,7 @@ async def fetch_web_context(
     *,
     allowed_hosts: tuple[str, ...] | list[str] = (),
     providers: tuple[WebProviderConfig, ...] | list[WebProviderConfig] = (),
+    tls_trust: tuple[TlsTrustRule, ...] = (),
 ) -> WebContext:
     requested_url = _validate_web_url(url, allowed_hosts=allowed_hosts)
     provider = _matching_provider(requested_url, providers)
@@ -425,24 +430,31 @@ async def fetch_web_context(
                 requested_url,
                 provider=provider,
                 allowed_hosts=allowed_hosts,
+                tls_trust=tls_trust,
             )
         raise ValueError(f"Unsupported web provider: {provider.provider_type!r}.")
 
     timeout = httpx.Timeout(WEB_REQUEST_TIMEOUT_SECONDS)
 
-    async with httpx.AsyncClient(
-        follow_redirects=False,
-        max_redirects=MAX_WEB_REDIRECTS,
-        timeout=timeout,
-        trust_env=False,
-        verify=create_tls_context(),
-    ) as client:
-        current_url = requested_url
-        for redirect_count in range(MAX_WEB_REDIRECTS + 1):
-            current_url = _validate_web_url(
-                current_url,
-                allowed_hosts=allowed_hosts,
-            )
+    # Keep cookies scoped to this fetch, independently of the per-hop TLS
+    # context. Pass the actual CookieJar (not a copied httpx.Cookies object)
+    # so HTTPX applies normal domain, path, expiry and Secure restrictions.
+    cookies = CookieJar()
+    current_url = requested_url
+    for redirect_count in range(MAX_WEB_REDIRECTS + 1):
+        current_url = _validate_web_url(
+            current_url,
+            allowed_hosts=allowed_hosts,
+        )
+        # Never reuse one host's TLS trust for a redirect destination.
+        async with httpx.AsyncClient(
+            follow_redirects=False,
+            max_redirects=MAX_WEB_REDIRECTS,
+            timeout=timeout,
+            trust_env=False,
+            verify=create_tls_context(current_url, tls_trust),
+            cookies=cookies,
+        ) as client:
             async with client.stream(
                 "GET",
                 current_url,
@@ -484,8 +496,8 @@ async def fetch_web_context(
                 encoding = response.encoding or "utf-8"
                 raw_text = body.decode(encoding, errors="replace")
                 break
-        else:
-            raise ValueError("Web-Kontext konnte nicht geladen werden.")
+    else:
+        raise ValueError("Web-Kontext konnte nicht geladen werden.")
 
     title, content = _extract_web_content(
         raw_text,
