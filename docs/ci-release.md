@@ -141,23 +141,32 @@ The PyPI distribution is `shuewe-cli-agent`; the product name, five console
 script names and Python import package `cli_agent` remain unchanged.
 
 Prepare the version in `pyproject.toml`, `src/cli_agent/__init__.py` and
-`uv.lock` (use the pinned uv version to refresh the lock), review and merge
-the release PR into main. Check the tagged commit before publishing:
+`uv.lock` (use the pinned uv version to refresh the lock). Pre-releases
+(alpha, beta and release candidates) can be published from any branch, for
+example the release branch before merging to main. Check the tagged commit
+before publishing:
 
 ```sh
-git switch main
+git switch release/v1.1.0
 git pull --ff-only
 python scripts/validate_release_tag.py v1.1.0rc1
 git tag -a v1.1.0rc1 -m "Release candidate 1.1.0rc1"
 git push origin v1.1.0rc1
 ```
 
-Only newly created pushed tags matching `vMAJOR.MINOR.PATCH` (stable)
-or `vMAJOR.MINOR.PATCHrcN` (release candidate, positive integer N) can
-publish. The Git tag must be exactly `v` followed by the configured version,
-without any version conversion. For example, `v1.1.0rc1` requires
-`1.1.0rc1` in the project, Python module and lockfile. Release candidates use the same security gates
-and main ancestry requirement as stable releases. PyPI marks RCs as
+Only newly created pushed tags matching the following canonical PEP 440
+version forms can publish:
+
+| Tag example | Version | Source requirement |
+| --- | --- | --- |
+| v1.1.0a1 | 1.1.0a1 | Any branch |
+| v1.1.0b1 | 1.1.0b1 | Any branch |
+| v1.1.0rc1 | 1.1.0rc1 | Any branch |
+| v1.1.0 | 1.1.0 | Commit reachable from main |
+
+The Git tag must be exactly `v` followed by the configured version, without
+conversion. All releases, including alpha, beta and release candidates, use
+the same CI, security and provenance gates. PyPI marks a/b/rc versions as
 pre-releases; install an exact candidate version explicitly for testing:
 
 ```sh
@@ -167,9 +176,9 @@ pipx install "shuewe-cli-agent[web]==1.1.0rc1"
 For the stable release, first update all three version declarations to
 `1.1.0`, merge into main, then create and push `v1.1.0`.
 
-The release-check job requires the tagged commit to
-be reachable from main and verifies the distribution name and exact version
-against the project, Python module and lockfile. A mismatch fails the release;
+The release-check job verifies the distribution name and exact version
+against the project, Python module and lockfile. For stable releases only,
+it additionally requires the tagged commit to be reachable from main. A mismatch fails the release;
 the workflow does not modify version metadata. Normal pushes, pull requests
 and manual workflow dispatches build/test without publishing. Do not move
 or reuse release tags. For a failed release, rerun the original workflow
@@ -204,7 +213,7 @@ rules permitting only `v*` tags and, where available, required reviewers.
 Protect main and restrict creation, updates and deletion of release tags
 to authorized maintainers using repository rulesets. These settings are
 repository/account operations, not automatically configured by the YAML.
-The tag ancestry check is defense in depth, not a substitute for protected
+The stable-tag ancestry check is defense in depth, not a substitute for protected
 refs: a maliciously altered workflow could omit its own checks.
 
 See [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/) and
