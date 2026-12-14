@@ -1216,3 +1216,41 @@ async def test_favicon_svg_and_project_icon_browser_assets():
         assert svg.status_code == 200
         assert b"project-icon" not in svg.content
     await service.shutdown()
+
+
+def test_web_ui_socket_rejects_an_active_listener():
+    import socket
+
+    from cli_agent.interfaces.web_ui_api import _bind_web_ui_socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as first:
+        _bind_web_ui_socket(first, "127.0.0.1", 0)
+        port = first.getsockname()[1]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as second:
+            with pytest.raises(OSError):
+                _bind_web_ui_socket(second, "127.0.0.1", port)
+
+
+def test_web_ui_socket_reuses_port_after_active_close():
+    import os
+    import socket
+
+    from cli_agent.interfaces.web_ui_api import _bind_web_ui_socket
+
+    if os.name != "posix":
+        pytest.skip("POSIX TCP TIME_WAIT / SO_REUSEADDR semantics")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as first:
+        _bind_web_ui_socket(first, "127.0.0.1", 0)
+        port = first.getsockname()[1]
+        first.settimeout(3)
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as browser:
+            conn, _ = first.accept()
+            with conn:
+                conn.shutdown(socket.SHUT_WR)
+                assert browser.recv(1) == b""
+                browser.shutdown(socket.SHUT_WR)
+                conn.settimeout(3)
+                assert conn.recv(1) == b""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as restarted:
+        _bind_web_ui_socket(restarted, "127.0.0.1", port)
+        assert restarted.getsockname() == ("127.0.0.1", port)
