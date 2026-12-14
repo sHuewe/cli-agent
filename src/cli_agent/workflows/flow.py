@@ -23,7 +23,7 @@ from cli_agent import __version__
 from cli_agent.interfaces.cli import _show_mcp_user_message, approve_tool_call
 from cli_agent.settings.admin_config import AdminConfig, load_admin_config
 from cli_agent.settings.config import AppConfig, default_config_file, load_config, validate_skill_names
-from cli_agent.settings.output_labels import is_sidecar, sidecar_path, validate_mode, effective_mode
+from cli_agent.settings.output_labels import is_sidecar, sidecar_path, validate_mode, effective_mode, validate_position
 from cli_agent.platform.execution import (
     ApprovalCallback,
     ExecutionDependencies,
@@ -1490,6 +1490,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
         "output",
         "overwrite_output",
         "ai_label",
+        "ai_label_position",
         "workspace_access",
         "with_data",
         "with_mcp",
@@ -2715,8 +2716,9 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
             )
 
         ai_label = validate_mode(raw["ai_label"]) if "ai_label" in raw else None
-        if ai_label is not None and (prompt_file is None or output is None):
-            raise ValueError(f"steps[{index}].ai_label requires a model/conversation step with output.")
+        ai_label_position = validate_position(raw["ai_label_position"]) if "ai_label_position" in raw else None
+        if (ai_label is not None or ai_label_position is not None) and (prompt_file is None or output is None):
+            raise ValueError(f"steps[{index}].ai_label/ai_label_position requires a model/conversation step with output.")
         steps.append(
             FlowStep(
                 step_id=step_id,
@@ -2762,6 +2764,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
                 skill_resources=skill_resources,
                 flow_root=flow_root,
                 ai_label=ai_label,
+                ai_label_position=ai_label_position,
             )
         )
 
@@ -6609,6 +6612,7 @@ async def _execute_model_iteration(
                         output=output,
                         overwrite_output=step.overwrite_output,
                         ai_label=step.ai_label,
+                        ai_label_position=step.ai_label_position,
                         approval_callback=callback,
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,
@@ -6643,6 +6647,7 @@ async def _execute_model_iteration(
                         output=output,
                         overwrite_output=step.overwrite_output,
                         ai_label=step.ai_label,
+                        ai_label_position=step.ai_label_position,
                         approval_callback=callback,
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,

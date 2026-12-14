@@ -64,6 +64,7 @@ class FlowStep:
     skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     flow_root: Path | None = None
     ai_label: str | None = None
+    ai_label_position: str | None = None
 
 
 @dataclass(frozen=True)

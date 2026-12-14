@@ -120,6 +120,7 @@ timeout = 120
 # Optional labeling of explicit model output files (default: none).
 # [output]
 # ai_label = "sidecar" # none | sidecar | inline
+# ai_label_position = "end" # start | end
 
 # Optional per-skill model-facing script execution mode (default: both).
 # [skills.script_execution.table-tennis]
