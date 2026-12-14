@@ -140,18 +140,30 @@ create a GitHub Release. Valid new release tags now trigger PyPI publishing.
 The PyPI distribution is `shuewe-cli-agent`; the product name, five console
 script names and Python import package `cli_agent` remain unchanged.
 
-Prepare the version in `pyproject.toml`, `src/cli_agent/__init__.py` and
-`uv.lock` (use the pinned uv version to refresh the lock). Pre-releases
-(alpha, beta and release candidates) can be published from any branch, for
-example the release branch before merging to main. Check the tagged commit
-before publishing:
+Use [scripts/bump_version.py](../scripts/bump_version.py) to synchronize
+`pyproject.toml`, `src/cli_agent/__init__.py` and `uv.lock`. It accepts a
+canonical version without the leading `v`, uses uv from the same Python
+interpreter, checks the lockfile and validates all three version declarations.
+On a failed update it restores the original contents of those files. It does
+not commit, tag, push or publish. Install the same uv version as CI into your
+development interpreter if necessary (currently `python -m pip install uv==0.12.13`).
+On Windows, `py` can be used instead of `python`.
+
+Pre-releases (alpha, beta and release candidates) can be published from any
+branch, for example the release branch before merging to main. Choose a new,
+unused version; review the diff and commit before creating the tag:
 
 ```sh
 git switch release/v1.1.0
 git pull --ff-only
-python scripts/validate_release_tag.py v1.1.0rc1
-git tag -a v1.1.0rc1 -m "Release candidate 1.1.0rc1"
-git push origin v1.1.0rc1
+python scripts/bump_version.py 1.1.0rc4
+git diff -- pyproject.toml uv.lock src/cli_agent/__init__.py
+git add pyproject.toml uv.lock src/cli_agent/__init__.py
+git commit -m "Prepare release 1.1.0rc4"
+git push origin release/v1.1.0
+python scripts/validate_release_tag.py v1.1.0rc4
+git tag -a v1.1.0rc4 -m "Release candidate 1.1.0rc4"
+git push origin v1.1.0rc4
 ```
 
 Only newly created pushed tags matching the following canonical PEP 440
