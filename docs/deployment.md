@@ -52,7 +52,9 @@ After a successful test matrix, GitHub Actions already produces a wheel, a sourc
 The [v1.0.0 GitHub Release](https://github.com/sHuewe/cli-agent/releases/tag/v1.0.0)
 contains the wheel, source distribution, SBOM and checksums. The Tests
 workflow publishes the distribution `shuewe-cli-agent` to PyPI on a validated
-stable or release-candidate tag contained in main, after the CI/security/provenance gates.
+version tag after the CI/security/provenance gates. Stable releases require a
+commit reachable from main; alpha, beta and release candidates can be published
+from any branch.
 It does not automatically create a GitHub Release from a tag. Managed
 enterprise packaging and installation remain organization-specific. The
 following sections distinguish these existing upstream mechanisms from the

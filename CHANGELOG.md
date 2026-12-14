@@ -51,7 +51,7 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 
 ### Changed
 
-- The public PyPI distribution is `shuewe-cli-agent` to avoid the unrelated `cli-agent` package; the console scripts and Python SDK import package remain unchanged. Releases are published by protected, validated stable or release-candidate version tags using PyPI Trusted Publishing after the full CI and security gates.
+- The public PyPI distribution is `shuewe-cli-agent` to avoid the unrelated `cli-agent` package; the console scripts and Python SDK import package remain unchanged. Releases are published by protected, validated stable or pre-release version tags (alpha, beta and RC; only stable releases require main ancestry) using PyPI Trusted Publishing after the full CI and security gates.
 - Reworked the agent's working context, evidence cleanup and source retention to support incremental reasoning, bounded provenance and reuse across a session. Repeated semantic validation rejections for the same evidence ID are compacted in the model projection; successful corrections hide superseded feedback without removing the underlying diagnostic transcript.
 - Improved OKF navigation, focused recovery, Knowledge coverage reporting, phase-specific logging and Web UI visibility into active/failed model contexts.
 - Data and sandbox artifacts are session-scoped, with bounded metadata/preview responses and explicit publication or export for external delivery. Data MCP uses OS read/write capability selection rather than a separate unrestricted filesystem capability.
