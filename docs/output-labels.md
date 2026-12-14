@@ -21,8 +21,9 @@ Administrator TOML:
 ```toml
 [output]
 minimum_ai_label = "inline"
-ai_label_position = "start"
 ```
+
+The position is deliberately not an administrative setting; configure it in the user/project TOML, CLI or Flow step.
 
 The user mode defaults to `none`, but the administrative minimum defaults to `inline` (also when the machine policy file or section is absent). An administrator can explicitly lower it. The CLI flag or Flow step overrides the user/project choice. The machine policy sets a minimum, ordered none < sidecar < inline, so a user cannot reduce it. The setting affects explicit output files, including the CLI-launched browser UI; it does not label stdout or change the model answer returned by execution APIs.
 
@@ -47,6 +48,7 @@ model = "approved-model"
 output = "reports/final.md"
 response_format = "text"
 ai_label = "inline"
+ai_label_position = "start"
 ```
 
 Only newly executed model/conversation steps with declared outputs create labels. Explicit step ai_label and ai_label_position override user settings, but the mode cannot fall below the machine minimum. Deterministic steps, including Python scripts, native skills, filesystem and JSON operations, do not get labeled automatically. They may process earlier model content; the absence of a label does not mean human authorship. Label final report steps explicitly when using mixed pipelines.

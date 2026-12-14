@@ -336,3 +336,12 @@ def test_flow_position_override_with_admin_minimum(tmp_path):
     output = tmp_path / "report.md"
     assert output.read_text(encoding="utf-8").startswith("> **AI-generated content**")
     check_sidecar(output, "final-model")
+
+
+def test_documented_admin_output_policy_is_valid(tmp_path):
+    doc = Path(__file__).resolve().parents[1] / "docs" / "output-labels.md"
+    example = doc.read_text(encoding="utf-8").split("Administrator TOML:", 1)[1]
+    toml = example.split("```toml", 1)[1].split("```", 1)[0]
+    admin = tmp_path / "admin.toml"
+    admin.write_text(toml, encoding="utf-8")
+    assert load_admin_config(admin).minimum_output_ai_label == "inline"
