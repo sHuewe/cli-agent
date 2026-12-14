@@ -271,6 +271,53 @@ cover the unchanged loopback exception.
 
 URLs use exact admin-allowlisted hosts. Remote hosts require HTTPS; HTTP is permitted only for local hosts. HTTP clients do not follow redirects automatically (web redirects are revalidated) and use `trust_env=False`.
 
+
+### Host-scoped TLS trust
+
+Core model (OpenAI-compatible and Ollama), embedding, HTTP MCP and web
+(including Confluence) clients use the certifi CA bundle by default.
+Administrators may add private CA certificates for an exact HTTPS hostname
+or IP address through the machine-wide `admin_config.toml`:
+
+```toml
+[network]
+mcp_allowed_hosts = ["demo-mcp"]
+
+[[network.tls_trust]]
+host = "demo-mcp"
+ca_file = "/etc/cli-agent/certs/internal-ca.pem"
+include_default_cas = false
+```
+
+By default, `include_default_cas = true` extends certifi for the selected
+host only. Setting it to false replaces the default trust roots for that
+host only. Other hosts retain their own configured policy or certifi.
+The rule is host-wide (all HTTPS ports and supported Core transports for
+that host), not a permission to contact the host; the respective model,
+MCP or web allowlist is still required. No wildcards or duplicate rules
+are accepted. A CA bundle must be an absolute path to a readable PEM
+file containing at least one CA certificate (maximum 1 MiB); invalid
+configuration fails closed on admin-policy load. The CA material is
+snapshotted at load; restart/reload the policy after certificate rotation.
+
+Protect the CA file and its parent directories against modification by
+ordinary users and workspace tools, just like admin_config.toml. For
+containers, supply the CA bundle as an administrator-controlled read-only
+mount. For Windows use an absolute Windows path (TOML literal strings or
+forward slashes avoid escaping). Keep CA private keys outside cli-agent.
+Server certificates must still match the requested hostname/IP via SAN.
+TLS 1.2+, certificate verification and hostname verification remain
+mandatory. Environment CA/proxy overrides remain ignored. HTTP outside
+loopback remains forbidden. Ordinary web redirects revalidate the
+destination and create a fresh TLS context for each hop; authenticated
+Confluence and model requests still reject redirects, and MCP requests
+are constrained to their configured origin.
+
+This policy does not alter external MCP servers' own outgoing connections,
+sandbox networking, external SDK transports or the separate
+`security_audit.remote.ca_file` setting for remote audit forwarding.
+
+
 ## MCP
 
 External stdio starts only with a matching admin `[[mcp.trusted_servers]]` profile using `transport="stdio"`. User config specifies the name only; admin config owns command/args/env. Unauthenticated HTTP MCPs need no trusted profile for ordinary usage, but their hosts must be in `network.mcp_allowed_hosts`. HTTP trusted profiles are needed for bearer authentication, privileged instructions or permanent tool autoapproval.

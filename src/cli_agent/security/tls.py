@@ -83,10 +83,12 @@ def create_tls_context(
             hostname = (target.hostname or "").lower().rstrip(".")
             rule = next((item for item in tls_trust if item.host == hostname), None)
     if rule is not None and not rule.include_default_cas:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        # Passing cadata explicitly preserves create_default_context's
+        # verification flags without loading any default roots.
+        context = ssl.create_default_context(cadata=rule.ca_pem)
     else:
         context = ssl.create_default_context(cafile=certifi.where())
+        if rule is not None:
+            context.load_verify_locations(cadata=rule.ca_pem)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    if rule is not None:
-        context.load_verify_locations(cadata=rule.ca_pem)
     return context
