@@ -625,4 +625,4 @@ Skill inventory and host Python steps remain JSON-only. Set
 
 ## AI output labels
 
-Model/conversation steps with an explicit `output` may set `ai_label = "none"`, `"sidecar"` or `"inline"`. JSON contracts and internal Flow answers remain unchanged; `inline` also prepends a visible label to MD/TXT text files. Checkpoint reuse preserves existing provenance. See [AI output labeling](output-labels.md) for precedence, sidecar ownership, compact retention and limitations.
+Model/conversation steps with an explicit `output` may set `ai_label = "none"`, `"sidecar"` or `"inline"`. JSON contracts and internal Flow answers remain unchanged; `inline` also adds a visible label to MD/TXT text files. `ai_label_position = "end"` (default) or `"start"` controls placement; the administrative minimum defaults to `inline`. Checkpoint reuse preserves existing provenance. See [AI output labeling](output-labels.md) for precedence, sidecar ownership, compact retention and limitations.

@@ -192,6 +192,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--overwrite-output", action="store_true", help="Allow --output to replace an existing regular file. Requires --output.")
     parser.add_argument("--ai-label", choices=("none", "sidecar", "inline"), default=None,
                         help="Label explicit model output files; admin minimum takes precedence.")
+    parser.add_argument("--ai-label-position", choices=("start", "end"), default=None,
+                        help="Position of inline labels on MD/TXT output (default: end).")
     parser.add_argument("--approve-tool", action="append", default=[], metavar="TOOL", help="Pre-approve one exact exposed tool name for this process run; repeat for multiple tools.")
     parser.add_argument("--add-web-context", action="append", default=[], metavar="URL", help="Load a web URL before processing the prompt; repeat for multiple URLs.")
     parser.add_argument("--with-web-ui", action="store_true", help="Run interactive mode in a localhost-only browser UI. Requires the optional web extra.")
@@ -610,11 +612,15 @@ async def run(args: argparse.Namespace) -> None:
     )
     if output_target is None and getattr(args, "ai_label", None) is not None:
         raise ValueError("--ai-label requires --output.")
+    if output_target is None and getattr(args, "ai_label_position", None) is not None:
+        raise ValueError("--ai-label-position requires --output.")
     if output_target is not None:
-        from cli_agent.settings.output_labels import effective_mode
+        from cli_agent.settings.output_labels import effective_mode, effective_position
         mode = effective_mode(getattr(config, "output_ai_label", "none"),
                               getattr(admin_config, "minimum_output_ai_label", "none"), getattr(args, "ai_label", None))
+        position = effective_position(getattr(config, "output_ai_label_position", "end"), getattr(args, "ai_label_position", None))
         output_target.configure_ai_label(workspace, mode=mode, model=config.model.model,
+            position=position,
             provider=config.model.provider, response_format=getattr(args, "response_format", "text"),
             protected_paths=(*(item.source_path for item in file_contexts),
                              *((prompt_file.source_path,) if prompt_file is not None else ())))
@@ -751,6 +757,7 @@ async def run(args: argparse.Namespace) -> None:
                 prepared_file_contexts=file_contexts,
                 prepared_output_target=output_target,
                 ai_label=getattr(args, "ai_label", None),
+                ai_label_position=getattr(args, "ai_label_position", None),
                 excluded_paths=tuple(getattr(args, "exclude_path", ()) or ()),
             ),
             dependencies=ExecutionDependencies(

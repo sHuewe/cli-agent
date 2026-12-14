@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -160,10 +162,12 @@ def test_sensitive_output_is_rejected_before_agent_start(
     assert "constructed" not in captured
 
 
+@pytest.mark.parametrize("position", [None, "start", "end"])
 def test_prompt_file_can_be_combined_with_context_and_output(
     tmp_path,
     monkeypatch,
     capsys,
+    position,
 ) -> None:
     (tmp_path / "repository.txt").write_text("repository snapshot", encoding="utf-8")
     (tmp_path / "review-prompt.md").write_text("Review it.", encoding="utf-8")
@@ -177,15 +181,27 @@ def test_prompt_file_can_be_combined_with_context_and_output(
                 context_files=[Path("repository.txt")],
                 prompt_file=Path("review-prompt.md"),
                 output=Path("review.md"),
+                ai_label_position=position,
+                ai_label="none",  # Cannot weaken the default admin minimum.
             )
         )
     )
 
     assert captured["prompts"] == ["Review it.", "tokens"]
-    assert (tmp_path / "review.md").read_text(encoding="utf-8") == "review-result"
+    output = tmp_path / "review.md"
+    label = "> **AI-generated content** — Model: `test-model`; Provider: `openai`"
+    expected = (label + "\n\nreview-result" if position == "start"
+                else "review-result\n\n" + label + "\n")
+    assert output.read_text(encoding="utf-8") == expected
+    companion = json.loads((tmp_path / "review.md.ai-meta.json").read_text(encoding="utf-8"))
+    assert companion["ai_generated"] is True
+    assert companion["model"] == "test-model"
+    assert companion["provider"] == "openai"
+    assert companion["content_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     stdout = capsys.readouterr().out
     assert "review-result" in stdout
     assert "token-usage" in stdout
+    assert "AI-generated content" not in stdout
 
 
 def test_prompt_template_uses_cli_variables_without_prompting(
@@ -396,3 +412,10 @@ def test_prompt_template_rejects_blank_rendered_prompt_from_interactive_value(
         )
 
     assert "constructed" not in captured
+
+
+def test_ai_label_position_option_is_parsed():
+    args = cli_module.build_parser().parse_args(
+        ["--output", "report.md", "--ai-label-position", "start", "report"]
+    )
+    assert args.ai_label_position == "start"

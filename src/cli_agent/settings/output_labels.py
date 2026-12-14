@@ -10,6 +10,8 @@ from urllib.parse import quote
 from cli_agent import __version__
 
 MODES = ("none", "sidecar", "inline")
+POSITIONS = ("start", "end")
+DEFAULT_POSITION = "end"
 SIDECAR_SUFFIX = ".ai-meta.json"
 SCHEMA = "cli-agent.ai-output.v1"
 
@@ -20,10 +22,29 @@ def validate_mode(value: object) -> str:
     return value
 
 
+def validate_position(value: object) -> str:
+    if not isinstance(value, str) or value not in POSITIONS:
+        raise ValueError("AI output label position must be start or end.")
+    return value
+
+
 def parse_output_policy(values: object, key: str) -> str:
-    if not isinstance(values, dict) or set(values) - {key}:
-        raise ValueError(f"[output] must contain only {key}.")
-    return validate_mode(values.get(key, "none"))
+    allowed = {key, "ai_label_position"} if key == "ai_label" else {key}
+    if not isinstance(values, dict) or set(values) - allowed:
+        raise ValueError(f"[output] must contain only {', '.join(sorted(allowed))}.")
+    if key == "ai_label":
+        validate_position(values.get("ai_label_position", DEFAULT_POSITION))
+    return validate_mode(values.get(key, "inline" if key == "minimum_ai_label" else "none"))
+
+
+def parse_output_position(values: object) -> str:
+    if not isinstance(values, dict):
+        raise ValueError("[output] must be a table.")
+    return validate_position(values.get("ai_label_position", DEFAULT_POSITION))
+
+
+def effective_position(configured: str, override: str | None = None) -> str:
+    return validate_position(configured if override is None else override)
 
 
 def effective_mode(user: str, minimum: str, override: str | None = None) -> str:
@@ -48,7 +69,8 @@ def validate_identity(value: object) -> str:
 
 
 def render_output(text: str, path: Path, *, mode: str, response_format: str,
-                  model: str, provider: str) -> str:
+                  model: str, provider: str, position: str = DEFAULT_POSITION) -> str:
+    position = validate_position(position)
     # JSON contracts take precedence over the filename (even e.g. result.md).
     if mode != "inline" or response_format == "json" or path.suffix.casefold() not in {".md", ".txt"}:
         return text
@@ -59,9 +81,25 @@ def render_output(text: str, path: Path, *, mode: str, response_format: str,
     line = f"AI-generated content | Model: {safe_model} | Provider: {safe_provider}"
     if path.suffix.casefold() == ".md":
         line = f"> **AI-generated content** — Model: \x60{safe_model}\x60; Provider: \x60{safe_provider}\x60"
-    # Preserve a UTF-8 BOM, if the model supplied one, at the beginning.
+    if position == "end":
+        # Preserve the complete original prefix, including any frontmatter/BOM.
+        separator = "" if not text or text.endswith("\n\n") else (
+            "\n" if text.endswith("\n") else "\n\n"
+        )
+        return text + separator + line + "\n"
+    # Preserve a UTF-8 BOM and complete leading YAML frontmatter on Markdown.
     bom = "\ufeff" if text.startswith("\ufeff") else ""
-    return bom + line + "\n\n" + text.removeprefix("\ufeff")
+    body = text.removeprefix("\ufeff")
+    if path.suffix.casefold() == ".md":
+        lines = body.splitlines(keepends=True)
+        if lines and lines[0].rstrip("\r\n") == "---":
+            for index, candidate in enumerate(lines[1:], 1):
+                if candidate.rstrip("\r\n") in {"---", "..."}:
+                    frontmatter = "".join(lines[:index + 1])
+                    if not frontmatter.endswith("\n"):
+                        frontmatter += "\n"
+                    return bom + frontmatter + "\n" + line + "\n\n" + "".join(lines[index + 1:])
+    return bom + line + "\n\n" + body
 
 
 def metadata(text: str, *, model: str, provider: str) -> str:

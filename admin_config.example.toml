@@ -151,6 +151,6 @@ revision = "default"
 # token_env = "SECURITY_LOG_TOKEN" # optional, raw bearer token from environment
 
 # Optional mandatory minimum for explicit model output labeling.
-# User/CLI/Flow choices cannot reduce this minimum. Default: none.
-# [output]
-# minimum_ai_label = "sidecar" # none | sidecar | inline
+# User/CLI/Flow choices cannot reduce this minimum. Default: inline.
+[output]
+minimum_ai_label = "inline" # none | sidecar | inline

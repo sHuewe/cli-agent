@@ -104,6 +104,7 @@ class OneShotRunOptions:
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
     ai_label: str | None = None
+    ai_label_position: str | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,7 @@ class ConversationRunOptions:
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
     ai_label: str | None = None
+    ai_label_position: str | None = None
 
 
 @dataclass(frozen=True)
@@ -628,10 +630,12 @@ def prepare_agent(
         )
 
     if output_target is not None:
-        from cli_agent.settings.output_labels import effective_mode
+        from cli_agent.settings.output_labels import effective_mode, effective_position
         mode = effective_mode(getattr(config, "output_ai_label", "none"),
                               getattr(policy, "minimum_output_ai_label", "none"), options.ai_label)
+        position = effective_position(getattr(config, "output_ai_label_position", "end"), options.ai_label_position)
         output_target.configure_ai_label(workspace, mode=mode, model=config.model.model,
+            position=position,
             provider=config.model.provider, response_format=response_format,
             protected_paths=(*options.mutation_protected_paths, *(item.source_path for item in file_contexts)))
         if output_target.label_protected_paths:
