@@ -498,6 +498,14 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     model_calls = []
     preapprovals = []
     server_configs = []
+    # Exercise fixed-port startup in one subset of the existing matrix and
+    # preserve the automatic-port path in the other subset.
+    requested_port = None
+    if os_access == "write":
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            requested_port = probe.getsockname()[1]
     server_stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
 
@@ -543,6 +551,8 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
         async def serve(self, *, sockets):
             assert len(sockets) == 1
             assert sockets[0].getsockname()[0] == "127.0.0.1"
+            if requested_port is not None:
+                assert sockets[0].getsockname()[1] == requested_port
             self.started = True
             await asyncio.wait_for(server_stopped.wait(), timeout=3)
 
@@ -575,7 +585,7 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
         config=tmp_path / "cli-agent.toml",
         os_access=os_access, approve_tool=("safe__read",),
         debug=True, add_web_context=("https://example.org",),
-        response_format="json",
+        response_format="json", web_ui_port=requested_port,
     )
     from cli_agent.settings.config import AgentConfig, TelemetryConfig
     cfg = SimpleNamespace(
@@ -632,6 +642,10 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     assert "#token=" in opened[0]
     assert server_configs[0][1]["host"] == "127.0.0.1"
     assert server_configs[0][1]["proxy_headers"] is False
+    if requested_port is not None:
+        assert server_configs[0][1]["port"] == requested_port
+        assert server_configs[0][0]["origin"] == f"http://127.0.0.1:{requested_port}"
+        assert opened[0].startswith(f"http://127.0.0.1:{requested_port}/#token=")
 
 
 def test_api_backed_browser_javascript_syntax():

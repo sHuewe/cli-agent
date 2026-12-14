@@ -8,7 +8,16 @@ cli-agent --with-web-ui
 
 No separate `cli-agent-api` process, API port, or token setup is required. The CLI
 starts **one** localhost-only Uvicorn/Starlette application that serves the
-browser assets and the existing Agent API on an ephemeral port. An
+browser assets and the existing Agent API on an ephemeral port by default.
+To select a fixed port (1–65535), use:
+
+```console
+cli-agent --with-web-ui --web-ui-port 8765
+```
+
+If the port is occupied, startup fails instead of selecting another port.
+The bind address remains `127.0.0.1`; this option does not enable remote
+access or ordinary Docker bridge port forwarding. An
 `AgentApiService` manages the agent session; the browser does **not** call
 `agent.ask()` directly and does not use the legacy WebSocket path.
 

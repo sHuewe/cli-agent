@@ -779,3 +779,26 @@ def test_interactive_cli_telemetry_requires_admin_grant(tmp_path, monkeypatch, g
     assert observed[0].enabled is grant
     assert bool(initialized) is grant
     assert config.telemetry.enabled is True
+
+
+@pytest.mark.parametrize("port", [1, 8765, 65535])
+def test_web_ui_fixed_port_parses(port):
+    args = build_parser().parse_args(["--with-web-ui", "--web-ui-port", str(port)])
+    assert args.web_ui_port == port
+
+
+def test_web_ui_port_defaults_to_automatic():
+    assert build_parser().parse_args(["--with-web-ui"]).web_ui_port is None
+
+
+@pytest.mark.parametrize("port", ["0", "-1", "65536", "abc", "1.5"])
+def test_web_ui_invalid_port_rejected(port):
+    with pytest.raises(SystemExit) as exc_info:
+        build_parser().parse_args(["--with-web-ui", "--web-ui-port", port])
+    assert exc_info.value.code == 2
+
+
+def test_web_ui_port_requires_web_ui():
+    args = build_parser().parse_args(["--web-ui-port", "8765"])
+    with pytest.raises(ValueError, match="--web-ui-port requires --with-web-ui"):
+        asyncio.run(cli_module.run(args))

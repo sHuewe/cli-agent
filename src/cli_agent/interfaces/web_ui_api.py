@@ -138,7 +138,8 @@ async def run_web_ui_via_api(
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind((API_HOST, 0))
+        requested_port = getattr(args, "web_ui_port", None)
+        sock.bind((API_HOST, 0 if requested_port is None else requested_port))
         sock.listen(128)
         sock.setblocking(False)
         port = int(sock.getsockname()[1])

@@ -126,6 +126,16 @@ def build_approval_callback(preapproved_tools: Iterable[str]) -> Callable[[str, 
     )
 
 
+def _web_ui_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Web UI port must be an integer from 1 to 65535.") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("Web UI port must be an integer from 1 to 65535.")
+    return port
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cli-agent", description="General local agent using configurable MCP servers")
     parser.add_argument(
@@ -197,6 +207,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--approve-tool", action="append", default=[], metavar="TOOL", help="Pre-approve one exact exposed tool name for this process run; repeat for multiple tools.")
     parser.add_argument("--add-web-context", action="append", default=[], metavar="URL", help="Load a web URL before processing the prompt; repeat for multiple URLs.")
     parser.add_argument("--with-web-ui", action="store_true", help="Run interactive mode in a localhost-only browser UI. Requires the optional web extra.")
+    parser.add_argument("--web-ui-port", type=_web_ui_port, default=None, metavar="PORT",
+                        help="Fixed localhost Web UI port (default: automatically selected). Requires --with-web-ui.")
     parser.add_argument("--skill", action="append", default=[], metavar="NAME", help="Activate a configured Agent Skill; repeat for multiple skills.")
     parser.add_argument("--debug", action="store_true", help="Show a complete traceback when an error occurs")
     return parser
@@ -557,6 +569,8 @@ async def run_admin(args: argparse.Namespace) -> None:
 
 
 async def run(args: argparse.Namespace) -> None:
+    if getattr(args, "web_ui_port", None) is not None and not getattr(args, "with_web_ui", False):
+        raise ValueError("--web-ui-port requires --with-web-ui.")
     workspace = args.workspace.expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError(f"Arbeitsordner existiert nicht: {workspace}")
