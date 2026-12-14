@@ -51,8 +51,9 @@ After a successful test matrix, GitHub Actions already produces a wheel, a sourc
 
 The [v1.0.0 GitHub Release](https://github.com/sHuewe/cli-agent/releases/tag/v1.0.0)
 contains the wheel, source distribution, SBOM and checksums. The Tests
-workflow provides a manually triggered, main-only package publishing job;
-it does not automatically create a GitHub Release from a tag. Managed
+workflow publishes the distribution `shuewe-cli-agent` to PyPI on a validated
+stable or release-candidate tag contained in main, after the CI/security/provenance gates.
+It does not automatically create a GitHub Release from a tag. Managed
 enterprise packaging and installation remain organization-specific. The
 following sections distinguish these existing upstream mechanisms from the
 intended enterprise deployment stages.
@@ -138,7 +139,7 @@ The deployment package should verify the supported Python version explicitly. In
 Production MSI installation should **not** blindly execute an unconstrained command against PyPI or another index:
 
 ```text
-pip install cli-agent
+pip install shuewe-cli-agent
 ```
 
 Instead, build the deployment from the already verified release and include exact approved Python package versions or obtain them from a controlled internal repository.

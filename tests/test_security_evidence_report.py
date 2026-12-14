@@ -60,6 +60,8 @@ def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path, m
     assert module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    monkeypatch.setenv("GITHUB_REF", "refs/tags/v1.1.0")
+    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setenv("GITHUB_REF", "refs/pull/42/merge")
     assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]

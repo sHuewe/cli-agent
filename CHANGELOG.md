@@ -51,6 +51,7 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 
 ### Changed
 
+- The public PyPI distribution is `shuewe-cli-agent` to avoid the unrelated `cli-agent` package; the console scripts and Python SDK import package remain unchanged. Releases are published by protected, validated stable or release-candidate version tags using PyPI Trusted Publishing after the full CI and security gates.
 - Reworked the agent's working context, evidence cleanup and source retention to support incremental reasoning, bounded provenance and reuse across a session. Repeated semantic validation rejections for the same evidence ID are compacted in the model projection; successful corrections hide superseded feedback without removing the underlying diagnostic transcript.
 - Improved OKF navigation, focused recovery, Knowledge coverage reporting, phase-specific logging and Web UI visibility into active/failed model contexts.
 - Data and sandbox artifacts are session-scoped, with bounded metadata/preview responses and explicit publication or export for external delivery. Data MCP uses OS read/write capability selection rather than a separate unrestricted filesystem capability.
@@ -82,6 +83,7 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 
 ### Upgrade notes and known limitations
 
+- **Distribution migration:** If installed via pipx under the previous local distribution name `cli-agent`, uninstall that installation before installing `shuewe-cli-agent` to avoid conflicting entry points. User/project/admin configuration paths remain unchanged.
 - **Telemetry:** Existing user/project telemetry opt-ins are no longer sufficient. Configure `[telemetry].enabled = true` in machine-wide `admin_config.toml` as well if tracing is approved.
 - **Skills and sandbox:** Skills are disabled by default. Review installed skills and configure administrator-authorized runtimes explicitly; network access is never granted merely by activating a skill. Prefer exact skill/binding names in approval and Flow tool lists.
 - **Reusable flows:** Ordinary JSON checkpoints are not automatically invalidated when source data, inputs or flow definitions change. Use distinct output paths or explicit overwrite/regeneration where appropriate. Trusted Flow Python scripts retain host permissions and are not sandboxed by default.
