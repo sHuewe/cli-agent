@@ -1,4 +1,10 @@
 {
+  "systemPrompt.open": "System prompt",
+  "systemPrompt.description": "Changes apply only to this session. Configuration files and history are not changed.",
+  "systemPrompt.overridden": "Session override active",
+  "systemPrompt.default": "Project default",
+  "systemPrompt.reset": "Reset to default",
+  "systemPrompt.apply": "Apply",
   "auth.title": "Access token required",
   "auth.description": "Enter the Web-UI access token printed in the cli-agent console.",
   "auth.label": "Access token",

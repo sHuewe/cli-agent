@@ -163,9 +163,42 @@ class AgentSession:
         self._busy = False
         self._run: AgentRun | None = None
         self.agent: Any = None
+        self._default_system_prompt: str | None = None
+        self._system_prompt_override: str | None = None
         self.broker = WebUiApprovalBroker(workspace=approval_workspace)
         self._approval_sender = self._send_approval
         self.broker.attach(self._approval_sender)
+
+    def system_prompt_snapshot(self) -> dict[str, Any]:
+        """Only the replaceable base prompt, never the composed harness prompt."""
+        if self._default_system_prompt is None:
+            raise RuntimeError("System prompt is unavailable.")
+        return {
+            "prompt": (self._system_prompt_override if self._system_prompt_override is not None
+                       else self._default_system_prompt),
+            "overridden": self._system_prompt_override is not None,
+        }
+
+    def set_system_prompt_override(self, prompt: str | None) -> None:
+        """Atomically update an idle session. No file or history mutation."""
+        from cli_agent.settings.project_config import MAX_SYSTEM_PROMPT_BYTES
+
+        if (self._busy or self._closed or self._closing or self._pending_frontend
+                or self._pending_interrupt is not None):
+            raise RuntimeError("Session is busy or closed.")
+        if self._default_system_prompt is None:
+            raise RuntimeError("System prompt is unavailable.")
+        if prompt is not None:
+            if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt:
+                raise ValueError("System prompt must be nonempty text without NUL.")
+            try:
+                size = len(prompt.encode("utf-8"))
+            except UnicodeError as exc:
+                raise ValueError("System prompt must be valid UTF-8.") from exc
+            if size > MAX_SYSTEM_PROMPT_BYTES:
+                raise ValueError("System prompt exceeds the size limit.")
+        self.agent.base_system_prompt = self._default_system_prompt if prompt is None else prompt
+        self._system_prompt_override = prompt
 
     async def start(self) -> None:
         self._task = asyncio.create_task(self._worker())
@@ -181,6 +214,7 @@ class AgentSession:
             agent = self._factory(self)
             async with agent:
                 self.agent = agent
+                self._default_system_prompt = getattr(agent, "base_system_prompt", None)
                 if not self._startup_ready.done():
                     self._startup_ready.set_result(None)
                 for initial_command in self.initial_commands:
@@ -211,6 +245,9 @@ class AgentSession:
                             self.published_artifacts.clear()
                             self._published_tool_calls.clear()
                             self._remember("user", run.prompt)
+                            if self._system_prompt_override is not None:
+                                from cli_agent.security.audit import record_security_event
+                                record_security_event(agent, "system_prompt_override", "active")
                             answer = await agent.ask(run.prompt)
                         if not isinstance(answer, str):
                             raise TypeError("Agentenantwort muss Text sein.")

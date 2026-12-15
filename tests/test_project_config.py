@@ -706,3 +706,22 @@ def test_project_ui_legacy_booleans_keep_no_custom_labels(tmp_path: Path):
     assert buttons.commands.tokens is False
     assert buttons.labels == {}
     assert buttons.commands.labels == {}
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_system_prompt_override_is_project_only(tmp_path, value):
+    global_config = tmp_path / "global.toml"
+    global_config.write_text(f"[ui]\nallow_system_prompt_override = {value}\n")
+    with pytest.raises(ValueError, match="only allowed in workspace project.toml"):
+        load_config(global_config, workspace=tmp_path)
+
+
+def test_system_prompt_override_defaults_off_and_project_enables(tmp_path):
+    global_config = tmp_path / "global.toml"
+    global_config.write_text("")
+    assert load_config(global_config, workspace=tmp_path).ui.allow_system_prompt_override is False
+    _project(tmp_path, "[ui]\nallow_system_prompt_override = true\n")
+    assert load_config(global_config, workspace=tmp_path).ui.allow_system_prompt_override is True
+    _project(tmp_path, '[ui]\nallow_system_prompt_override = "true"\n')
+    with pytest.raises(ValueError, match="must be a boolean"):
+        load_config(global_config, workspace=tmp_path)

@@ -149,6 +149,7 @@ class UiConfig:
     theme: str = "bright"
     stylesheets: tuple[str, ...] = ()
     buttons: UiButtonsConfig = field(default_factory=UiButtonsConfig)
+    allow_system_prompt_override: bool = False
 
 
 @dataclass(frozen=True)
@@ -727,7 +728,7 @@ def _ui_config(values: Any) -> UiConfig:
     """Parse presentation-only browser settings, with strict field validation."""
     if not isinstance(values, dict):
         raise ValueError("[ui] must be a table.")
-    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons"}:
+    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override"}:
         raise ValueError("[ui] contains unknown options.")
 
     title = values.get("title", "cli-agent")
@@ -817,6 +818,7 @@ def _ui_config(values: Any) -> UiConfig:
         title=title, show_metadata=_bool_value(values, "show_metadata", True, section="ui"),
         icon=icon, default_language=default_language, template=template,
         theme=theme, stylesheets=tuple(stylesheets), buttons=button_config,
+        allow_system_prompt_override=_bool_value(values, "allow_system_prompt_override", False, section="ui"),
     )
 
 
@@ -896,6 +898,8 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
     if config_file.exists():
         with config_file.open("rb") as handle:
             values = tomllib.load(handle)
+    if isinstance(values.get("ui"), dict) and "allow_system_prompt_override" in values["ui"]:
+        raise ValueError("ui.allow_system_prompt_override is only allowed in workspace project.toml.")
     if workspace is not None:
         from cli_agent.settings.project_config import (
             merge_project_overrides, read_project_overrides,

@@ -173,6 +173,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
             Route("/ui/reconnect/{session_id}/{run_id}", api["ui_reconnect_run"], methods=["GET"]),
             Route("/ui/render", browser["ui_render"], methods=["POST"]),
             Route("/ui/command", browser["ui_command"], methods=["POST"]),
+            Route("/ui/sessions/{session_id}/system-prompt", browser["ui_system_prompt"], methods=["GET", "PATCH"]),
         ] if ui is not None else [])),
         lifespan=lifespan,
         middleware=[Middleware(BaseHTTPMiddleware, dispatch=authenticate)],

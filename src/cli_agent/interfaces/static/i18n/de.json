@@ -1,4 +1,10 @@
 {
+  "systemPrompt.open": "Systemprompt",
+  "systemPrompt.description": "Änderungen gelten nur für diese Session. Konfigurationsdateien und Verlauf bleiben unverändert.",
+  "systemPrompt.overridden": "Session-Override aktiv",
+  "systemPrompt.default": "Projektstandard",
+  "systemPrompt.reset": "Auf Standard zurücksetzen",
+  "systemPrompt.apply": "Übernehmen",
   "auth.title": "Access-Token erforderlich",
   "auth.description": "Gib das Access-Token ein, das cli-agent in der Konsole ausgibt.",
   "auth.label": "Access-Token",
