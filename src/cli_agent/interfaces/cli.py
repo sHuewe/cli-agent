@@ -829,6 +829,9 @@ async def run(args: argparse.Namespace) -> None:
            if config.skills.enabled or getattr(args, "skill", ()) else {}),
     )
     agent.telemetry_config = telemetry_config
+    from cli_agent.security.audit import initialize_security_audit
+
+    initialize_security_audit(agent, admin_config)
 
     async with agent:
         for url in getattr(args, "add_web_context", ()):

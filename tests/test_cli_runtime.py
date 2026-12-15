@@ -440,6 +440,71 @@ def test_interactive_mode_ignores_empty_input_runs_prompt_and_quits(tmp_path, mo
     assert "answer:hello" in output
 
 
+@pytest.mark.parametrize("audit_enabled, remote_enabled", [(False, False), (True, False), (True, True)])
+def test_interactive_mode_applies_security_audit_before_context_entry(
+    tmp_path, monkeypatch, capsys, audit_enabled, remote_enabled,
+) -> None:
+    import json
+
+    from cli_agent.security import audit as audit_module
+    from cli_agent.security.audit_remote import RemoteAuditConfig
+
+    captured = {}
+    _patch_runtime(monkeypatch, captured)
+    remote = RemoteAuditConfig(
+        enabled=remote_enabled,
+        endpoint="https://collector.example/v1/logs" if remote_enabled else "",
+    )
+    policy = AdminConfig(
+        security_audit_enabled=audit_enabled,
+        security_audit_revision="interactive-test",
+        security_audit_remote=remote,
+    )
+    monkeypatch.setattr(cli_module, "load_admin_config", lambda: policy)
+    remote_records = []
+    remote_configs = []
+
+    def fake_remote_sink(config):
+        remote_configs.append(config)
+        return SimpleNamespace(emit=remote_records.append) if config.enabled else None
+
+    monkeypatch.setattr(audit_module, "remote_audit_sink", fake_remote_sink)
+    base_agent = cli_module.WebContextCliAgent
+
+    class AuditedAgent(base_agent):
+        async def __aenter__(self):
+            assert hasattr(self, "_security_audit") is audit_enabled
+            audit_module.record_security_event(self, "mcp_connection", "connected")
+            return await super().__aenter__()
+
+        async def ask(self, prompt):
+            audit_module.record_security_event(self, "tool_approval", "approved")
+            audit_module.record_security_event(self, "tool_dispatch", "started")
+            return await super().ask(prompt)
+
+    monkeypatch.setattr(cli_module, "WebContextCliAgent", AuditedAgent)
+    answers = iter(["hello", "quit"])
+    monkeypatch.setattr(builtins, "input", lambda _prompt: next(answers))
+
+    asyncio.run(cli_module.run(_args(tmp_path)))
+
+    assert captured["prompts"] == ["hello"]
+    assert captured["entered"] and captured["exited"]
+    output = capsys.readouterr().err
+    records = [json.loads(line) for line in output.splitlines()]
+    if audit_enabled:
+        assert remote_configs == [remote]
+        assert [r["event"] for r in records] == [
+            "policy_active", "mcp_connection", "tool_approval", "tool_dispatch",
+        ]
+        assert [r["sequence"] for r in records] == [1, 2, 3, 4]
+        assert len({r["session"] for r in records}) == 1
+        assert all(r["policy_revision"] == "interactive-test" for r in records)
+        assert "".join(remote_records) == (output if remote_enabled else "")
+    else:
+        assert records == remote_configs == remote_records == []
+
+
 def test_interactive_mode_reports_agent_error_and_exits_cleanly_on_eof(
     tmp_path,
     monkeypatch,
