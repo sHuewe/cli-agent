@@ -7,7 +7,7 @@ collector (Jaeger, Tempo, or an OpenTelemetry Collector).
 Install the extra:
 
 ```shell
-pip install 'cli-agent[telemetry]'
+pip install 'shuewe-cli-agent[telemetry]'
 ```
 
 ## Administrative authorization

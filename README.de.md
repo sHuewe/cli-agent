@@ -453,10 +453,10 @@ im Terminal bedient werden. Die Web-Abhängigkeiten gehören bewusst nicht zur
 Standardinstallation:
 
 ```powershell
-pipx install "cli-agent[web]"
+pipx install "shuewe-cli-agent[web]"
 ```
 
-Bei einer normalen Installation mit `pipx install cli-agent` bleibt
+Bei einer normalen Installation mit `pipx install shuewe-cli-agent` bleibt
 `cli-agent` unverändert nutzbar; `--with-web-ui` schlägt dann mit einem
 Hinweis auf das optionale `web`-Extra fehl.
 

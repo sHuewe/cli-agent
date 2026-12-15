@@ -8,7 +8,7 @@ its own conversation history, MCP lifecycle and tool approvals.
 ## Startup
 
 ```powershell
-pipx install "cli-agent[web]"
+pipx install "shuewe-cli-agent[web]"
 cli-agent-api --config config.toml --with-os-read --port 8765
 ```
 
