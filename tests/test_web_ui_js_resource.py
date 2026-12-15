@@ -434,3 +434,92 @@ def test_planning_context_is_selectable_in_working_context_view():
         assert "context.planningRun" in catalog
         assert "context.knowledgePlanning" in catalog
         assert "context.planningDetails" in catalog
+
+
+def test_manual_browser_token_dialog_and_bootstrap_retry():
+    import shutil
+    import subprocess
+    import pytest
+    from cli_agent.interfaces.web_ui import INDEX_HTML
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
+
+    assert 'id="browser-token-input" type="password"' in INDEX_HTML
+    assert 'id="browser-token-form" method="dialog"' in INDEX_HTML
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    start = API_APP_JS.index("  function tokenFromFragment()")
+    end = API_APP_JS.index("  // In-process API transport;", start)
+    dialog_logic = API_APP_JS[start:end]
+    start = API_APP_JS.index("  async function bootstrap()")
+    end = API_APP_JS.index("      sessionId = response.session_id;", start)
+    bootstrap_logic = API_APP_JS[start:end] + "\n    } catch (error) { throw error; }\n  }\n"
+    script = r"""
+const assert = require("node:assert/strict");
+const listeners = {};
+const elements = {
+  "browser-token-dialog": {
+    open: false, addEventListener(type, cb) { listeners[type] = cb; },
+    showModal() { this.open = true; }, close() { this.open = false; }
+  },
+  "browser-token-form": {
+    addEventListener(type, cb) { listeners[type] = cb; },
+    removeEventListener(type, cb) { if (listeners[type] === cb) delete listeners[type]; }
+  },
+  "browser-token-input": {value: "", focus() {}},
+  "browser-token-submit": {},
+  "browser-token-error": {}
+};
+const storage = new Map();
+const window = {
+  location: {hash: "", pathname: "/", search: ""},
+  history: {replaceState() {}},
+  sessionStorage: {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key)
+  }
+};
+const document = {getElementById: name => elements[name]};
+function setSessionStatus() {}
+const requests = [];
+async function api(path, method, body) {
+  requests.push({path, method, body, token});
+  if (token !== "good-token") throw Object.assign(new Error("Rejected"), {status: 403});
+  return {json: async () => ({session_id: "new-session"})};
+}
+""" + dialog_logic + bootstrap_logic + r"""
+function submit(value) {
+  tokenInput.value = value;
+  listeners.submit({preventDefault() {}});
+}
+(async () => {
+  const running = bootstrap();
+  assert.equal(tokenDialog.open, true);
+  assert.equal(requests.length, 0);
+  submit("wrong-token");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(tokenDialog.open, true);
+  assert.equal(tokenError.hidden, false);
+  assert.equal(storage.has("cli-agent-browser-token"), false);
+  assert.equal(tokenInput.value, "");
+  submit(" good-token ");
+  await running;
+  assert.equal(tokenDialog.open, false);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].token, "good-token");
+  assert.deepEqual(requests[1].body, {});
+  assert.equal(storage.get("cli-agent-browser-token"), "good-token");
+  assert.equal(tokenInput.value, "");
+  // Existing automatic URL-fragment and reload behavior remains available.
+  window.location.hash = "#token=link-token";
+  assert.equal(tokenFromFragment(), "link-token");
+  window.location.hash = "";
+  assert.equal(tokenFromFragment(), "link-token");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        [node, "-e", script], text=True, encoding="utf-8",
+        capture_output=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stderr

@@ -72,6 +72,16 @@
     </form>
     {% endblock composer %}
   </main>
+  <dialog id="browser-token-dialog" aria-labelledby="browser-token-title">
+    <h2 id="browser-token-title" data-i18n="auth.title">Access token required</h2>
+    <p class="meta" data-i18n="auth.description">Enter the Web-UI access token printed in the cli-agent console.</p>
+    <form id="browser-token-form" method="dialog">
+      <label for="browser-token-input" data-i18n="auth.label">Access token</label>
+      <input id="browser-token-input" type="password" autocomplete="off" spellcheck="false" required>
+      <p id="browser-token-error" role="alert" hidden data-i18n="auth.rejected">Access rejected. Check the token and local URL.</p>
+      <button id="browser-token-submit" type="submit" data-i18n="auth.connect">Connect</button>
+    </form>
+  </dialog>
   {% block dialogs %}
   {% block sessions_dialog %}
   <dialog id="sessions-dialog" class="working-context-dialog">

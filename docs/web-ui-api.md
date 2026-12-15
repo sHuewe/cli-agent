@@ -23,7 +23,13 @@ access or ordinary Docker bridge port forwarding. An
 
 The console displays and opens a local URL with a browser token in its fragment.
 The frontend removes the fragment and keeps the credential within that tab's
-session storage for reloads. The browser token is separate from the API bearer
+session storage for reloads. If you open the bare local URL (for example
+`http://127.0.0.1:8765/` in a Docker demo), the UI prompts for the Web-UI
+access token printed in the console when no token is available. If bootstrap
+authentication is rejected, the dialog allows another attempt. The password
+field is cleared on submission; the manually entered token is sent only in
+the existing bearer header and retained in tab session storage after successful
+bootstrap. No new authentication endpoint or access grant is introduced. The browser token is separate from the API bearer
 credential and can manage the local UI sessions but cannot directly control an
 agent session without its separate exclusive tab lease.
 Browser state-changing requests must carry the same-origin Origin header and
@@ -83,7 +89,8 @@ session can be reopened or explicitly closed without affecting other tabs.
 
 The new-tab URL includes a short-lived **single-use ticket** and the browser
 access token in its URL fragment. The fragment is removed on load. Copying the
-cleaned URL into another tab is not a supported way to open a session. Each
+cleaned URL into another tab does not reopen the original session or bypass
+its tab lease. Each
 claimed session receives a random server-side lease whose secret exists only
 in the JavaScript context of the active page, not in sessionStorage.
 

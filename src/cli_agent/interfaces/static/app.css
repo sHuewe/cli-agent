@@ -454,3 +454,25 @@ pre, .state-content {
   button { transition: none; }
 }
 
+
+/* Browser token entry is a modal, independent of chat and session dialogs. */
+#browser-token-dialog { width: min(440px, calc(100vw - 32px)); }
+#browser-token-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  position: static;
+  background: transparent;
+  gap: 12px;
+}
+#browser-token-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  font: inherit;
+  color: var(--ui-text, CanvasText);
+  background: var(--ui-panel, Canvas);
+  border: 1px solid var(--ui-border, GrayText);
+  border-radius: 8px;
+}
+#browser-token-error { margin: 0; }
+#browser-token-submit { justify-self: end; }
