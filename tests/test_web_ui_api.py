@@ -1282,3 +1282,66 @@ def test_web_ui_socket_reuses_port_after_active_close():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as restarted:
         _bind_web_ui_socket(restarted, "127.0.0.1", port)
         assert restarted.getsockname() == ("127.0.0.1", port)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_ui_system_prompt_override_is_project_opt_in_and_session_local(enabled):
+    from cli_agent.settings.config import UiConfig
+
+    def factory(session):
+        agent = BrowserAgent(session)
+        agent.base_system_prompt = "Project default"
+        return agent
+
+    service = AgentApiService(factory)
+    first = await service.create()
+    second = await service.create()
+    registry = BrowserSessionRegistry(service, first.id)
+    registry.register(second.id)
+    first_lease = registry.claim(first.id)
+    second_lease = registry.claim(second.id)
+    ui = {"token": "browser-secret", "origin": "http://127.0.0.1:9191",
+          "registry": registry, "session_id": first.id, "info": {},
+          "ui_config": UiConfig(allow_system_prompt_override=enabled)}
+    headers = {**browser_headers(), "Origin": ui["origin"], "X-Cli-Agent-Lease": first_lease}
+    other = {**headers, "X-Cli-Agent-Lease": second_lease}
+    first_url = f"/ui/sessions/{first.id}/system-prompt"
+    second_url = f"/ui/sessions/{second.id}/system-prompt"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service, ui=ui)),
+                                     base_url=ui["origin"]) as client:
+            index = await client.get("/")
+            assert ('id="edit-system-prompt"' in index.text) is enabled
+            # Disabled routes cannot disclose or modify even an owned session.
+            if not enabled:
+                assert (await client.get(first_url, headers=headers)).status_code == 403
+                assert (await client.patch(first_url, headers=headers, json={"prompt": "new"})).status_code == 403
+                return
+            assert (await client.get(first_url, headers=other)).status_code == 403
+            assert (await client.patch(first_url, headers=other, json={"prompt": "new"})).status_code == 403
+            assert (await client.get(first_url, headers={"Authorization": "Bearer " + service.token})).status_code == 403
+            assert (await client.get(first_url, headers=headers)).json() == {"prompt": "Project default", "overridden": False}
+            assert (await client.patch(first_url, headers=headers, json={"prompt": "Session A"})).json() == {"prompt": "Session A", "overridden": True}
+            assert first.agent.base_system_prompt == "Session A"
+            assert (await client.get(second_url, headers=other)).json() == {"prompt": "Project default", "overridden": False}
+            assert (await client.patch(second_url, headers=other, json={"prompt": "Session B"})).status_code == 200
+            first.ui_messages.append({"role": "user", "content": "old history"})
+            assert (await client.post(f"/sessions/{first.id}/reset", headers=headers)).status_code == 200
+            assert first.ui_messages == [] and first.agent.base_system_prompt == "Session A"
+            first.ui_messages.append({"role": "user", "content": "keep me"})
+            for invalid in ("", "  ", 42, "a" * (256 * 1024 + 1), "\x00"):
+                assert (await client.patch(first_url, headers=headers, json={"prompt": invalid})).status_code == 400
+            first._busy = True
+            try:
+                assert (await client.patch(first_url, headers=headers, json={"prompt": None})).status_code == 409
+            finally:
+                first._busy = False
+            assert (await client.patch(first_url, headers=headers, json={"prompt": None})).json() == {"prompt": "Project default", "overridden": False}
+            assert first.ui_messages == [{"role": "user", "content": "keep me"}]
+            assert second.agent.base_system_prompt == "Session B"
+            third = await service.create()
+            assert third.agent.base_system_prompt == "Project default"
+            assert third.system_prompt_snapshot()["overridden"] is False
+    finally:
+        await service.shutdown()

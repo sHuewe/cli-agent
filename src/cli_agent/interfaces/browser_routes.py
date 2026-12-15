@@ -303,6 +303,45 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         except ValueError as exc:
             return error(400, str(exc))
 
+    async def ui_system_prompt(request: Request) -> Response:
+        """Browser-only, project-opt-in, tab-lease-bound session configuration."""
+        import secrets
+
+        if not getattr(ui.get("ui_config"), "allow_system_prompt_override", False):
+            return error(403, "System prompt editing is disabled for this project.")
+        if (request.headers.get("x-cli-agent-browser") != "1"
+                or not secrets.compare_digest(
+                    request.headers.get("authorization", ""), "Bearer " + ui["token"])):
+            return error(403, "Browser authentication required.")
+        sid = request.path_params["session_id"]
+        lease = request.headers.get("x-cli-agent-lease")
+
+        def owned_session():
+            if not ui["registry"].is_owner(sid, lease):
+                raise PermissionError
+            return service.sessions[sid]
+
+        try:
+            session = owned_session()
+            if request.method == "PATCH":
+                async with checked_json(request) as body:
+                    if set(body) != {"prompt"}:
+                        return error(400, "Expected a prompt string or null to reset.")
+                    # Revalidate ownership after receiving the body; update and
+                    # idle-state check are synchronous on the event loop.
+                    session = owned_session()
+                    session.set_system_prompt_override(body["prompt"])
+            return JSONResponse(session.system_prompt_snapshot(),
+                                headers={"Cache-Control": "no-store"})
+        except PermissionError:
+            return error(403, "Session does not belong to this tab.")
+        except KeyError:
+            return error(404, "Session not found.")
+        except RuntimeError as exc:
+            return error(409, str(exc))
+        except ValueError as exc:
+            return error(400, str(exc))
+
     async def ui_command(request: Request) -> Response:
         """CLI-only commands are intentionally outside the AG-UI contract."""
         if not (ui is not None):
@@ -365,5 +404,6 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         ("ui_release", ui_release),
         ("ui_heartbeat", ui_heartbeat),
         ("ui_render", ui_render),
+        ("ui_system_prompt", ui_system_prompt),
         ("ui_command", ui_command),
     )}

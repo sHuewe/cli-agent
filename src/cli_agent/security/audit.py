@@ -19,6 +19,7 @@ _LOCK = threading.Lock()
 _EVENTS = {
     "policy_active", "mcp_connection", "mcp_contract", "tool_rejected", "a2a_request",
     "tool_approval", "tool_dispatch", "tool_result", "native_tool_result",
+    "system_prompt_override",
 }
 _OUTCOMES = {
     "active", "connected", "blocked", "failed", "missing", "mismatch",

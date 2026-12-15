@@ -26,6 +26,9 @@
   const closeSessionsButton = document.getElementById("close-sessions");
   const refreshSessionsButton = document.getElementById("refresh-sessions");
   const resetHistory = document.getElementById("reset-history");
+  // Optional elements: older custom templates need not implement the editor.
+  const editSystemPrompt = document.querySelector("#edit-system-prompt");
+  const systemPromptDialog = document.querySelector("#system-prompt-dialog");
   const meta = document.getElementById("session-meta");
   const showWorkingContext = document.getElementById("show-working-context");
   const workingContextDialog = document.getElementById("working-context-dialog");
@@ -379,6 +382,7 @@
     stopRun.disabled = disconnected || !runId;
     showWorkingContext.disabled = disconnected;
     resetHistory.disabled = busy || disconnected;
+    if (editSystemPrompt) editSystemPrompt.disabled = busy || disconnected || !systemPromptDialog;
     quit.disabled = busy || disconnected;
 
     for (const button of commandButtons) {
@@ -1455,6 +1459,84 @@
   contextTabMessages.addEventListener("click", () => setContextTab("messages"));
   contextTabTools.addEventListener("click", () => setContextTab("tools"));
   contextTabContexts.addEventListener("click", () => setContextTab("contexts"));
+
+  if (editSystemPrompt && systemPromptDialog) {
+    const field = systemPromptDialog.querySelector("#system-prompt-value");
+    const status = systemPromptDialog.querySelector("#system-prompt-status");
+    const error = systemPromptDialog.querySelector("#system-prompt-error");
+    const apply = systemPromptDialog.querySelector("#system-prompt-apply");
+    const reset = systemPromptDialog.querySelector("#system-prompt-reset");
+    const close = systemPromptDialog.querySelector("#system-prompt-close");
+    if (field && status && error && apply && reset && close) {
+      let pending = false;
+      let loaded = false;
+      let overridden = false;
+      let current = "";
+      function renderStatus() {
+        status.textContent = t(overridden ? "systemPrompt.overridden" : "systemPrompt.default");
+      }
+      function controls() {
+        field.disabled = pending || !loaded;
+        apply.disabled = pending || !loaded || !field.value.trim() || field.value === current;
+        reset.disabled = pending || !loaded || !overridden;
+      }
+      function load(payload) {
+        current = payload.prompt;
+        overridden = payload.overridden === true;
+        field.value = current;
+        loaded = true;
+        renderStatus();
+      }
+      function showError(exc) {
+        error.textContent = String(exc?.message || exc);
+        error.hidden = false;
+      }
+      function endpoint() {
+        return "/ui/sessions/" + encodeURIComponent(sessionId) + "/system-prompt";
+      }
+      async function change(value) {
+        if (pending || busy || !sessionId || !loaded) return;
+        pending = true;
+        error.hidden = true;
+        controls();
+        try {
+          load(await (await api(endpoint(), "PATCH", {prompt: value})).json());
+        } catch (exc) {
+          showError(exc);
+        } finally {
+          pending = false;
+          controls();
+        }
+      }
+      editSystemPrompt.addEventListener("click", async () => {
+        if (pending || busy || !sessionId) return;
+        pending = true;
+        loaded = false;
+        field.value = "";
+        status.textContent = "";
+        error.hidden = true;
+        controls();
+        systemPromptDialog.showModal();
+        try {
+          load(await (await api(endpoint())).json());
+        } catch (exc) {
+          showError(exc);
+        } finally {
+          pending = false;
+          controls();
+        }
+      });
+      field.addEventListener("input", controls);
+      apply.addEventListener("click", () => { void change(field.value); });
+      reset.addEventListener("click", () => { void change(null); });
+      close.addEventListener("click", () => systemPromptDialog.close());
+      window.addEventListener("cli-agent-language-change", () => {
+        if (loaded) renderStatus();
+      });
+    } else {
+      editSystemPrompt.hidden = true;
+    }
+  }
 
   resetHistory.addEventListener("click", () => {
     if (busy || !sessionId) {
