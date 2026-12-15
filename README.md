@@ -476,3 +476,7 @@ Optional [Agent Skills](docs/skills.md) provide procedural guidance independentl
 ### AI output labeling
 
 Optional `[output].ai_label`, CLI `--ai-label`, and Flow step `ai_label` mark explicit model output files with model/provider provenance. `sidecar` preserves output bytes; `inline` additionally marks human-readable MD/TXT. See [AI output labeling](docs/output-labels.md) for admin minimums and limits.
+
+### Experimental A2A server
+
+Expose a configured cli-agent as a stateless, authenticated A2A 1.0 text agent with `shuewe-cli-agent[a2a]`. See [A2A server](docs/a2a-server.md) for the operator configuration, TLS, approval semantics and client example.

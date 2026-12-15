@@ -3011,6 +3011,10 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+a2a = [
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
 dev = [
     { name = "coverage" },
     { name = "cryptography" },
@@ -3056,12 +3060,14 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1,<2" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6,<8" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "starlette", marker = "extra == 'a2a'", specifier = ">=1.6,<2" },
     { name = "starlette", marker = "extra == 'web'", specifier = ">=1.6,<2" },
     { name = "trafilatura", specifier = ">=2.2,<3" },
+    { name = "uvicorn", marker = "extra == 'a2a'", specifier = ">=0.35,<1" },
     { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.35,<1" },
     { name = "websockets", marker = "extra == 'web'", specifier = ">=17,<18" },
 ]
-provides-extras = ["rag", "telemetry", "web", "dev"]
+provides-extras = ["a2a", "rag", "telemetry", "web", "dev"]
 
 [[package]]
 name = "six"

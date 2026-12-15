@@ -17,7 +17,7 @@ from cli_agent.security.audit_remote import RemoteAuditConfig, remote_audit_sink
 
 _LOCK = threading.Lock()
 _EVENTS = {
-    "policy_active", "mcp_connection", "mcp_contract", "tool_rejected",
+    "policy_active", "mcp_connection", "mcp_contract", "tool_rejected", "a2a_request",
     "tool_approval", "tool_dispatch", "tool_result", "native_tool_result",
 }
 _OUTCOMES = {
