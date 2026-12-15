@@ -1,4 +1,9 @@
 {
+  "auth.title": "Access token required",
+  "auth.description": "Enter the Web-UI access token printed in the cli-agent console.",
+  "auth.label": "Access token",
+  "auth.rejected": "Access rejected. Check the token and local URL.",
+  "auth.connect": "Connect",
   "language.label": "Language",
   "connection.establishing": "Connecting …",
   "session.new": "New session in new tab",

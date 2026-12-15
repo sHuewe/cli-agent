@@ -591,17 +591,40 @@
   }
 
   const entryTicket = new URLSearchParams(window.location.hash.slice(1)).get("ticket");
-  const token = tokenFromFragment();
-  if (!token) {
+  let token = tokenFromFragment();
+  const tokenDialog = document.getElementById("browser-token-dialog");
+  const tokenForm = document.getElementById("browser-token-form");
+  const tokenInput = document.getElementById("browser-token-input");
+  const tokenSubmit = document.getElementById("browser-token-submit");
+  const tokenError = document.getElementById("browser-token-error");
+
+  // Keep the rest of the UI inert until the browser has authenticated.
+  tokenDialog.addEventListener("cancel", event => event.preventDefault());
+  function requestBrowserToken(rejected = false) {
     setSessionStatus("error.invalidLink");
-    prompt.disabled = true;
-    send.disabled = true;
-    return;
+    tokenError.hidden = !rejected;
+    tokenInput.value = "";
+    tokenInput.disabled = false;
+    tokenSubmit.disabled = false;
+    if (!tokenDialog.open) tokenDialog.showModal();
+    tokenInput.focus();
+    return new Promise(resolve => {
+      function submit(event) {
+        event.preventDefault();
+        const value = tokenInput.value.trim();
+        if (!value) return;
+        tokenForm.removeEventListener("submit", submit);
+        tokenInput.value = "";
+        tokenInput.disabled = true;
+        tokenSubmit.disabled = true;
+        resolve(value);
+      }
+      tokenForm.addEventListener("submit", submit);
+    });
   }
 
-
   // In-process API transport; no WebSocket or direct agent calls.
-  // Token arrives only in the URL fragment and is immediately removed.
+  // Remove any entry-link token and ticket from the URL immediately.
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
   let reconnectAttempts = 0;
   let sessionId = null;
@@ -635,7 +658,9 @@
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
-      throw new Error(error.error || "HTTP " + response.status);
+      const failure = new Error(error.error || "HTTP " + response.status);
+      failure.status = response.status;
+      throw failure;
     }
     return response;
   }
@@ -1273,22 +1298,40 @@
     let previous = null;
     try { previous = window.sessionStorage.getItem("cli-agent-session-id"); }
     catch (_error) {}
-    const payload = ticket ? {ticket} : (previous ? {session_id: previous} : {});
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
     try {
+      if (!token) token = await requestBrowserToken();
       let response;
-      // pagehide release on reload is asynchronous. Allow a short handoff
-      // interval, but NEVER steal an active lease from another tab.
-      for (let attempt = 0; attempt < 6; attempt += 1) {
+      let attempt = 0;
+      while (true) {
+        const payload = ticket ? {ticket} : (previous ? {session_id: previous} : {});
         try {
           response = await (await api("/ui/bootstrap", "POST", payload)).json();
           break;
         } catch (error) {
+          if (error.status === 401 || error.status === 403) {
+            // Authentication failures do not reach the session registry.
+            // A restarted server may also invalidate the old session ID.
+            try {
+              window.sessionStorage.removeItem("cli-agent-browser-token");
+              window.sessionStorage.removeItem("cli-agent-session-id");
+            } catch (_error) {}
+            previous = null;
+            token = await requestBrowserToken(true);
+            attempt = 0;
+            continue;
+          }
+          // pagehide release on reload is asynchronous. Allow a short handoff
+          // interval, but NEVER steal an active lease from another tab.
           if (ticket || !String(error.message).includes("bereits in einem anderen Tab")
-                     || attempt === 5) throw error;
+                     || attempt >= 5) throw error;
+          attempt += 1;
           await new Promise(resolve => window.setTimeout(resolve, 300));
         }
       }
+      try { window.sessionStorage.setItem("cli-agent-browser-token", token); }
+      catch (_error) {}
+      if (tokenDialog.open) tokenDialog.close();
       sessionId = response.session_id;
       leaseToken = response.lease;
       aguiMessages = Array.isArray(response.agui_messages)
@@ -1327,6 +1370,7 @@
       }
       startHeartbeat();
     } catch (error) {
+      if (tokenDialog.open) tokenDialog.close();
       setSessionStatus("session.openFailed");
       showApiError(error);
     }

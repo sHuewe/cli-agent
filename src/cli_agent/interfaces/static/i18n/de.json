@@ -1,4 +1,9 @@
 {
+  "auth.title": "Access-Token erforderlich",
+  "auth.description": "Gib das Access-Token ein, das cli-agent in der Konsole ausgibt.",
+  "auth.label": "Access-Token",
+  "auth.rejected": "Zugriff abgelehnt. Prüfe das Token und die lokale URL.",
+  "auth.connect": "Verbinden",
   "language.label": "Sprache",
   "connection.establishing": "Verbindung wird hergestellt …",
   "session.new": "Neue Session in neuem Tab",
