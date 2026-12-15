@@ -14,7 +14,10 @@ The distributed admin example and Windows setup script enable the local
 stream by default, without configuring remote export. If no admin policy
 or security_audit section exists, the runtime default remains disabled.
 User/project logging or telemetry settings do not enable the stream. The administrative revision is a non-secret operator
-label, not proof of the effective policy content. Prepared runtimes emit
+label, not proof of the effective policy content. Prepared CLI/Flow runtimes,
+standalone API sessions and embedded Web UI sessions apply the same
+administrative audit policy before connecting to MCP services. Each enabled
+agent emits a `policy_active` record at initialization. Prepared runtimes emit
 bounded JSON lines to stderr with timestamp, random runtime correlation ID,
 sequence number, policy revision, event/outcome and an optional SHA-256 of
 a registered server/tool identifier. Unknown model-generated names are

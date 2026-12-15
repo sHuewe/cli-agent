@@ -291,6 +291,9 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             **({"skills": config.skills} if getattr(getattr(config, "skills", None), "enabled", False) else {}),
         )
         agent.telemetry_config = telemetry_config
+        from cli_agent.security.audit import initialize_security_audit
+
+        initialize_security_audit(agent, admin)
         agent.event_callback = session.on_agent_event
         session.broker.set_event_sender(session._send_user_message)
         return agent

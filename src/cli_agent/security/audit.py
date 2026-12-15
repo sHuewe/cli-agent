@@ -95,6 +95,16 @@ class SecurityAudit:
                 self._remote_sink.emit(line)
 
 
+def initialize_security_audit(owner: object, policy: object) -> None:
+    """Apply the administrator's audit policy before a prepared agent starts."""
+    if getattr(policy, "security_audit_enabled", False) is True:
+        audit = SecurityAudit(
+            policy.security_audit_revision, getattr(policy, "security_audit_remote", None),
+        )
+        owner._security_audit = audit
+        audit.emit("policy_active", "active")
+
+
 def record_security_event(owner: object, event: str, outcome: str, *, identifier: str | None = None) -> None:
     audit = getattr(owner, "_security_audit", None)
     if isinstance(audit, SecurityAudit):

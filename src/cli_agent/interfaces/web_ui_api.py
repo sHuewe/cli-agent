@@ -133,6 +133,9 @@ async def run_web_ui_via_api(
                if skills.enabled or initial_skills else {}),
         )
         agent.telemetry_config = telemetry_config
+        from cli_agent.security.audit import initialize_security_audit
+
+        initialize_security_audit(agent, admin_config)
         agent.event_callback = session.on_agent_event
         session.broker.set_event_sender(session._send_user_message)
         return agent
