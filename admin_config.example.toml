@@ -20,10 +20,10 @@ a2a_allowed_hosts = []
 
 # A2A discovery only needs a2a_allowed_hosts. HTTP is limited to literal loopback.
 # Optional credentials are bound to an exact agent name and RPC URL.
-# [[a2a.trusted_agents]]
+# [[a2a.credentials]]
 # name = "authmanager"
 # url = "https://authmanager-agent.intern:8443/a2a"
-# [a2a.trusted_agents.from_env.authentication]
+# [a2a.credentials.from_env.authentication]
 # bearer = "AUTHMANAGER_A2A_TOKEN"
 
 # Capability grant only; users must separately opt in to local tracing.

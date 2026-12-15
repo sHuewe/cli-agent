@@ -15,7 +15,7 @@ from cli_agent.settings.config import (
     _model_config, _mcp_server_config, _agent_config,
 )
 from cli_agent.security.network_policy import NetworkConfig, LOCAL_HOSTS
-from cli_agent.settings.a2a_config import A2AAgentConfig, TrustedA2AAgent, validate_trusted_a2a_agents
+from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, validate_a2a_credentials
 
 
 def _host_list(values: Any, key: str) -> tuple[str, ...]:
@@ -33,7 +33,7 @@ def _host_list(values: Any, key: str) -> tuple[str, ...]:
 def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminConfig:
     allowed = {"model_allowed_hosts", "mcp_allowed_hosts", "web_allowed_hosts",
                "model_credentials", "trusted_servers", "web_providers", "telemetry_enabled",
-               "a2a_allowed_hosts", "a2a_agents"}
+               "a2a_allowed_hosts", "a2a_credentials"}
     unknown = set(overrides) - allowed
     if unknown:
         raise TypeError(f"Unbekannte Admin-Optionen: {sorted(unknown)}")
@@ -68,12 +68,12 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         ):
             raise TypeError("web_providers requires WebProviderConfig objects.")
         result = replace(result, web=WebPolicy(tuple(providers)))
-    if "a2a_agents" in overrides:
-        agents = overrides["a2a_agents"]
-        if not isinstance(agents, (tuple, list)) or not all(isinstance(a, TrustedA2AAgent) for a in agents):
-            raise TypeError("Admin a2a_agents requires TrustedA2AAgent objects.")
-        result = replace(result, a2a_agents=tuple(agents))
-    validate_trusted_a2a_agents(result.a2a_agents, result.network)
+    if "a2a_credentials" in overrides:
+        agents = overrides["a2a_credentials"]
+        if not isinstance(agents, (tuple, list)) or not all(isinstance(a, A2ACredential) for a in agents):
+            raise TypeError("Admin a2a_credentials requires A2ACredential objects.")
+        result = replace(result, a2a_credentials=tuple(agents))
+    validate_a2a_credentials(result.a2a_credentials, result.network)
     for index, rule in enumerate(result.model_credentials):
         definition = asdict(rule)
         # TOML provides lists; frozen dataclass fields intentionally use tuples.

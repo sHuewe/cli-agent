@@ -15,7 +15,7 @@ from cli_agent.security.audit import record_security_event
 from cli_agent.security.network_policy import NetworkConfig
 from cli_agent.security.tls import create_tls_context
 from cli_agent.settings.a2a_config import (
-    A2AAgentConfig, TrustedA2AAgent, validate_a2a_url, validate_a2a_endpoint,
+    A2AAgentConfig, A2ACredential, validate_a2a_url, validate_a2a_endpoint,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ def _card_text(value: object, limit: int) -> str:
     return " ".join(value[:limit].split())[:limit]
 
 
-def select_endpoint(card: dict, selection: A2AAgentConfig, identity: TrustedA2AAgent | None,
+def select_endpoint(card: dict, selection: A2AAgentConfig, identity: A2ACredential | None,
                     network: NetworkConfig) -> str:
     interfaces = card.get("supportedInterfaces")
     candidates = []
@@ -179,7 +179,7 @@ def direct_message(result: dict, request_id: str) -> str:
 
 
 class A2AClient:
-    def __init__(self, selection: A2AAgentConfig, identity: TrustedA2AAgent | None, network: NetworkConfig):
+    def __init__(self, selection: A2AAgentConfig, identity: A2ACredential | None, network: NetworkConfig):
         self.selection = selection
         self.identity = identity
         self.network = network

@@ -43,11 +43,11 @@ Redirects are rejected. For an internal CA use host-specific
 For a peer requiring a token, add the following **only** to admin config:
 
 ```toml
-[[a2a.trusted_agents]]
+[[a2a.credentials]]
 name = "authmanager"
 url = "http://127.0.0.1:8443/a2a"
 
-[a2a.trusted_agents.from_env.authentication]
+[a2a.credentials.from_env.authentication]
 bearer = "AUTHMANAGER_A2A_TOKEN"
 ```
 
@@ -119,9 +119,9 @@ finally:
     await agent.close()
 ```
 
-Trusted SDK hosts can also supply `A2AAgentConfig` and `TrustedA2AAgent`
-objects (from `cli_agent.settings.a2a_config`) through `a2a_agents` overrides,
-and the admin `a2a_allowed_hosts` override. The SDK's tool listing reports
+Trusted SDK hosts can also supply `A2AAgentConfig` and `A2ACredential`
+objects (from `cli_agent.settings.a2a_config`) through the project `a2a_agents` and admin `a2a_credentials` overrides,
+respectively, together with the admin `a2a_allowed_hosts` override. The SDK's tool listing reports
 the normal approval requirement.
 
 ## Limits and failure semantics

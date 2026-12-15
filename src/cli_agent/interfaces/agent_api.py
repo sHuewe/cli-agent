@@ -279,7 +279,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             network=admin.network,
             web_providers=admin.web.providers,
             mcp_policy=admin.mcp,
-            **({"a2a_agents": config.a2a_agents, "trusted_a2a_agents": admin.a2a_agents}
+            **({"a2a_agents": config.a2a_agents, "a2a_credentials": admin.a2a_credentials}
                if getattr(config, "a2a_agents", ()) else {}),
             approval_callback=build_preapproval_callback(
                 getattr(args, "approve_tool", ()) or (),

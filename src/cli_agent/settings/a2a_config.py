@@ -70,7 +70,7 @@ class A2AAgentConfig:
 
 
 @dataclass(frozen=True)
-class TrustedA2AAgent:
+class A2ACredential:
     """Optional admin credential binding, not a discovery registration."""
     name: str
     url: str
@@ -118,49 +118,49 @@ def parse_a2a_agents(values: object) -> tuple[A2AAgentConfig, ...]:
     return _entries(values, A2AAgentConfig)
 
 
-def validate_trusted_a2a_agents(agents: tuple[TrustedA2AAgent, ...], network: NetworkConfig) -> None:
+def validate_a2a_credentials(agents: tuple[A2ACredential, ...], network: NetworkConfig) -> None:
     if len({agent.name for agent in agents}) != len(agents):
-        raise ValueError("Trusted A2A agent names must be unique.")
+        raise ValueError("A2A credential names must be unique.")
     for agent in agents:
         validate_a2a_url(agent.url, network)
 
 
-def parse_trusted_a2a_agents(values: object, network: NetworkConfig) -> tuple[TrustedA2AAgent, ...]:
-    if not isinstance(values, dict) or set(values) - {"trusted_agents"}:
-        raise ValueError("Admin [a2a] supports only [[a2a.trusted_agents]].")
-    raw = values.get("trusted_agents", [])
+def parse_a2a_credentials(values: object, network: NetworkConfig) -> tuple[A2ACredential, ...]:
+    if not isinstance(values, dict) or set(values) - {"credentials"}:
+        raise ValueError("Admin [a2a] supports only [[a2a.credentials]].")
+    raw = values.get("credentials", [])
     if not isinstance(raw, list):
-        raise ValueError("A2A trusted_agents must be an array of tables.")
+        raise ValueError("A2A credentials must be an array of tables.")
     agents = []
     for entry in raw:
         if not isinstance(entry, dict) or set(entry) != {"name", "url", "from_env"}:
-            raise ValueError("Invalid A2A trusted agent fields.")
+            raise ValueError("Invalid A2A credential fields.")
         env = entry["from_env"]
         if not isinstance(env, dict) or set(env) != {"authentication"}:
             raise ValueError("A2A from_env requires authentication.")
         authentication = env["authentication"]
         if not isinstance(authentication, dict) or set(authentication) != {"bearer"}:
             raise ValueError("A2A authentication requires a bearer environment variable.")
-        agents.append(TrustedA2AAgent(entry["name"], entry["url"], authentication["bearer"]))
+        agents.append(A2ACredential(entry["name"], entry["url"], authentication["bearer"]))
     result = tuple(agents)
-    validate_trusted_a2a_agents(result, network)
+    validate_a2a_credentials(result, network)
     return result
 
 
 def resolve_a2a_agents(
     selected: tuple[A2AAgentConfig, ...],
-    trusted: tuple[TrustedA2AAgent, ...],
+    credentials: tuple[A2ACredential, ...],
     network: NetworkConfig,
-) -> tuple[tuple[A2AAgentConfig, TrustedA2AAgent | None], ...]:
+) -> tuple[tuple[A2AAgentConfig, A2ACredential | None], ...]:
     """Authorize discovery by host; credentials are optional and endpoint-bound."""
     if len({agent.name for agent in selected}) != len(selected):
         raise ValueError("A2A agent names must be unique.")
-    validate_trusted_a2a_agents(trusted, network)
+    validate_a2a_credentials(credentials, network)
     result = []
     for agent in selected:
         if not agent.enabled:
             continue
         validate_a2a_url(agent.card_url, network, card=True)
-        identity = next((p for p in trusted if p.name == agent.name), None)
+        identity = next((p for p in credentials if p.name == agent.name), None)
         result.append((agent, identity))
     return tuple(result)

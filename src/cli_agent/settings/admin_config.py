@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from cli_agent.settings.a2a_config import TrustedA2AAgent, parse_trusted_a2a_agents
+from cli_agent.settings.a2a_config import A2ACredential, parse_a2a_credentials
 
 import platform
 import re
@@ -142,7 +142,7 @@ class AdminConfig:
     security_audit_revision: str = "unspecified"
     security_audit_remote: RemoteAuditConfig = RemoteAuditConfig()
     minimum_output_ai_label: str = "inline"
-    a2a_agents: tuple[TrustedA2AAgent, ...] = ()
+    a2a_credentials: tuple[A2ACredential, ...] = ()
 
 
 def default_admin_config_file() -> Path:
@@ -513,7 +513,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     audit_enabled, audit_revision, audit_remote = _parse_security_audit_policy(values.get("security_audit", {}))
     return AdminConfig(
         network=network,
-        a2a_agents=parse_trusted_a2a_agents(values.get("a2a", {}), network),
+        a2a_credentials=parse_a2a_credentials(values.get("a2a", {}), network),
         model_credentials=model_credentials,
         web=WebPolicy(providers=web_providers),
         mcp=McpPolicy(trusted_servers=trusted_servers),

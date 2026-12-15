@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from cli_agent.settings.a2a_config import A2AAgentConfig, TrustedA2AAgent, resolve_a2a_agents
+from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, resolve_a2a_agents
 from cli_agent.runtime.a2a_client import A2AClient
 
 from cli_agent.security.audit import record_security_event
@@ -162,7 +162,7 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), trusted_a2a_agents: tuple[TrustedA2AAgent, ...] = ()) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = ()) -> None:
         self.mcp_tool_timeout = validate_mcp_tool_timeout(mcp_tool_timeout)
         self.planning_enabled, self.max_planning_tool_calls = validate_planning_options(
             planning_enabled, max_planning_tool_calls,
@@ -230,7 +230,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self.network = network or NetworkConfig()
         self.mcp_policy = mcp_policy or McpPolicy()
         self._a2a_clients = {selection.tool_name: A2AClient(selection, identity, self.network)
-                             for selection, identity in resolve_a2a_agents(a2a_agents, trusted_a2a_agents, self.network)}
+                             for selection, identity in resolve_a2a_agents(a2a_agents, a2a_credentials, self.network)}
         self.approval_callback = approval_callback
         self.user_message_callback = user_message_callback
         self.workspace_access = normalize_workspace_access(workspace_access)

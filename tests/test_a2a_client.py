@@ -16,13 +16,13 @@ from cli_agent.runtime.agent import CliAgent
 from cli_agent.runtime.a2a_client import A2AClient, A2AError, dispatch_a2a
 from cli_agent.runtime.planning import _planning_tools
 from cli_agent.security.network_policy import NetworkConfig
-from cli_agent.settings.a2a_config import A2AAgentConfig, TrustedA2AAgent
+from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential
 from cli_agent.settings.admin_config import load_admin_config
 from cli_agent.settings.config import load_config
 from cli_agent.sdk.tools import available_tools
 
 ORIGIN = "https://agent.example:8443"
-IDENTITY = TrustedA2AAgent("authmanager", ORIGIN + "/a2a", "AUTH_A2A_TOKEN")
+IDENTITY = A2ACredential("authmanager", ORIGIN + "/a2a", "AUTH_A2A_TOKEN")
 SELECTED = A2AAgentConfig("authmanager", ORIGIN + a2a_server.CARD_PATH)
 NETWORK = NetworkConfig(a2a_allowed_hosts=("agent.example",))
 TOKEN = "a" * 64
@@ -73,7 +73,7 @@ def use_transport(monkeypatch, transport):
 
 def make_agent(tmp_path, *, approval=None, allowed=None):
     return CliAgent(tmp_path, ScriptedModel(), (), network=NETWORK,
-                    a2a_agents=(SELECTED,), trusted_a2a_agents=(IDENTITY,),
+                    a2a_agents=(SELECTED,), a2a_credentials=(IDENTITY,),
                     approval_callback=approval, tool_allowlist=allowed, sub_runs_enabled=False)
 
 
@@ -216,15 +216,15 @@ def test_user_and_admin_config(tmp_path):
     user = tmp_path / "config.toml"
     user.write_text(f'[[a2a_agents]]\nname="authmanager"\ncard_url="{SELECTED.card_url}"\n', encoding="utf-8")
     admin = tmp_path / "admin_config.toml"
-    admin.write_text(f'[network]\na2a_allowed_hosts=["agent.example"]\n[[a2a.trusted_agents]]\nname="authmanager"\n'
-                     f'url="{IDENTITY.url}"\n[a2a.trusted_agents.from_env.authentication]\n'
+    admin.write_text(f'[network]\na2a_allowed_hosts=["agent.example"]\n[[a2a.credentials]]\nname="authmanager"\n'
+                     f'url="{IDENTITY.url}"\n[a2a.credentials.from_env.authentication]\n'
                      f'bearer="{IDENTITY.bearer_token_env}"\n', encoding="utf-8")
     assert load_config(user).a2a_agents == (SELECTED,)
-    assert load_admin_config(admin).a2a_agents == (IDENTITY,)
+    assert load_admin_config(admin).a2a_credentials == (IDENTITY,)
     agent = CliAgent(tmp_path, ScriptedModel(), (), network=NETWORK, a2a_agents=(SELECTED,))
     assert agent._a2a_clients[NAME].identity is None
     with pytest.raises(ValueError, match="nicht erlaubt"):
-        CliAgent(tmp_path, ScriptedModel(), (), a2a_agents=(SELECTED,), trusted_a2a_agents=(IDENTITY,))
+        CliAgent(tmp_path, ScriptedModel(), (), a2a_agents=(SELECTED,), a2a_credentials=(IDENTITY,))
     workspace = tmp_path / ".cli-agent"
     workspace.mkdir()
     (workspace / "project.toml").write_text(user.read_text(), encoding="utf-8")
@@ -235,13 +235,13 @@ def test_user_and_admin_config(tmp_path):
                                     "https://user@agent.example", "https://agent.example?x=y"])
 def test_disallowed_origins(origin):
     with pytest.raises(ValueError):
-        identity = TrustedA2AAgent("test", origin + "/a2a", "TOKEN")
+        identity = A2ACredential("test", origin + "/a2a", "TOKEN")
         a2a_client.validate_a2a_url(identity.url, NetworkConfig(a2a_allowed_hosts=("localhost", "agent.example")))
 
 
 def test_explicit_loopback_and_reserved_frontend_namespace():
     origin = "http://127.0.0.1:8443"
-    identity = TrustedA2AAgent("test", origin + "/a2a", "TOKEN")
+    identity = A2ACredential("test", origin + "/a2a", "TOKEN")
     network = NetworkConfig(a2a_allowed_hosts=("127.0.0.1",))
     assert a2a_client.validate_a2a_url(identity.url, network) == identity.url
     with pytest.raises(ValueError):
