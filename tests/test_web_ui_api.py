@@ -329,9 +329,8 @@ def test_browser_buttons_submit_structured_commands():
     assert 'promptText = msg.command +' not in dispatch
 
 
-def test_browser_agui_transcript_compaction_with_real_javascript():
+def test_browser_agui_transcript_compaction_with_real_javascript(tmp_path):
     """Drive the embedded JS compactor, not a Python reimplementation."""
-    import json
     import shutil
     import subprocess
 
@@ -392,15 +391,20 @@ def test_browser_agui_transcript_compaction_with_real_javascript():
       throw new Error("Latest tool result was removed");
     console.log("ok");
     """
-    # Pipe JavaScript through UTF-8 stdin rather than a long Windows command
-    # line. Node's argument decoding/startup may be slow or unreliable there.
-    result = subprocess.run(
-        [node, "-"], input=_browser_translation_shim() + script,
-        capture_output=True, text=True, encoding="utf-8", timeout=120,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ok"
+    # Execute a UTF-8 file rather than passing a long command line or using
+    # stdin. Use files for output too: Windows subprocess.communicate() can
+    # time out waiting for pipe reader threads even after Node has exited.
+    source = tmp_path / "transcript-compaction.cjs"
+    stdout_path = tmp_path / "node-stdout.txt"
+    stderr_path = tmp_path / "node-stderr.txt"
+    source.write_text(_browser_translation_shim() + script, encoding="utf-8")
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        result = subprocess.run(
+            [node, str(source)], stdin=subprocess.DEVNULL,
+            stdout=stdout, stderr=stderr, timeout=120, check=False,
+        )
+    assert result.returncode == 0, stderr_path.read_text(encoding="utf-8", errors="replace")
+    assert stdout_path.read_text(encoding="utf-8").strip() == "ok"
 
 
 def test_browser_agui_messages_are_trimmed_before_post_and_restored_after_rejection():
