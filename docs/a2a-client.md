@@ -75,6 +75,14 @@ Restart to rediscover. The agent sees a bounded, untrusted description and
 skills list, not credentials or remote system instructions. The only argument
 is `{"message": "a self-contained question"}`.
 
+When at least one A2A tool is available, the runtime adds a generic
+coordination rule to its system prompt: infer capabilities and information
+requirements from tool descriptions, resolve dependencies, and use intermediate
+results as input to subsequent delegations when needed. No domain-specific
+orchestrator prompt or fixed delegation sequence is required by the runtime.
+The model still decides how to coordinate the agents; the existing approval
+and untrusted-data rules remain in force.
+
 Each delegation requires the existing explicit approval. The callback
 receives the exact tool name and proposed message. In CLI, API or one-shot
 noninteractive runs the usual repeatable exact-name preapproval works:

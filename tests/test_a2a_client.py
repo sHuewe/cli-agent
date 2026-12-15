@@ -111,6 +111,7 @@ async def test_two_agent_interoperability_and_evidence(tmp_path, monkeypatch, ca
     assert str(requests[1].url) == IDENTITY.url
     assert requests[1].headers["Authorization"] == "Bearer " + TOKEN
     assert requests[1].headers["A2A-Version"] == "1.0"
+    assert "When delegating tasks to external agents, identify their capabilities and information requirements from their tool descriptions. Resolve dependencies between delegated tasks and use intermediate results as input for subsequent delegations when necessary." in agent.model_client.calls[0][0][0]["content"]
     assert TOKEN not in repr(agent.model_client.calls)
     assert ("tool_started", {"call_id": "delegate-1", "tool": NAME}) in [c.args for c in events.await_args_list]
     assert ("tool_finished", {"call_id": "delegate-1", "tool": NAME, "status": "success"}) in [c.args for c in events.await_args_list]
@@ -292,3 +293,24 @@ def test_project_a2a_list_replaces_user_list_and_rejects_credentials(tmp_path):
         handle.write('bearer_token_env="SECRET"\n')
     with pytest.raises(ValueError):
         load_config(user, workspace=tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_generic_a2a_coordination_rule_only_with_available_tools(tmp_path, monkeypatch, card):
+    rule = ("When delegating tasks to external agents, identify their capabilities and information "
+            "requirements from their tool descriptions. Resolve dependencies between delegated "
+            "tasks and use intermediate results as input for subsequent delegations when necessary.")
+    app = a2a_server.create_app(card, TOKEN.encode(), AsyncMock())
+    use_transport(monkeypatch, httpx.ASGITransport(app=app))
+    agent = make_agent(tmp_path)
+    assert rule not in agent._build_system_prompt()
+    async with agent:
+        assert rule in agent._build_system_prompt()
+        agent.set_tool_enabled(NAME, enabled=False)
+        assert rule not in agent._build_system_prompt()
+        agent.set_tool_enabled(NAME, enabled=True)
+        assert rule in agent._build_system_prompt()
+
+    restricted = make_agent(tmp_path, allowed=())
+    async with restricted:
+        assert rule not in restricted._build_system_prompt()
