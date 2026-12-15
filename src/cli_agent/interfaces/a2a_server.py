@@ -115,8 +115,17 @@ def _public_url(args: argparse.Namespace) -> str:
                 or (target.port or default_port) != args.port or target.port == 0):
             raise ValueError
         host = normalize_tls_host(target.hostname)
-        if host != target.hostname or host in {"0.0.0.0", "::"}:
+        if host != target.hostname:
             raise ValueError
+        # A bind wildcard is not a routable advertised destination. Check
+        # the parsed IP rather than its spelling (including expanded IPv6).
+        try:
+            advertised_ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass  # Validated DNS hostname.
+        else:
+            if advertised_ip.is_unspecified:
+                raise ValueError
         # Cleartext may only advertise the very same literal loopback address.
         if insecure and host != str(address):
             raise ValueError

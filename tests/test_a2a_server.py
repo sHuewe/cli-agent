@@ -223,6 +223,9 @@ def test_default_and_read_access(tmp_path, card_file):
 @pytest.mark.parametrize("host,url", [
     ("0.0.0.0", None), ("host.example", URL + "/a2a"),
     ("127.0.0.1", "http://agent.example:8443/a2a"),
+    ("127.0.0.1", "https://0.0.0.0:8443/a2a"),
+    ("127.0.0.1", "https://[::]:8443/a2a"),
+    ("127.0.0.1", "https://[0:0:0:0:0:0:0:0]:8443/a2a"),
     ("127.0.0.1", URL + "/a2a?x=1"),
     ("127.0.0.1", "https://user@agent.example:8443/a2a"),
     ("127.0.0.1", "https://agent.example:9999/a2a"),
