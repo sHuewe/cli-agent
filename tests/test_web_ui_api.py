@@ -470,7 +470,7 @@ def test_paused_approval_sessions_are_actionable_in_sessions_dialog():
 @pytest.mark.parametrize("evidence_validation_enabled", [False, True])
 async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     monkeypatch, tmp_path, os_access, telemetry_enabled, telemetry_granted, evidence_enabled, sub_runs_enabled, skills_mode,
-    evidence_validation_enabled,
+    evidence_validation_enabled, capsys,
 ):
     """Exercise the real --with-web-ui startup path without a networked LLM."""
     import sys
@@ -607,6 +607,23 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
         web=SimpleNamespace(providers=()), mcp=object(),
         telemetry_enabled=telemetry_granted,
     )
+    # Cover both audit policy states independently of telemetry, using the
+    # existing startup matrix rather than multiplying all its dimensions.
+    import json
+    from cli_agent.security import audit as audit_module
+    from cli_agent.security.audit_remote import RemoteAuditConfig
+
+    audit_enabled = os_access == "read"
+    remote = RemoteAuditConfig(enabled=True, endpoint="https://collector.example/v1/logs")
+    admin.security_audit_enabled = audit_enabled
+    admin.security_audit_revision = "browser-test"
+    admin.security_audit_remote = remote
+    remote_records = []
+    remote_configs = []
+    monkeypatch.setattr(
+        audit_module, "remote_audit_sink",
+        lambda cfg: remote_configs.append(cfg) or SimpleNamespace(emit=remote_records.append),
+    )
     await web_ui_api.run_web_ui_via_api(
         args=args, config=cfg, admin_config=admin,
         workspace=tmp_path, file_contexts=(),
@@ -618,6 +635,17 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     assert isinstance(services[0].options["session_storage"], SessionPersistence)
     assert services[0].options["session_storage"].workspace == tmp_path.resolve()
     assert len(created) == 1
+    if audit_enabled:
+        assert remote_configs == [remote]
+        assert isinstance(created[0]._security_audit, audit_module.SecurityAudit)
+        audit_module.record_security_event(created[0], "tool_dispatch", "started")
+        records = [json.loads(line) for line in remote_records]
+        assert [record["event"] for record in records] == ["policy_active", "tool_dispatch"]
+        assert all(record["policy_revision"] == "browser-test" for record in records)
+        assert capsys.readouterr().err == "".join(remote_records)
+    else:
+        assert not hasattr(created[0], "_security_audit")
+        assert remote_configs == remote_records == []
     assert created[0].args[1] is fake_model
     assert created[0].kwargs["workspace_access"] == os_access
     assert created[0].kwargs["response_format"] == "json"
