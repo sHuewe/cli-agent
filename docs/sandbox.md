@@ -492,3 +492,53 @@ at a different absolute path. Omit the WSL distribution variable for native
 Docker Desktop. The ordinary CI tests mock the Windows launch and binary
 streams; the dedicated Linux integration workflow exercises actual Docker.
 A real Windows/WSL integration test requires a locally prepared WSL installation.
+
+## External sandbox executors (HTTPS v1)
+
+Machine-wide admin configuration supports `backend = "remote"`:
+
+```toml
+[sandbox]
+enabled = true
+backend = "remote"
+code_interpreter = "python"
+
+[sandbox.remote]
+url = "https://sandbox-executor:8443/v1/execute"
+ca_file = "/etc/cli-agent/certs/demo-ca.pem"
+token_file = "/etc/cli-agent/sandbox-auth/token"
+
+[sandbox.runtimes.python]
+profile = "python-offline"
+timeout_seconds = 60
+memory_mb = 512
+cpus = 1.0
+
+[sandbox.runtimes.python.interpreters]
+python = "/usr/local/bin/python"
+```
+
+Remote profiles replace image IDs. Local Docker and Docker-WSL are unchanged.
+The protected CA and bearer-token files are snapshotted at admin policy load.
+Restart to rotate. HTTPS is mandatory, exclusive CA trust, hostname verification,
+TLS 1.2+, no redirects, environment proxies, fallback or retries.
+Use a dedicated high-entropy 32–512 character URL-safe bearer token.
+
+POST the configured /v1/execute endpoint with JSON and Authorization: Bearer.
+Request keys: schema (cli-agent.sandbox.v1), profile, argv (absolute interpreter
+and arguments), files (relative names to base64 bytes), network_enabled (bool),
+limits (timeout_seconds, memory_mb, cpus, pids, storage_mb). Successful HTTP
+200 response keys: schema, exit_code, stdout, stderr, files (same encoding).
+Nonzero exit codes export no files. Both sides must enforce 48 MB wire limits
+and existing file/log quotas; duplicate JSON keys and unsafe paths are rejected.
+HTTP errors are sanitized. Client deadline is runtime timeout plus 20 seconds
+for transport and cleanup. Server must enforce its own deadline and cleanup.
+
+The remote executor is trusted to authenticate clients, authorize profiles
+and commands, independently enforce network and resource constraints and
+prevent host access. The Core cannot verify remote isolation. Offline code
+still transfers explicit snapshots to the configured endpoint; this is an
+administrative data-disclosure grant. Existing skill approvals govern code
+egress, not this transport. Responses remain untrusted and are validated
+before artifact registration. Never accept client-selected images or Docker
+flags. No dynamic plugin imports are permitted.

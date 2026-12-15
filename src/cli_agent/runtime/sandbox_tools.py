@@ -13,8 +13,9 @@ from typing import Any
 
 from cli_agent.sandbox.runtime import (
     MAX_FILE_BYTES, MAX_FILES, MAX_TRANSFER_BYTES,
-    DockerBackend, SandboxError, SandboxRuntime, safe_relative_path,
+    SandboxError, safe_relative_path,
 )
+from cli_agent.sandbox.executor import SandboxExecutor, create_sandbox_executor
 from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse, read_bounded_regular_file,
 )
@@ -138,13 +139,10 @@ def snapshot_skill(root: Path) -> dict[str, bytes]:
 
 class SandboxTools:
     def __init__(self, policy: SandboxConfig, *, allow_interpreter: bool = True,
-                 runtime: SandboxRuntime | None = None):
+                 runtime: SandboxExecutor | None = None):
         self.policy = policy
         self.allow_interpreter = allow_interpreter
-        self.runtime = runtime or SandboxRuntime(DockerBackend(
-            policy.docker_executable, backend=policy.backend,
-            wsl_distribution=policy.wsl_distribution, wsl_executable=policy.wsl_executable,
-        ))
+        self.runtime = runtime if runtime is not None else create_sandbox_executor(policy)
 
     def tools(self, active_skills: dict, *, bindings: tuple[SkillToolBinding, ...] = (),
               generic_skills: frozenset[str] | None = None,
