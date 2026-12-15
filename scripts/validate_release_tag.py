@@ -9,14 +9,20 @@ import tomllib
 from pathlib import Path
 
 
-def validate_release_tag(root: Path, tag: str) -> bool:
-    """Validate metadata; return True for a pre-release, False for a stable release."""
+def is_prerelease_tag(tag: str) -> bool:
+    """Validate canonical release tag syntax, independently of metadata."""
     match = re.fullmatch(
         r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:(a|b|rc)(?:0|[1-9][0-9]*))?",
         tag,
     )
     if match is None:
         raise ValueError("Release tag must be vMAJOR.MINOR.PATCH optionally followed by aN, bN or rcN.")
+    return match[1] is not None
+
+
+def validate_release_tag(root: Path, tag: str) -> bool:
+    """Validate metadata; return True for a pre-release, False for a stable release."""
+    prerelease = is_prerelease_tag(tag)
     version = tag[1:]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     if project["name"] != "shuewe-cli-agent":
@@ -34,7 +40,7 @@ def validate_release_tag(root: Path, tag: str) -> bool:
     local = [package for package in lock["package"] if package.get("source") == {"editable": "."}]
     if len(local) != 1 or local[0].get("name") != project["name"] or local[0].get("version") != version:
         raise ValueError("uv.lock root package does not match release metadata.")
-    return match[1] is not None
+    return prerelease
 
 
 def validate_release_source(root: Path, tag: str) -> None:

@@ -95,3 +95,76 @@ def test_prerelease_does_not_bypass_metadata_validation(tmp_path):
         with pytest.raises(ValueError, match="does not match"):
             validate_source(tmp_path, "v2.3.4a1")
         git.assert_not_called()
+
+
+@pytest.fixture
+def bump(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    return runpy.run_path(str(ROOT / "scripts/bump_version.py"))["bump_version"]
+
+
+def _mock_uv(root, *, fail_at=None, leave_stale_lock=False):
+    """Simulate uv's file edits without network access or a uv dependency."""
+    def run(command, *, cwd, check):
+        import sys
+
+        assert cwd == root and check is True
+        assert command[:3] == [sys.executable, "-m", "uv"]
+        args = command[3:]
+        project_path = root / "pyproject.toml"
+        lock_path = root / "uv.lock"
+        if args[:2] == ["version", "--no-sync"]:
+            project_path.write_text(
+                f'[project]\nname = "shuewe-cli-agent"\nversion = "{args[2]}"\n',
+                encoding="utf-8",
+            )
+        elif args == ["lock"] and not leave_stale_lock:
+            import tomllib
+            version = tomllib.loads(project_path.read_text(encoding="utf-8"))["project"]["version"]
+            lock_path.write_text(
+                f'[[package]]\nname = "shuewe-cli-agent"\nversion = "{version}"\n'
+                'source = { editable = "." }\n',
+                encoding="utf-8",
+            )
+        if args == fail_at:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0)
+    return run
+
+
+@pytest.mark.parametrize("version", ["2.3.5", "2.3.5a1", "2.3.5b2", "2.3.5rc3"])
+def test_bump_version_synchronizes_metadata(tmp_path, bump, version):
+    fixture_project(tmp_path)
+    with patch.object(subprocess, "run", side_effect=_mock_uv(tmp_path)) as uv:
+        bump(tmp_path, version)
+    assert uv.call_count == 3
+    assert validate(tmp_path, f"v{version}") is (version != "2.3.5")
+
+
+@pytest.mark.parametrize("version", ["v2.3.5", "2.3", "2.3.5rc01", "2.3.5.post1", "2.3.5\n"])
+def test_bump_version_rejects_invalid_input_without_edits(tmp_path, bump, version):
+    fixture_project(tmp_path)
+    with patch.object(subprocess, "run") as uv:
+        with pytest.raises(ValueError):
+            bump(tmp_path, version)
+    uv.assert_not_called()
+    assert validate(tmp_path, "v2.3.4") is False
+
+
+@pytest.mark.parametrize("fail_at", [["version", "--no-sync", "2.3.5"], ["lock"], ["lock", "--check"]])
+def test_bump_version_restores_files_on_uv_failure(tmp_path, bump, fail_at):
+    fixture_project(tmp_path, module_version="2.3.3")
+    paths = [tmp_path / name for name in ("pyproject.toml", "uv.lock", "src/cli_agent/__init__.py")]
+    original = [path.read_bytes() for path in paths]
+    with patch.object(subprocess, "run", side_effect=_mock_uv(tmp_path, fail_at=fail_at)):
+        with pytest.raises(subprocess.CalledProcessError):
+            bump(tmp_path, "2.3.5")
+    assert [path.read_bytes() for path in paths] == original
+
+
+def test_bump_version_restores_files_if_validation_fails(tmp_path, bump):
+    fixture_project(tmp_path)
+    with patch.object(subprocess, "run", side_effect=_mock_uv(tmp_path, leave_stale_lock=True)):
+        with pytest.raises(ValueError, match="uv.lock"):
+            bump(tmp_path, "2.3.5")
+    assert validate(tmp_path, "v2.3.4") is False
