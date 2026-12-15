@@ -6,7 +6,8 @@ agent to another Agent2Agent client. It implements a deliberately narrow
 stateless, blocking SendMessage calls, returning a direct Message instead
 of a Task. It does not claim complete A2A protocol conformance. No streaming,
 push notifications, binary inputs/outputs, task persistence, remote approvals,
-A2A client or multi-user authorization. The existing HTTP stack is reused;
+or multi-user authorization. The standalone [A2A client](a2a-client.md) is
+available separately in the main cli-agent runtime. The existing HTTP stack is reused;
 no additional A2A SDK dependency is introduced.
 
 ## Installation and example

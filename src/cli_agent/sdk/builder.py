@@ -15,6 +15,7 @@ from cli_agent.settings.config import (
     _model_config, _mcp_server_config, _agent_config,
 )
 from cli_agent.security.network_policy import NetworkConfig, LOCAL_HOSTS
+from cli_agent.settings.a2a_config import A2AAgentConfig, TrustedA2AAgent, parse_trusted_a2a_agents
 
 
 def _host_list(values: Any, key: str) -> tuple[str, ...]:
@@ -31,7 +32,8 @@ def _host_list(values: Any, key: str) -> tuple[str, ...]:
 
 def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminConfig:
     allowed = {"model_allowed_hosts", "mcp_allowed_hosts", "web_allowed_hosts",
-               "model_credentials", "trusted_servers", "web_providers", "telemetry_enabled"}
+               "model_credentials", "trusted_servers", "web_providers", "telemetry_enabled",
+               "a2a_allowed_hosts", "a2a_agents"}
     unknown = set(overrides) - allowed
     if unknown:
         raise TypeError(f"Unbekannte Admin-Optionen: {sorted(unknown)}")
@@ -66,6 +68,12 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         ):
             raise TypeError("web_providers requires WebProviderConfig objects.")
         result = replace(result, web=WebPolicy(tuple(providers)))
+    if "a2a_agents" in overrides:
+        agents = overrides["a2a_agents"]
+        if not isinstance(agents, (tuple, list)) or not all(isinstance(a, TrustedA2AAgent) for a in agents):
+            raise TypeError("Admin a2a_agents requires TrustedA2AAgent objects.")
+        result = replace(result, a2a_agents=tuple(agents))
+    parse_trusted_a2a_agents({"agents": [asdict(a) for a in result.a2a_agents]}, result.network)
     for index, rule in enumerate(result.model_credentials):
         definition = asdict(rule)
         # TOML provides lists; frozen dataclass fields intentionally use tuples.
@@ -101,7 +109,7 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
     "context_length", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
-    "logging", "dump_llm_context", "max_pdf_pages",
+    "logging", "dump_llm_context", "max_pdf_pages", "a2a_agents",
 }
 _RUN_OPTIONS = {
     "workspace", "workspace_access", "with_data", "with_mcp",
@@ -167,7 +175,7 @@ class AgentBuilder:
         if agent_opts:
             config = replace(config, agent=replace(config.agent, **agent_opts))
         for key in ("mcp_servers", "okf", "knowledge_vector", "logging",
-                    "dump_llm_context", "max_pdf_pages"):
+                    "dump_llm_context", "max_pdf_pages", "a2a_agents"):
             if key in overrides:
                 value = overrides[key]
                 if key == "mcp_servers":
@@ -176,6 +184,12 @@ class AgentBuilder:
                     ):
                         raise TypeError("mcp_servers requires McpServerConfig objects.")
                     value = tuple(value)
+                if key == "a2a_agents":
+                    if not isinstance(value, (tuple, list)) or not all(isinstance(a, A2AAgentConfig) for a in value):
+                        raise TypeError("Project a2a_agents requires A2AAgentConfig objects.")
+                    value = tuple(value)
+                    if len({a.name for a in value}) != len(value):
+                        raise ValueError("A2A agent names must be unique.")
                 config = replace(config, **{key: value})
         if model_opts:
             if _model_config(asdict(config.model)) != config.model:

@@ -117,6 +117,8 @@ async def run_web_ui_via_api(
             network=admin_config.network,
             web_providers=admin_config.web.providers,
             mcp_policy=admin_config.mcp,
+            **({"a2a_agents": config.a2a_agents, "trusted_a2a_agents": admin_config.a2a_agents}
+               if getattr(config, "a2a_agents", ()) else {}),
             approval_callback=build_preapproval_callback(
                 getattr(args, "approve_tool", ()) or (),
                 fallback=session.approve,

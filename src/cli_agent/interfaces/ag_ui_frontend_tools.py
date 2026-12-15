@@ -54,7 +54,7 @@ def normalize_frontend_tools(
             or not all(c.isalnum() or c in "_-" for c in name)
         ):
             raise ValueError("Invalid frontend tool name.")
-        if name in normalized or name in server_names or name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(name):
+        if name in normalized or name in server_names or name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(name) or name.startswith("a2a__"):
             raise ValueError("Duplicate or MCP-colliding tool name.")
         description = item["description"]
         if len(description) > 4096:

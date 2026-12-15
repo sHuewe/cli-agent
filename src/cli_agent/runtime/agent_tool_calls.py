@@ -187,6 +187,26 @@ async def process_tool_calls(
             transient_rejections.append((assistant_message, tool_call, tool_message))
             continue
 
+        if isinstance(exposed_name, str) and exposed_name.startswith("a2a__"):
+            from cli_agent.runtime.a2a_client import dispatch_a2a
+            callback = getattr(agent, "event_callback", None)
+            event_id = str(tool_call.get("id") or uuid.uuid4().hex)
+            # Match the existing approval/AG-UI lifecycle for native tools.
+            if callback is not None:
+                await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
+            status, result = await dispatch_a2a(agent, exposed_name, arguments, event_id, phase=phase)
+            if status == "success":
+                evidence = getattr(agent, "_evidence_state", None)
+                if evidence is not None:
+                    source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
+                    if source_ref:
+                        result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+            record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
+            messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
+            if callback is not None:
+                await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
+            continue
+
         if isinstance(exposed_name, str) and (exposed_name in SKILL_TOOL_NAMES or is_sandbox_tool_name(exposed_name)):
             callback = getattr(agent, "event_callback", None)
             event_id = tool_call["id"]

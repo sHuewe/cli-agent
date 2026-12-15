@@ -770,6 +770,10 @@ Wenn `[okf]` konfiguriert ist, läuft vor der Main-Phase ein separater Retrieval
 
 Mit `tokens` kann die Usage des letzten Agentenlaufs angezeigt werden.
 
+## Agent2Agent (A2A)
+
+Der cli-agent kann als [A2A-Server](docs/a2a-server.md) bereitgestellt werden und als [A2A-Client](docs/a2a-client.md) Textfragen über native, freigabepflichtige Tools an konfigurierte externe Agenten delegieren.
+
 ## Security
 
 Die Security-Baseline steht in [docs/security.md](docs/security.md), Paketbau und SBOM sind in [docs/ci-release.md](docs/ci-release.md) beschrieben, die vorgesehene Deploymentstrategie in [docs/deployment.md](docs/deployment.md) und die Firmen-Rollout-Checkliste in [docs/company-deployment-checklist.md](docs/company-deployment-checklist.md). Die maschinenweite `admin_config.toml` ist die autoritative Policy für Netzwerkziele, **jeden einzelnen externen stdio-MCP-Launch** und identitäts- sowie contractgebundene administrative Tool-Auto-Approvals; die normale Benutzerkonfiguration kann diese Policy nicht lockern. HTTP-MCPs benötigen dagegen normalerweise nur einen administrativ erlaubten Host. Session- und CLI-Vorabfreigaben sind bewusste, nicht persistente Benutzerentscheidungen für genau benannte Tools innerhalb des laufenden Prozesses.

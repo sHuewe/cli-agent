@@ -345,6 +345,7 @@ async def execute_sub_run(
         if tool["function"]["name"] not in {
             START_SUB_RUN, "agent__update_plan", "agent__publish_artifact"
         } | SKILL_TOOL_NAMES and not is_sandbox_tool_name(tool["function"]["name"])
+        and not tool["function"]["name"].startswith("a2a__")
     ]
     if child_skills is not None:
         dynamic = child_skills.tools()

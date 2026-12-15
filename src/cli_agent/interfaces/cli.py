@@ -816,6 +816,8 @@ async def run(args: argparse.Namespace) -> None:
         network=admin_config.network,
         web_providers=admin_config.web.providers,
         mcp_policy=admin_config.mcp,
+        **({"a2a_agents": config.a2a_agents, "trusted_a2a_agents": admin_config.a2a_agents}
+           if getattr(config, "a2a_agents", ()) else {}),
         approval_callback=approval_callback,
         user_message_callback=_show_mcp_user_message,
         okf=config.okf,

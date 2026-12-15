@@ -728,6 +728,8 @@ def prepare_agent(
         network=policy.network,
         web_providers=policy.web.providers,
         mcp_policy=policy.mcp,
+        **({"a2a_agents": config.a2a_agents, "trusted_a2a_agents": policy.a2a_agents}
+           if getattr(config, "a2a_agents", ()) else {}),
         approval_callback=options.approval_callback,
         user_message_callback=options.user_message_callback,
         okf=config.okf,

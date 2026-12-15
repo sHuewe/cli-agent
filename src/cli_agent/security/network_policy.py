@@ -17,6 +17,7 @@ class NetworkConfig:
     # Web retrieval is disabled until an operator explicitly allowlists hosts.
     web_allowed_hosts: tuple[str, ...] = ()
     tls_trust: tuple[TlsTrustRule, ...] = ()
+    a2a_allowed_hosts: tuple[str, ...] = ()
 
 
 def _normalized_hosts(hosts: tuple[str, ...] | list[str]) -> set[str]:

@@ -1,0 +1,247 @@
+"""Client transport, approval boundaries, and real server ASGI interoperability."""
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import replace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from cli_agent.interfaces import a2a_server
+from cli_agent.interfaces.ag_ui_frontend_tools import normalize_frontend_tools
+from cli_agent.runtime import a2a_client
+from cli_agent.runtime.agent import CliAgent
+from cli_agent.runtime.a2a_client import A2AClient, A2AError, dispatch_a2a
+from cli_agent.runtime.planning import _planning_tools
+from cli_agent.security.network_policy import NetworkConfig
+from cli_agent.settings.a2a_config import A2AAgentConfig, TrustedA2AAgent
+from cli_agent.settings.admin_config import load_admin_config
+from cli_agent.settings.config import load_config
+from cli_agent.sdk.tools import available_tools
+
+ORIGIN = "https://agent.example:8443"
+IDENTITY = TrustedA2AAgent("authmanager", ORIGIN + a2a_server.CARD_PATH, ORIGIN + "/a2a", "AUTH_A2A_TOKEN")
+SELECTED = A2AAgentConfig("authmanager", IDENTITY.card_url)
+NETWORK = NetworkConfig(a2a_allowed_hosts=("agent.example",))
+TOKEN = "a" * 64
+NAME = SELECTED.tool_name
+QUESTION = "What is the deployment identifier?"
+
+
+@pytest.fixture
+def card(tmp_path):
+    path = tmp_path / "card.toml"
+    path.write_text('[agent]\nname = "AuthManager"\ndescription = "Answers architecture questions"\n'
+                    '[[skills]]\nid = "architecture"\nname = "Architecture"\n'
+                    'description = "Deployment identifiers"\ntags = ["architecture"]\n', encoding="utf-8")
+    return a2a_server.load_card(path, IDENTITY.endpoint_url)
+
+
+class ScriptedModel:
+    model = "test"
+    base_url = "test://model"
+
+    def __init__(self):
+        self.calls = []
+
+    async def chat(self, messages, tools, *, think=None):
+        self.calls.append((list(messages), list(tools)))
+        if len(self.calls) == 1:
+            return {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "delegate-1", "function": {"name": NAME, "arguments": {"message": QUESTION}}}]}
+        return {"role": "assistant", "content": "The answer is NOVA-417."}
+
+
+def use_transport(monkeypatch, transport):
+    real_client = httpx.AsyncClient
+    requests = []
+
+    async def record(request):
+        requests.append(request)
+
+    def factory(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        assert kwargs["verify"].check_hostname
+        return real_client(**kwargs, transport=transport, event_hooks={"request": [record]})
+
+    monkeypatch.setattr(a2a_client.httpx, "AsyncClient", factory)
+    return requests
+
+
+def make_agent(tmp_path, *, approval=None, allowed=None):
+    return CliAgent(tmp_path, ScriptedModel(), (), network=NETWORK,
+                    a2a_agents=(SELECTED,), trusted_a2a_agents=(IDENTITY,),
+                    approval_callback=approval, tool_allowlist=allowed, sub_runs_enabled=False)
+
+
+@pytest.mark.asyncio
+async def test_two_agent_interoperability_and_evidence(tmp_path, monkeypatch, card):
+    # The receiving agent is represented by a deterministic answer callback;
+    # all of the actual server's HTTP and JSON-RPC validation runs unchanged.
+    answer = AsyncMock(return_value="Deployment identifier NOVA-417.")
+    app = a2a_server.create_app(card, TOKEN.encode(), answer)
+    requests = use_transport(monkeypatch, httpx.ASGITransport(app=app))
+    monkeypatch.setenv(IDENTITY.bearer_token_env, TOKEN)
+    approval = AsyncMock(return_value=True)
+    agent = make_agent(tmp_path, approval=approval)
+    events = AsyncMock()
+    agent.event_callback = events
+    async with agent:
+        assert requests[0].method == "GET"
+        assert "Authorization" not in requests[0].headers
+        assert NAME not in {t["function"]["name"] for t in _planning_tools(agent)}
+        info = next(t for t in available_tools(agent) if t.name == NAME)
+        assert info.approval_required and info.server == "a2a"
+        assert "Deployment identifiers" in info.description
+        assert await agent.ask(QUESTION) == "The answer is NOVA-417."
+        results = [m for m in agent.model_client.calls[-1][0] if m.get("role") == "tool"]
+        result = json.loads(results[-1]["content"])
+        assert result["answer"] == "Deployment identifier NOVA-417."
+        assert result["source_ref"].startswith("S")
+        assert agent._evidence_state.tool_results["delegate-1"]["tool_name"] == NAME
+        assert await agent.ask("disable " + NAME) == "A2A-Tool " + NAME + " deaktiviert."
+        assert NAME not in {t["function"]["name"] for t in agent._model_tools()}
+        assert (await agent.ask("enable " + NAME)).endswith("aktiviert.")
+    approval.assert_awaited_once_with(NAME, {"message": QUESTION})
+    answer.assert_awaited_once_with(QUESTION)
+    assert len(requests) == 2
+    assert str(requests[1].url) == IDENTITY.endpoint_url
+    assert requests[1].headers["Authorization"] == "Bearer " + TOKEN
+    assert requests[1].headers["A2A-Version"] == "1.0"
+    assert TOKEN not in repr(agent.model_client.calls)
+    assert ("tool_started", {"call_id": "delegate-1", "tool": NAME}) in [c.args for c in events.await_args_list]
+    assert ("tool_finished", {"call_id": "delegate-1", "tool": NAME, "status": "success"}) in [c.args for c in events.await_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["denied", "disabled", "flow", "sub", "planning", "invalid", "unknown"])
+async def test_no_message_without_authorization(tmp_path, monkeypatch, card, reason):
+    app = a2a_server.create_app(card, TOKEN.encode(), AsyncMock())
+    requests = use_transport(monkeypatch, httpx.ASGITransport(app=app))
+    approval = AsyncMock(return_value=reason != "denied")
+    agent = make_agent(tmp_path, approval=approval, allowed=() if reason == "flow" else None)
+    async with agent:
+        if reason == "disabled":
+            agent.set_tool_enabled(NAME, enabled=False)
+        status, _ = await dispatch_a2a(
+            agent, NAME if reason != "unknown" else "a2a__other__ask",
+            {"message": QUESTION, **({"endpoint": "https://evil.example/"} if reason == "invalid" else {})},
+            "call-1", phase=reason if reason in {"sub", "planning"} else "main",
+        )
+        assert status != "success"
+    assert all(r.method == "GET" for r in requests)
+    if reason == "flow":
+        assert not requests
+    if reason == "denied":
+        approval.assert_awaited_once()
+    else:
+        approval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["cross-origin", "other-path", "old-version", "redirect", "oversize", "duplicate"])
+async def test_untrusted_card_cannot_select_target(monkeypatch, card, mutation):
+    if mutation == "cross-origin":
+        card["supportedInterfaces"][0]["url"] = "https://evil.example/a2a"
+    if mutation == "other-path":
+        card["supportedInterfaces"][0]["url"] = ORIGIN + "/other"
+    if mutation == "old-version":
+        card["supportedInterfaces"][0]["protocolVersion"] = "0.3"
+    raw = json.dumps(card).encode()
+    if mutation == "oversize":
+        raw += b" " * a2a_client.MAX_CARD_BYTES
+    if mutation == "duplicate":
+        raw = b'{"name":"a",' + raw[1:]
+
+    async def handler(request):
+        if mutation == "redirect":
+            return httpx.Response(302, headers={"Location": "https://evil.example/card"})
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=httpx.ByteStream(raw))
+
+    requests = use_transport(monkeypatch, httpx.MockTransport(handler))
+    client = A2AClient(SELECTED, IDENTITY, NETWORK)
+    with pytest.raises(A2AError):
+        await client.discover()
+    with pytest.raises(A2AError):
+        await client.ask({"message": QUESTION})
+    assert len(requests) == 1 and requests[0].method == "GET"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["redirect", "error", "task", "wrong-id", "binary", "compressed", "huge", "timeout", "missing-token", "reflected-token"])
+async def test_remote_errors_are_bounded_and_sanitized(monkeypatch, card, mutation):
+    async def handler(request):
+        if mutation == "redirect":
+            return httpx.Response(307, headers={"Location": "https://evil.example/a2a"})
+        if mutation == "timeout":
+            await asyncio.sleep(10)
+        value = {"jsonrpc": "2.0", "id": json.loads(request.content)["id"], "result": {
+            "message": {"role": "ROLE_AGENT", "messageId": "1", "parts": [{"text": "OK"}]}}}
+        if mutation == "error":
+            value = {"jsonrpc": "2.0", "id": value["id"], "error": {"message": TOKEN}}
+        if mutation == "task":
+            value["result"] = {"task": {"id": "1"}}
+        if mutation == "wrong-id":
+            value["id"] = "different"
+        if mutation == "reflected-token":
+            value["result"]["message"]["parts"] = [{"text": TOKEN}]
+        if mutation == "binary":
+            value["result"]["message"]["parts"] = [{"raw": "aGVsbG8="}]
+        headers = {"content-type": "application/json"}
+        if mutation == "compressed":
+            headers["content-encoding"] = "gzip"
+        raw = json.dumps(value).encode()
+        if mutation == "huge":
+            raw += b" " * a2a_client.MAX_REPLY_BYTES
+        return httpx.Response(200, headers=headers, stream=httpx.ByteStream(raw))
+
+    requests = use_transport(monkeypatch, httpx.MockTransport(handler))
+    if mutation == "missing-token":
+        monkeypatch.delenv(IDENTITY.bearer_token_env, raising=False)
+    else:
+        monkeypatch.setenv(IDENTITY.bearer_token_env, TOKEN)
+    client = A2AClient(replace(SELECTED, timeout_seconds=1), IDENTITY, NETWORK)
+    client.description = a2a_client.card_description(card, IDENTITY)
+    with pytest.raises(A2AError) as error:
+        await client.ask({"message": QUESTION})
+    assert TOKEN not in str(error.value)
+    assert len(requests) == (0 if mutation == "missing-token" else 1)
+
+
+def test_user_and_admin_config(tmp_path):
+    user = tmp_path / "config.toml"
+    user.write_text(f'[[a2a_agents]]\nname="authmanager"\ncard_url="{IDENTITY.card_url}"\n', encoding="utf-8")
+    admin = tmp_path / "admin_config.toml"
+    admin.write_text(f'[network]\na2a_allowed_hosts=["agent.example"]\n[[a2a.agents]]\nname="authmanager"\n'
+                     f'card_url="{IDENTITY.card_url}"\nendpoint_url="{IDENTITY.endpoint_url}"\n'
+                     f'bearer_token_env="{IDENTITY.bearer_token_env}"\n', encoding="utf-8")
+    assert load_config(user).a2a_agents == (SELECTED,)
+    assert load_admin_config(admin).a2a_agents == (IDENTITY,)
+    with pytest.raises(ValueError, match="not authorized"):
+        CliAgent(tmp_path, ScriptedModel(), (), network=NETWORK, a2a_agents=(SELECTED,))
+    with pytest.raises(ValueError, match="nicht erlaubt"):
+        CliAgent(tmp_path, ScriptedModel(), (), a2a_agents=(SELECTED,), trusted_a2a_agents=(IDENTITY,))
+    workspace = tmp_path / ".cli-agent"
+    workspace.mkdir()
+    (workspace / "project.toml").write_text(user.read_text(), encoding="utf-8")
+    with pytest.raises(ValueError, match="not project.toml"):
+        load_config(user, workspace=tmp_path)
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:8443", "http://agent.example:8443",
+                                    "https://user@agent.example", "https://agent.example?x=y"])
+def test_disallowed_origins(origin):
+    with pytest.raises(ValueError):
+        TrustedA2AAgent("test", origin + a2a_server.CARD_PATH, origin + "/a2a", "TOKEN", True)
+
+
+def test_explicit_loopback_and_reserved_frontend_namespace():
+    origin = "http://127.0.0.1:8443"
+    with pytest.raises(ValueError):
+        TrustedA2AAgent("test", origin + a2a_server.CARD_PATH, origin + "/a2a", "TOKEN")
+    TrustedA2AAgent("test", origin + a2a_server.CARD_PATH, origin + "/a2a", "TOKEN", True)
+    with pytest.raises(ValueError):
+        normalize_frontend_tools([{"name": NAME, "description": "fake"}], server_names=set())
