@@ -254,3 +254,61 @@ def test_token_validation(tmp_path):
     path.write_bytes(b"short")
     with pytest.raises(ValueError, match="Invalid A2A bearer"):
         a2a._read_token(path)
+
+
+@pytest.mark.parametrize("host,url,port,expected", [
+    ("127.0.0.1", None, 8443, "http://127.0.0.1:8443/a2a"),
+    ("127.0.0.1", "http://127.0.0.1:80/a2a", 80, "http://127.0.0.1/a2a"),
+    ("::1", None, 8443, "http://[::1]:8443/a2a"),
+])
+def test_insecure_loopback_public_url(host, url, port, expected):
+    args = argparse.Namespace(host=host, public_url=url, port=port, allow_insecure_localhost=True)
+    assert a2a._public_url(args) == expected
+
+
+@pytest.mark.parametrize("host,url", [
+    ("0.0.0.0", "http://127.0.0.1:8443/a2a"),
+    ("::", "http://[::1]:8443/a2a"),
+    ("192.168.1.2", "http://192.168.1.2:8443/a2a"),
+    ("127.0.0.1", "http://agent.example:8443/a2a"),
+    ("127.0.0.1", "http://localhost:8443/a2a"),
+    ("127.0.0.1", "http://[::1]:8443/a2a"),
+    ("127.0.0.1", "https://127.0.0.1:8443/a2a"),
+])
+def test_insecure_rejects_nonmatching_loopback_endpoint(host, url):
+    args = argparse.Namespace(host=host, public_url=url, port=8443, allow_insecure_localhost=True)
+    with pytest.raises(ValueError):
+        a2a._public_url(args)
+
+
+@pytest.mark.asyncio
+async def test_insecure_loopback_still_requires_bearer_and_rejects_remote_peer(tmp_path, card_file, monkeypatch):
+    args = arguments(tmp_path, card_file, "--allow-insecure-localhost")
+    args.tls_cert = args.tls_key = None
+    monkeypatch.setattr(a2a, "load_admin_config", lambda: SimpleNamespace(security_audit_enabled=False))
+    run = AsyncMock(return_value=SimpleNamespace(answer="local answer"))
+    monkeypatch.setattr(a2a, "run_once", run)
+    app, cert, key = a2a.build_server(args)
+    assert cert is None and key is None
+    origin = "http://127.0.0.1:8443"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as http:
+        assert (await http.get(a2a.CARD_PATH)).json()["supportedInterfaces"][0]["url"] == origin + "/a2a"
+        assert (await http.post("/a2a", json=request())).status_code == 401
+        assert (await http.post("/a2a", json=request(), headers={**HEADERS, "Host": "evil.example"})).status_code == 403
+        assert (await http.post("/a2a", json=request(), headers={**HEADERS, "Origin": origin})).status_code == 403
+        assert (await http.post("/a2a", json=request(), headers=HEADERS)).json()["result"]["message"]["parts"] == [{"text": "local answer"}]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("192.0.2.1", 4321)), base_url=origin) as http:
+        assert (await http.get(a2a.CARD_PATH)).status_code == 403
+        assert (await http.post("/a2a", json=request(), headers=HEADERS)).status_code == 403
+    run.assert_awaited_once()
+
+
+def test_tls_files_required_unless_explicit_http(tmp_path, card_file, monkeypatch):
+    monkeypatch.setattr(a2a, "load_admin_config", lambda: SimpleNamespace())
+    args = arguments(tmp_path, card_file)
+    args.tls_key = None
+    with pytest.raises(ValueError, match="HTTPS requires"):
+        a2a.build_server(args)
+    args = arguments(tmp_path, card_file, "--allow-insecure-localhost")
+    with pytest.raises(ValueError, match="Do not combine"):
+        a2a.build_server(args)

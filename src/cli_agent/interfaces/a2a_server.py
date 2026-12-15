@@ -58,7 +58,7 @@ def _integer(value: str, minimum: int, maximum: int) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cli-agent-a2a-server",
-        description="Experimental stateless A2A 1.0 server (HTTPS, text only).",
+        description="Experimental stateless A2A 1.0 server (text only, HTTPS by default).",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--config", type=Path, default=None)
@@ -80,9 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1",
                         help="Bind IP address; default loopback. Non-loopback requires --public-url.")
     parser.add_argument("--port", type=lambda value: _integer(value, 1, 65535), default=8443)
-    parser.add_argument("--public-url", help="Advertised HTTPS endpoint, ending in /a2a.")
-    parser.add_argument("--tls-cert", required=True, type=Path)
-    parser.add_argument("--tls-key", required=True, type=Path)
+    parser.add_argument("--public-url", help="Advertised endpoint, ending in /a2a (HTTPS by default).")
+    parser.add_argument("--tls-cert", type=Path)
+    parser.add_argument("--tls-key", type=Path)
+    parser.add_argument("--allow-insecure-localhost", action="store_true",
+                        help="Use HTTP only on 127.0.0.1 or ::1; bearer authentication remains mandatory.")
     parser.add_argument("--token-file", required=True, type=Path,
                         help="Dedicated high-entropy bearer token outside the workspace.")
     parser.add_argument("--request-timeout", type=lambda value: _integer(value, 1, 3600),
@@ -97,26 +99,34 @@ def _public_url(args: argparse.Namespace) -> str:
             raise ValueError
         if not address.is_loopback and not args.public_url:
             raise ValueError
+        insecure = getattr(args, "allow_insecure_localhost", False)
+        if insecure and str(address) not in {"127.0.0.1", "::1"}:
+            raise ValueError
+        scheme = "http" if insecure else "https"
+        default_port = 80 if insecure else 443
         default_host = f"[{address}]" if address.version == 6 else str(address)
-        url = args.public_url or f"https://{default_host}:{args.port}{RPC_PATH}"
+        url = args.public_url or f"{scheme}://{default_host}:{args.port}{RPC_PATH}"
         if len(url) > 2048 or any(ord(char) <= 32 or ord(char) >= 127 for char in url):
             raise ValueError
         target = urlsplit(url)
-        if (target.scheme != "https" or not target.hostname or target.path != RPC_PATH
+        if (target.scheme != scheme or not target.hostname or target.path != RPC_PATH
                 or target.username is not None or target.password is not None
                 or any(char in url for char in "?#\\")
-                or (target.port or 443) != args.port or target.port == 0):
+                or (target.port or default_port) != args.port or target.port == 0):
             raise ValueError
         host = normalize_tls_host(target.hostname)
         if host != target.hostname or host in {"0.0.0.0", "::"}:
             raise ValueError
+        # Cleartext may only advertise the very same literal loopback address.
+        if insecure and host != str(address):
+            raise ValueError
         # Construct a canonical authority; never advertise an inbound Host header.
         authority = f"[{host}]" if ":" in host else host
-        if args.port != 443:
+        if args.port != default_port:
             authority += f":{args.port}"
-        return f"https://{authority}{RPC_PATH}"
+        return f"{scheme}://{authority}{RPC_PATH}"
     except ValueError:
-        raise ValueError("Use a literal bind IP and an HTTPS public URL ending in /a2a on the selected port.") from None
+        raise ValueError("Use a literal bind IP and an HTTPS public URL ending in /a2a on the selected port, or explicitly enable HTTP on the same loopback IP.") from None
 
 
 def _read_local(path: Path, limit: int) -> bytes:
@@ -299,16 +309,29 @@ def create_app(card: dict, token: bytes, answer: Callable[[str], Awaitable[str]]
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    authority = urlsplit(card["supportedInterfaces"][0]["url"]).netloc.lower()
+    endpoint = urlsplit(card["supportedInterfaces"][0]["url"])
+    scheme = endpoint.scheme
+    if scheme not in {"http", "https"} or (scheme == "http" and endpoint.hostname not in {"127.0.0.1", "::1"}):
+        raise ValueError("Invalid A2A transport endpoint.")
+    default_port = 80 if scheme == "http" else 443
+    authority = endpoint.netloc.lower()
     hosts = {authority}
-    if urlsplit(card["supportedInterfaces"][0]["url"]).port in {None, 443}:
-        hosts.add(authority + ":443")
+    if endpoint.port is None:
+        hosts.add(authority + f":{default_port}")
     busy = False
 
     def trusted_request(request: Request) -> bool:
         host = request.headers.getlist("host")
+        if scheme == "http":
+            # Defense in depth: the listener is loopback-only, and proxies
+            # cannot supply a trusted peer address (proxy_headers=False).
+            try:
+                if request.client is None or not ipaddress.ip_address(request.client.host).is_loopback:
+                    return False
+            except ValueError:
+                return False
         return (len(host) == 1 and host[0].lower() in hosts
-                and request.url.scheme == "https"
+                and request.url.scheme == scheme
                 and not any(header in request.headers for header in
                             ("origin", "forwarded", "x-forwarded-host", "x-forwarded-proto")))
 
@@ -438,8 +461,15 @@ def build_server(args: argparse.Namespace):
     # Mandatory system-wide admin policy, not a caller-controlled SDK override.
     policy = load_admin_config()
     url = _public_url(args)
-    cert = _secret_path(args.tls_cert, options.workspace)
-    key = _secret_path(args.tls_key, options.workspace)
+    if args.allow_insecure_localhost:
+        if args.tls_cert is not None or args.tls_key is not None:
+            raise ValueError("Do not combine TLS files with --allow-insecure-localhost.")
+        cert = key = None
+    else:
+        if args.tls_cert is None or args.tls_key is None:
+            raise ValueError("HTTPS requires both --tls-cert and --tls-key.")
+        cert = _secret_path(args.tls_cert, options.workspace)
+        key = _secret_path(args.tls_key, options.workspace)
     token_file = _secret_path(args.token_file, options.workspace)
     token = _read_token(token_file)
     card = load_card(args.card, url)
@@ -478,13 +508,16 @@ def main() -> None:
     try:
         app, cert, key = build_server(args)
         config = uvicorn.Config(
-            app, host=args.host, port=args.port, ssl_certfile=str(cert), ssl_keyfile=str(key),
+            app, host=args.host, port=args.port,
+            ssl_certfile=str(cert) if cert is not None else None,
+            ssl_keyfile=str(key) if key is not None else None,
             ssl_version=ssl.PROTOCOL_TLS_SERVER, proxy_headers=False, access_log=False,
             server_header=False, ws="none", limit_concurrency=16, timeout_keep_alive=5,
             timeout_graceful_shutdown=args.request_timeout + 20,
         )
         config.load()
-        config.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
+        if config.ssl is not None:
+            config.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
     except Exception:
         parser.exit(2, "Cannot start A2A server: check operator configuration, admin policy, workspace, card, token and TLS files.\n")
     uvicorn.Server(config).run()

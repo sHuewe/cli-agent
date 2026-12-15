@@ -56,13 +56,29 @@ workspace. For Windows CMD (replace the example paths and hostname):
       --token-file C:/private/a2a-token.txt
 
 By default the server binds to 127.0.0.1, with an HTTPS URL for that address.
-Explicit non-loopback binding requires --public-url. TLS and bearer
-authentication are mandatory; the certificate must be trusted by the
-client. TLS 1.2+, exact advertised Host, no forwarded host/protocol headers,
-no browser Origin, no browser UI or unauthenticated execution. Firewall
+Explicit non-loopback binding requires --public-url and TLS. Bearer
+authentication is always mandatory. For HTTPS the certificate must be trusted
+by the client; TLS 1.2+ is enforced. Exact advertised Host, no forwarded
+host/protocol headers, no browser Origin, no browser UI or unauthenticated execution. Firewall
 non-loopback bindings to trusted callers; this is not a production
 multi-tenant service. The operator is responsible for certificate validity
 and distribution, token generation/rotation and access to the listener.
+
+### Local development without TLS
+
+For local development only, explicitly select cleartext HTTP:
+
+    cli-agent-a2a-server --config authmanager.toml --card agent-card.toml --workspace C:/dev/authmanager --allow-insecure-localhost --token-file C:/private/a2a-token.txt
+
+The default endpoint becomes `http://127.0.0.1:8443/a2a`.
+No certificate or key is needed (omit both TLS options). The server binds only
+to the literal address 127.0.0.1 or ::1 in this mode. If supplied,
+`--public-url` must use HTTP and the same literal loopback address and port.
+Non-loopback listeners, alternate advertised hosts and forwarded requests
+are rejected. Bearer authentication, request validation, admin policies and
+approval rules are unchanged. Keep the token file outside the workspace.
+HTTP does not encrypt the token or request; do not expose this listener via a
+reverse proxy or tunnel. Use HTTPS for network deployments.
 
 ## Existing execution policy
 
