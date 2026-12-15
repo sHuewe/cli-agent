@@ -97,11 +97,19 @@ def request_payload(runtime: RuntimeConfig, argv: Sequence[str], files: Mapping[
 
 
 def _result_fields(exit_code, stdout, stderr) -> None:
-    if (type(exit_code) is not int or not 0 <= exit_code <= 255
-            or any(not isinstance(log, str) or len(log) > MAX_LOG_BYTES
-                   or len(log.encode("utf-8", "surrogatepass")) > 3 * MAX_LOG_BYTES
-                   for log in (stdout, stderr))):
+    if type(exit_code) is not int or not 0 <= exit_code <= 255:
         raise SandboxError("Invalid sandbox execution result.")
+    for log in (stdout, stderr):
+        if not isinstance(log, str) or len(log) > MAX_LOG_BYTES:
+            raise SandboxError("Invalid sandbox execution result.")
+        # JSON may contain escaped lone surrogates. Reject them before a
+        # tool result reaches the model client's strict UTF-8 encoder.
+        try:
+            encoded = log.encode("utf-8")
+        except UnicodeEncodeError:
+            raise SandboxError("Invalid sandbox execution result.") from None
+        if len(encoded) > 3 * MAX_LOG_BYTES:
+            raise SandboxError("Invalid sandbox execution result.")
 
 
 def result_payload(result: ExecutionResult) -> dict:

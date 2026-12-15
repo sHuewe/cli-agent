@@ -4,9 +4,9 @@ import httpx
 import pytest
 
 from cli_agent.sandbox.executor import create_sandbox_executor
-from cli_agent.sandbox.protocol import SCHEMA, decode_result, parse_wire, wire_json
+from cli_agent.sandbox.protocol import SCHEMA, decode_result, parse_wire, result_payload, wire_json
 from cli_agent.sandbox.remote import RemoteSandboxExecutor
-from cli_agent.sandbox.runtime import SandboxError
+from cli_agent.sandbox.runtime import ExecutionResult, SandboxError
 from cli_agent.settings.sandbox_config import parse_sandbox_config
 
 
@@ -102,3 +102,29 @@ def test_reject_duplicate_keys_and_failed_outputs():
         parse_wire(b'{"schema":"one","schema":"two"}')
     with pytest.raises(SandboxError):
         decode_result({"schema": SCHEMA, "exit_code": 1, "stdout": "", "stderr": "", "files": {"x": "eA=="}})
+
+
+@pytest.mark.parametrize("field", ["stdout", "stderr"])
+@pytest.mark.parametrize("surrogate", ["\ud800", "\udfff"])
+@pytest.mark.asyncio
+async def test_remote_rejects_lone_surrogate_logs(tmp_path, field, surrogate):
+    policy = parse_sandbox_config(remote_policy(tmp_path))
+    payload = {"schema": SCHEMA, "exit_code": 0, "stdout": "", "stderr": "", "files": {}}
+    payload[field] = surrogate
+
+    def handle(_request):
+        return httpx.Response(200, headers={"content-type": "application/json"},
+                              stream=ResponseStream(wire_json(payload)))
+
+    executor = RemoteSandboxExecutor(policy.remote, transport=httpx.MockTransport(handle))
+    with pytest.raises(SandboxError, match="Invalid sandbox execution result"):
+        await executor.execute(policy.runtime("python"), ["/usr/local/bin/python"], {})
+    with pytest.raises(SandboxError, match="Invalid sandbox execution result"):
+        result_payload(ExecutionResult(0, payload["stdout"], payload["stderr"], {}))
+
+
+def test_valid_unicode_logs_round_trip():
+    result = ExecutionResult(0, "Grüße 🌍", "日本語", {})
+    decoded = decode_result(parse_wire(wire_json(result_payload(result))))
+    assert decoded == result
+    json.dumps(decoded.stdout, ensure_ascii=False).encode("utf-8")
