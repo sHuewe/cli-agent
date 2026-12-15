@@ -723,5 +723,5 @@ def test_system_prompt_override_defaults_off_and_project_enables(tmp_path):
     _project(tmp_path, "[ui]\nallow_system_prompt_override = true\n")
     assert load_config(global_config, workspace=tmp_path).ui.allow_system_prompt_override is True
     _project(tmp_path, '[ui]\nallow_system_prompt_override = "true"\n')
-    with pytest.raises(ValueError, match="must be a boolean"):
+    with pytest.raises(ValueError, match="allow_system_prompt_override muss true oder false sein"):
         load_config(global_config, workspace=tmp_path)

@@ -331,6 +331,8 @@ const send = {disabled: false, hidden: false};
 const stopRun = {disabled: false, hidden: true};
 const showWorkingContext = {disabled: false};
 const resetHistory = {disabled: false};
+let editSystemPrompt = null;
+let systemPromptDialog = null;
 const quit = {disabled: false};
 const commandButtons = [];
 const cancelCommand = {disabled: false};
@@ -363,6 +365,24 @@ setBusy(true);
 assert.equal(send.hidden, false);
 assert.equal(send.disabled, true);
 assert.equal(stopRun.hidden, true);
+// The optional editor must not break the default (absent) controls.
+// With the editor enabled, enforce the same idle/session rules.
+sessionId = "session";
+editSystemPrompt = {disabled: true};
+systemPromptDialog = {};
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, false);
+setBusy(true);
+assert.equal(editSystemPrompt.disabled, true);
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, false);
+sessionId = null;
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, true);
+sessionId = "session";
+systemPromptDialog = null;
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, true);
 console.log("ok");
 '''
     result = subprocess.run(
