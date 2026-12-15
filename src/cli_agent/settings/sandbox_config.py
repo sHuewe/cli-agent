@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import re
 import sys
-from pathlib import PurePosixPath, PureWindowsPath
-from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlsplit
+from dataclasses import dataclass, field, replace
 from typing import Any
+
+import httpx
+from cli_agent.security.tls import TlsTrustRule
 
 
 @dataclass(frozen=True)
@@ -21,9 +25,54 @@ class RuntimeConfig:
     interpreters: tuple[tuple[str, str], ...] = ()
     # Effective per-execution policy; not accepted in runtime TOML tables.
     network_enabled: bool = False
+    profile: str | None = None
 
     def language_interpreters(self) -> dict[str, str]:
         return dict(self.interpreters) if self.interpreters else {"python": self.interpreter}
+
+
+@dataclass(frozen=True)
+class RemoteSandboxConfig:
+    url: str
+    ca_file: str
+    token_file: str
+    trust: TlsTrustRule = field(init=False, repr=False)
+    token: str = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        try:
+            if not isinstance(self.url, str) or len(self.url) > 2048:
+                raise ValueError
+            target = urlsplit(self.url)
+            if (target.scheme != "https" or not target.hostname
+                    or target.username is not None or target.password is not None
+                    or target.port == 0 or target.path != "/v1/execute"
+                    or any(c in self.url for c in "?#\\")
+                    or any(ord(c) <= 32 or ord(c) >= 127 for c in self.url)):
+                raise ValueError
+            parsed = httpx.URL(self.url)
+            if parsed.host != target.hostname or parsed.path != target.path:
+                raise ValueError
+        except (ValueError, httpx.InvalidURL):
+            raise ValueError("sandbox.remote.url must be an HTTPS URL ending in /v1/execute without credentials, query or fragment.") from None
+        trust = TlsTrustRule(target.hostname, self.ca_file, False)
+        if not isinstance(self.token_file, str) or not Path(self.token_file).is_absolute():
+            raise ValueError("sandbox.remote.token_file must be an absolute path.")
+        try:
+            path = Path(self.token_file)
+            if not path.is_file():
+                raise ValueError
+            with path.open("rb") as stream:
+                raw = stream.read(1025)
+            if len(raw) > 1024:
+                raise ValueError
+            token = raw.decode("ascii").strip()
+            if not re.fullmatch(r"[A-Za-z0-9._~-]{32,512}", token):
+                raise ValueError
+        except (OSError, ValueError):
+            raise ValueError("Invalid sandbox remote bearer token file.") from None
+        object.__setattr__(self, "trust", trust)
+        object.__setattr__(self, "token", token)
 
 
 @dataclass(frozen=True)
@@ -39,6 +88,7 @@ class SandboxConfig:
     wsl_distribution: str | None = None
     wsl_executable: str | None = None
     network_enabled_skills: tuple[str, ...] = ()
+    remote: RemoteSandboxConfig | None = None
 
     def runtime(self, name: str) -> RuntimeConfig:
         for runtime in self.runtimes:
@@ -122,10 +172,21 @@ def resolve_docker_settings(
 
 
 def parse_sandbox_config(value: Any) -> SandboxConfig:
-    values = _table(value, {"enabled", "runtimes", "skills", "network_enabled_skills", "code_interpreter", "docker_executable", "backend", "wsl_distribution", "wsl_executable"}, "sandbox")
+    values = _table(value, {"enabled", "runtimes", "skills", "network_enabled_skills", "code_interpreter", "docker_executable", "backend", "wsl_distribution", "wsl_executable", "remote"}, "sandbox")
     enabled = values.get("enabled", False)
     if type(enabled) is not bool:
         raise ValueError("sandbox.enabled must be boolean.")
+    backend = values.get("backend", "docker")
+    remote = None
+    if backend == "remote":
+        if any(key in values for key in ("docker_executable", "wsl_distribution", "wsl_executable")):
+            raise ValueError("Remote sandbox cannot specify local Docker options.")
+        settings = _table(values.get("remote"), {"url", "ca_file", "token_file"}, "sandbox.remote")
+        if set(settings) != {"url", "ca_file", "token_file"}:
+            raise ValueError("sandbox.remote requires url, ca_file and token_file.")
+        remote = RemoteSandboxConfig(**settings)
+    elif "remote" in values:
+        raise ValueError("sandbox.remote requires backend='remote'.")
     raw_runtimes = values.get("runtimes", {})
     if not isinstance(raw_runtimes, dict) or len(raw_runtimes) > 32:
         raise ValueError("sandbox.runtimes must be a table of at most 32 runtimes.")
@@ -134,9 +195,14 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
         if not _name(name):
             raise ValueError("Invalid sandbox runtime name.")
         label = f"sandbox.runtimes.{name}"
-        raw = _table(raw, {"image", "interpreter", "interpreters", "timeout_seconds", "memory_mb", "cpus", "pids", "storage_mb"}, label)
+        raw = _table(raw, {"image", "profile", "interpreter", "interpreters", "timeout_seconds", "memory_mb", "cpus", "pids", "storage_mb"}, label)
         image = raw.get("image")
-        if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        profile = raw.get("profile")
+        if backend == "remote":
+            if "image" in raw or not _name(profile):
+                raise ValueError(f"{label} requires a named remote profile instead of an image.")
+            image = ""
+        elif "profile" in raw or not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
             raise ValueError(f"{label}.image must be a complete local image ID.")
         interpreter = raw.get("interpreter", "/usr/local/bin/python")
         raw_interpreters = raw.get("interpreters")
@@ -162,6 +228,7 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
             float(cpus), _int(raw.get("pids", 64), 8, 512, label + ".pids"),
             _int(raw.get("storage_mb", 64), 16, 512, label + ".storage_mb"),
             tuple(interpreters.items()) if raw_interpreters is not None else (),
+            profile=profile,
         ))
     mappings = values.get("skills", {})
     if not isinstance(mappings, dict) or len(mappings) > 100:
@@ -177,12 +244,14 @@ def parse_sandbox_config(value: Any) -> SandboxConfig:
     interpreter = values.get("code_interpreter")
     if interpreter is not None and (not isinstance(interpreter, str) or interpreter not in raw_runtimes):
         raise ValueError("sandbox.code_interpreter must name an approved runtime.")
-    backend = values.get("backend", "docker")
-    executable, distribution, launcher = resolve_docker_settings(
-        backend, values.get("docker_executable"),
-        values.get("wsl_distribution"), values.get("wsl_executable"),
-    )
+    if backend == "remote":
+        executable, distribution, launcher = "", None, None
+    else:
+        executable, distribution, launcher = resolve_docker_settings(
+            backend, values.get("docker_executable"),
+            values.get("wsl_distribution"), values.get("wsl_executable"),
+        )
     return SandboxConfig(
         enabled, tuple(runtimes), tuple(mappings.items()), interpreter,
-        executable, backend, distribution, launcher, tuple(network_skills),
+        executable, backend, distribution, launcher, tuple(network_skills), remote,
     )
