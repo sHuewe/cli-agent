@@ -22,8 +22,8 @@ from cli_agent.settings.config import load_config
 from cli_agent.sdk.tools import available_tools
 
 ORIGIN = "https://agent.example:8443"
-IDENTITY = TrustedA2AAgent("authmanager", ORIGIN + a2a_server.CARD_PATH, ORIGIN + "/a2a", "AUTH_A2A_TOKEN")
-SELECTED = A2AAgentConfig("authmanager", IDENTITY.card_url)
+IDENTITY = TrustedA2AAgent("authmanager", ORIGIN + "/a2a", "AUTH_A2A_TOKEN")
+SELECTED = A2AAgentConfig("authmanager", ORIGIN + a2a_server.CARD_PATH)
 NETWORK = NetworkConfig(a2a_allowed_hosts=("agent.example",))
 TOKEN = "a" * 64
 NAME = SELECTED.tool_name
@@ -36,7 +36,7 @@ def card(tmp_path):
     path.write_text('[agent]\nname = "AuthManager"\ndescription = "Answers architecture questions"\n'
                     '[[skills]]\nid = "architecture"\nname = "Architecture"\n'
                     'description = "Deployment identifiers"\ntags = ["architecture"]\n', encoding="utf-8")
-    return a2a_server.load_card(path, IDENTITY.endpoint_url)
+    return a2a_server.load_card(path, IDENTITY.url)
 
 
 class ScriptedModel:
@@ -108,7 +108,7 @@ async def test_two_agent_interoperability_and_evidence(tmp_path, monkeypatch, ca
     approval.assert_awaited_once_with(NAME, {"message": QUESTION})
     answer.assert_awaited_once_with(QUESTION)
     assert len(requests) == 2
-    assert str(requests[1].url) == IDENTITY.endpoint_url
+    assert str(requests[1].url) == IDENTITY.url
     assert requests[1].headers["Authorization"] == "Bearer " + TOKEN
     assert requests[1].headers["A2A-Version"] == "1.0"
     assert TOKEN not in repr(agent.model_client.calls)
@@ -142,12 +142,12 @@ async def test_no_message_without_authorization(tmp_path, monkeypatch, card, rea
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mutation", ["cross-origin", "other-path", "old-version", "redirect", "oversize", "duplicate"])
+@pytest.mark.parametrize("mutation", ["cross-origin", "card-path", "old-version", "redirect", "oversize", "duplicate"])
 async def test_untrusted_card_cannot_select_target(monkeypatch, card, mutation):
     if mutation == "cross-origin":
         card["supportedInterfaces"][0]["url"] = "https://evil.example/a2a"
-    if mutation == "other-path":
-        card["supportedInterfaces"][0]["url"] = ORIGIN + "/other"
+    if mutation == "card-path":
+        card["supportedInterfaces"][0]["url"] = SELECTED.card_url
     if mutation == "old-version":
         card["supportedInterfaces"][0]["protocolVersion"] = "0.3"
     raw = json.dumps(card).encode()
@@ -204,7 +204,8 @@ async def test_remote_errors_are_bounded_and_sanitized(monkeypatch, card, mutati
     else:
         monkeypatch.setenv(IDENTITY.bearer_token_env, TOKEN)
     client = A2AClient(replace(SELECTED, timeout_seconds=1), IDENTITY, NETWORK)
-    client.description = a2a_client.card_description(card, IDENTITY)
+    client.description = a2a_client.card_description(card)
+    client.endpoint_url = IDENTITY.url
     with pytest.raises(A2AError) as error:
         await client.ask({"message": QUESTION})
     assert TOKEN not in str(error.value)
@@ -213,35 +214,81 @@ async def test_remote_errors_are_bounded_and_sanitized(monkeypatch, card, mutati
 
 def test_user_and_admin_config(tmp_path):
     user = tmp_path / "config.toml"
-    user.write_text(f'[[a2a_agents]]\nname="authmanager"\ncard_url="{IDENTITY.card_url}"\n', encoding="utf-8")
+    user.write_text(f'[[a2a_agents]]\nname="authmanager"\ncard_url="{SELECTED.card_url}"\n', encoding="utf-8")
     admin = tmp_path / "admin_config.toml"
-    admin.write_text(f'[network]\na2a_allowed_hosts=["agent.example"]\n[[a2a.agents]]\nname="authmanager"\n'
-                     f'card_url="{IDENTITY.card_url}"\nendpoint_url="{IDENTITY.endpoint_url}"\n'
-                     f'bearer_token_env="{IDENTITY.bearer_token_env}"\n', encoding="utf-8")
+    admin.write_text(f'[network]\na2a_allowed_hosts=["agent.example"]\n[[a2a.trusted_agents]]\nname="authmanager"\n'
+                     f'url="{IDENTITY.url}"\n[a2a.trusted_agents.from_env.authentication]\n'
+                     f'bearer="{IDENTITY.bearer_token_env}"\n', encoding="utf-8")
     assert load_config(user).a2a_agents == (SELECTED,)
     assert load_admin_config(admin).a2a_agents == (IDENTITY,)
-    with pytest.raises(ValueError, match="not authorized"):
-        CliAgent(tmp_path, ScriptedModel(), (), network=NETWORK, a2a_agents=(SELECTED,))
+    agent = CliAgent(tmp_path, ScriptedModel(), (), network=NETWORK, a2a_agents=(SELECTED,))
+    assert agent._a2a_clients[NAME].identity is None
     with pytest.raises(ValueError, match="nicht erlaubt"):
         CliAgent(tmp_path, ScriptedModel(), (), a2a_agents=(SELECTED,), trusted_a2a_agents=(IDENTITY,))
     workspace = tmp_path / ".cli-agent"
     workspace.mkdir()
     (workspace / "project.toml").write_text(user.read_text(), encoding="utf-8")
-    with pytest.raises(ValueError, match="not project.toml"):
-        load_config(user, workspace=tmp_path)
+    assert load_config(user, workspace=tmp_path).a2a_agents == (SELECTED,)
 
 
 @pytest.mark.parametrize("origin", ["http://localhost:8443", "http://agent.example:8443",
                                     "https://user@agent.example", "https://agent.example?x=y"])
 def test_disallowed_origins(origin):
     with pytest.raises(ValueError):
-        TrustedA2AAgent("test", origin + a2a_server.CARD_PATH, origin + "/a2a", "TOKEN", True)
+        identity = TrustedA2AAgent("test", origin + "/a2a", "TOKEN")
+        a2a_client.validate_a2a_url(identity.url, NetworkConfig(a2a_allowed_hosts=("localhost", "agent.example")))
 
 
 def test_explicit_loopback_and_reserved_frontend_namespace():
     origin = "http://127.0.0.1:8443"
-    with pytest.raises(ValueError):
-        TrustedA2AAgent("test", origin + a2a_server.CARD_PATH, origin + "/a2a", "TOKEN")
-    TrustedA2AAgent("test", origin + a2a_server.CARD_PATH, origin + "/a2a", "TOKEN", True)
+    identity = TrustedA2AAgent("test", origin + "/a2a", "TOKEN")
+    network = NetworkConfig(a2a_allowed_hosts=("127.0.0.1",))
+    assert a2a_client.validate_a2a_url(identity.url, network) == identity.url
     with pytest.raises(ValueError):
         normalize_frontend_tools([{"name": NAME, "description": "fake"}], server_names=set())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("binding", ["none", "wrong-path", "wrong-name", "exact"])
+async def test_discovered_endpoint_and_optional_credentials(monkeypatch, card, binding):
+    # A same-origin RPC path may be discovered without admin registration;
+    # neither a different path nor a different agent name receives credentials.
+    card["supportedInterfaces"][0]["url"] = ORIGIN + "/discovered"
+    identity = {
+        "none": None,
+        "wrong-path": IDENTITY,
+        "wrong-name": replace(IDENTITY, name="other", url=ORIGIN + "/discovered"),
+        "exact": replace(IDENTITY, url=ORIGIN + "/discovered"),
+    }[binding]
+    monkeypatch.setenv(IDENTITY.bearer_token_env, TOKEN)
+
+    async def handler(request):
+        if request.method == "GET":
+            raw = json.dumps(card).encode()
+        else:
+            assert str(request.url) == ORIGIN + "/discovered"
+            assert request.headers.get("authorization") == ("Bearer " + TOKEN if binding == "exact" else None)
+            raw = json.dumps({"jsonrpc": "2.0", "id": json.loads(request.content)["id"],
+                              "result": {"message": {"role": "ROLE_AGENT", "messageId": "1",
+                                                     "parts": [{"text": "OK"}]}}}).encode()
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=httpx.ByteStream(raw))
+
+    requests = use_transport(monkeypatch, httpx.MockTransport(handler))
+    client = A2AClient(SELECTED, identity, NETWORK)
+    await client.discover()
+    assert await client.ask({"message": QUESTION}) == "OK"
+    assert len(requests) == 2 and "authorization" not in requests[0].headers
+
+
+def test_project_a2a_list_replaces_user_list_and_rejects_credentials(tmp_path):
+    user = tmp_path / "config.toml"
+    user.write_text(f'[[a2a_agents]]\nname="authmanager"\ncard_url="{SELECTED.card_url}"\n', encoding="utf-8")
+    project = tmp_path / ".cli-agent"
+    project.mkdir()
+    path = project / "project.toml"
+    path.write_text(f'[[a2a_agents]]\nname="other"\ncard_url="{SELECTED.card_url}"\n', encoding="utf-8")
+    assert [a.name for a in load_config(user, workspace=tmp_path).a2a_agents] == ["other"]
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write('bearer_token_env="SECRET"\n')
+    with pytest.raises(ValueError):
+        load_config(user, workspace=tmp_path)

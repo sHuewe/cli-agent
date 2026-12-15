@@ -18,14 +18,13 @@ a2a_allowed_hosts = []
 # ca_file = "/etc/cli-agent/certs/internal-ca.pem"
 # include_default_cas = false
 
-# Optional exact A2A identities. Add the peer host to a2a_allowed_hosts.
-# The token environment variable is an administrator-selected name, not a value.
-# [[a2a.agents]]
+# A2A discovery only needs a2a_allowed_hosts. HTTP is limited to literal loopback.
+# Optional credentials are bound to an exact agent name and RPC URL.
+# [[a2a.trusted_agents]]
 # name = "authmanager"
-# card_url = "https://authmanager-agent.intern:8443/.well-known/agent-card.json"
-# endpoint_url = "https://authmanager-agent.intern:8443/a2a"
-# bearer_token_env = "AUTHMANAGER_A2A_TOKEN"
-# allow_insecure_localhost = false
+# url = "https://authmanager-agent.intern:8443/a2a"
+# [a2a.trusted_agents.from_env.authentication]
+# bearer = "AUTHMANAGER_A2A_TOKEN"
 
 # Capability grant only; users must separately opt in to local tracing.
 # Missing or false denies export even when user/project telemetry is enabled.

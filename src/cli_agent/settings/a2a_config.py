@@ -71,31 +71,35 @@ class A2AAgentConfig:
 
 @dataclass(frozen=True)
 class TrustedA2AAgent:
+    """Optional admin credential binding, not a discovery registration."""
     name: str
-    card_url: str
-    endpoint_url: str
+    url: str
     bearer_token_env: str
-    allow_insecure_localhost: bool = False
 
     def __post_init__(self) -> None:
         _name(self.name)
-        _url(self.card_url, card=True)
-        _url(self.endpoint_url)
-        if _origin(self.card_url) != _origin(self.endpoint_url):
-            raise ValueError("An A2A card and endpoint must have the same origin.")
-        if self.card_url == self.endpoint_url:
-            raise ValueError("An A2A endpoint must be distinct from its card URL.")
-        if type(self.allow_insecure_localhost) is not bool:
-            raise ValueError("allow_insecure_localhost must be a boolean.")
-        scheme, host, _ = _origin(self.card_url)
-        if scheme == "http" and (
-            not self.allow_insecure_localhost or host not in {"127.0.0.1", "::1"}
-        ):
-            raise ValueError("A2A requires HTTPS except explicitly enabled literal loopback HTTP.")
+        _url(self.url)
+        if urlsplit(self.url).path == CARD_PATH:
+            raise ValueError("A2A credentials must be bound to an RPC endpoint.")
         if not isinstance(self.bearer_token_env, str) or not re.fullmatch(
             r"[A-Za-z_][A-Za-z0-9_]*", self.bearer_token_env
         ):
-            raise ValueError("A2A bearer_token_env must be an environment variable name.")
+            raise ValueError("A2A bearer credential must name an environment variable.")
+
+
+def validate_a2a_url(url: str, network: NetworkConfig, *, card: bool = False) -> str:
+    _url(url, card=card)
+    scheme, host, _ = _origin(url)
+    if scheme == "http" and host not in {"127.0.0.1", "::1"}:
+        raise ValueError("A2A requires HTTPS except literal loopback HTTP.")
+    return validate_http_url(url, allowed_hosts=network.a2a_allowed_hosts, purpose="A2A")
+
+
+def validate_a2a_endpoint(url: str, card_url: str, network: NetworkConfig) -> str:
+    validate_a2a_url(url, network)
+    if _origin(url) != _origin(card_url) or urlsplit(url).path == CARD_PATH:
+        raise ValueError("A2A RPC endpoint must be distinct from and on the same origin as its card.")
+    return url
 
 
 def _entries(values: object, cls: type) -> tuple:
@@ -114,34 +118,49 @@ def parse_a2a_agents(values: object) -> tuple[A2AAgentConfig, ...]:
     return _entries(values, A2AAgentConfig)
 
 
-def parse_trusted_a2a_agents(values: object, network: NetworkConfig) -> tuple[TrustedA2AAgent, ...]:
-    if not isinstance(values, dict) or set(values) - {"agents"}:
-        raise ValueError("Admin [a2a] supports only [[a2a.agents]].")
-    agents = _entries(values.get("agents", []), TrustedA2AAgent)
+def validate_trusted_a2a_agents(agents: tuple[TrustedA2AAgent, ...], network: NetworkConfig) -> None:
+    if len({agent.name for agent in agents}) != len(agents):
+        raise ValueError("Trusted A2A agent names must be unique.")
     for agent in agents:
-        for url in (agent.card_url, agent.endpoint_url):
-            validate_http_url(url, allowed_hosts=network.a2a_allowed_hosts, purpose="A2A")
-    return agents
+        validate_a2a_url(agent.url, network)
+
+
+def parse_trusted_a2a_agents(values: object, network: NetworkConfig) -> tuple[TrustedA2AAgent, ...]:
+    if not isinstance(values, dict) or set(values) - {"trusted_agents"}:
+        raise ValueError("Admin [a2a] supports only [[a2a.trusted_agents]].")
+    raw = values.get("trusted_agents", [])
+    if not isinstance(raw, list):
+        raise ValueError("A2A trusted_agents must be an array of tables.")
+    agents = []
+    for entry in raw:
+        if not isinstance(entry, dict) or set(entry) != {"name", "url", "from_env"}:
+            raise ValueError("Invalid A2A trusted agent fields.")
+        env = entry["from_env"]
+        if not isinstance(env, dict) or set(env) != {"authentication"}:
+            raise ValueError("A2A from_env requires authentication.")
+        authentication = env["authentication"]
+        if not isinstance(authentication, dict) or set(authentication) != {"bearer"}:
+            raise ValueError("A2A authentication requires a bearer environment variable.")
+        agents.append(TrustedA2AAgent(entry["name"], entry["url"], authentication["bearer"]))
+    result = tuple(agents)
+    validate_trusted_a2a_agents(result, network)
+    return result
 
 
 def resolve_a2a_agents(
     selected: tuple[A2AAgentConfig, ...],
     trusted: tuple[TrustedA2AAgent, ...],
     network: NetworkConfig,
-) -> tuple[tuple[A2AAgentConfig, TrustedA2AAgent], ...]:
-    """Fail closed at the runtime boundary, including in-memory SDK objects."""
+) -> tuple[tuple[A2AAgentConfig, TrustedA2AAgent | None], ...]:
+    """Authorize discovery by host; credentials are optional and endpoint-bound."""
     if len({agent.name for agent in selected}) != len(selected):
         raise ValueError("A2A agent names must be unique.")
-    if len({agent.name for agent in trusted}) != len(trusted):
-        raise ValueError("Trusted A2A agent names must be unique.")
+    validate_trusted_a2a_agents(trusted, network)
     result = []
     for agent in selected:
         if not agent.enabled:
             continue
-        identity = next((p for p in trusted if p.name == agent.name and p.card_url == agent.card_url), None)
-        if identity is None:
-            raise ValueError(f"A2A agent {agent.name!r} is not authorized by admin policy.")
-        for url in (identity.card_url, identity.endpoint_url):
-            validate_http_url(url, allowed_hosts=network.a2a_allowed_hosts, purpose="A2A")
+        validate_a2a_url(agent.card_url, network, card=True)
+        identity = next((p for p in trusted if p.name == agent.name), None)
         result.append((agent, identity))
     return tuple(result)

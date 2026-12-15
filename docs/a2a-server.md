@@ -58,9 +58,9 @@ workspace. For Windows CMD (replace the example paths and hostname):
 
 By default the server binds to 127.0.0.1, with an HTTPS URL for that address.
 Explicit non-loopback binding requires --public-url and TLS. Bearer
-authentication is always mandatory. For HTTPS the certificate must be trusted
+authentication is mandatory by default and for all non-loopback deployments. For HTTPS the certificate must be trusted
 by the client; TLS 1.2+ is enforced. Exact advertised Host, no forwarded
-host/protocol headers, no browser Origin, no browser UI or unauthenticated execution. Firewall
+host/protocol headers, no browser Origin and no browser UI. Firewall
 non-loopback bindings to trusted callers; this is not a production
 multi-tenant service. The operator is responsible for certificate validity
 and distribution, token generation/rotation and access to the listener.
@@ -76,10 +76,24 @@ No certificate or key is needed (omit both TLS options). The server binds only
 to the literal address 127.0.0.1 or ::1 in this mode. If supplied,
 `--public-url` must use HTTP and the same literal loopback address and port.
 Non-loopback listeners, alternate advertised hosts and forwarded requests
-are rejected. Bearer authentication, request validation, admin policies and
-approval rules are unchanged. Keep the token file outside the workspace.
+are rejected. Bearer authentication remains enabled unless explicitly disabled.
+Keep the token file outside the workspace. Request validation, admin policies and
+approval rules are unchanged.
 HTTP does not encrypt the token or request; do not expose this listener via a
 reverse proxy or tunnel. Use HTTPS for network deployments.
+
+### Local development without authentication
+
+For a dedicated local test agent, explicitly replace `--token-file` with `--no-auth`:
+
+    cli-agent-a2a-server --config authmanager.toml --card agent-card.toml --workspace C:/dev/authmanager --allow-insecure-localhost --no-auth
+
+Only literal 127.0.0.1 or ::1 binding and a matching advertised address are
+permitted, with actual loopback peer validation even when TLS is used. The
+card omits bearer requirements. Other local processes can invoke the server;
+use a dedicated low-privilege workspace and do not forward its port or expose
+it via a proxy. All tool approvals and administrative policies still apply.
+
 
 ## Existing execution policy
 
@@ -103,7 +117,7 @@ Use the normal project system prompt to describe the domain and instruct the
 agent to cite real OKF/document sources in its answer. The response is plain
 text, not a machine-verified evidence graph.
 
-All authenticated callers share the configured workspace, tools and knowledge.
+All permitted callers share the configured workspace, tools and knowledge.
 A fresh conversation does not roll back filesystem/tool side effects. Enable
 write access and broad approvals only if every bearer holder is authorized
 for the associated actions. Knowledge outside the workspace, model-provider

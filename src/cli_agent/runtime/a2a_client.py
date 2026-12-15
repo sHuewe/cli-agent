@@ -14,7 +14,9 @@ import httpx
 from cli_agent.security.audit import record_security_event
 from cli_agent.security.network_policy import NetworkConfig
 from cli_agent.security.tls import create_tls_context
-from cli_agent.settings.a2a_config import A2AAgentConfig, TrustedA2AAgent
+from cli_agent.settings.a2a_config import (
+    A2AAgentConfig, TrustedA2AAgent, validate_a2a_url, validate_a2a_endpoint,
+)
 
 logger = logging.getLogger(__name__)
 MAX_CARD_BYTES = 128 * 1024
@@ -45,6 +47,7 @@ async def _json_request(
     limit: int, headers: dict[str, str] | None = None, payload: dict | None = None,
 ) -> dict:
     try:
+        validate_a2a_url(url, network)
         # The outer timeout also bounds a peer that trickles data indefinitely.
         async with asyncio.timeout(timeout):
             async with httpx.AsyncClient(
@@ -85,14 +88,27 @@ def _card_text(value: object, limit: int) -> str:
     return " ".join(value[:limit].split())[:limit]
 
 
-def card_description(card: dict, identity: TrustedA2AAgent) -> str:
+def select_endpoint(card: dict, selection: A2AAgentConfig, identity: TrustedA2AAgent | None,
+                    network: NetworkConfig) -> str:
     interfaces = card.get("supportedInterfaces")
-    if not isinstance(interfaces, list) or not any(
-        isinstance(i, dict) and i.get("url") == identity.endpoint_url
-        and i.get("protocolBinding") == "JSONRPC" and i.get("protocolVersion") == "1.0"
-        for i in interfaces
-    ):
+    candidates = []
+    if isinstance(interfaces, list):
+        for interface in interfaces:
+            if (not isinstance(interface, dict) or interface.get("protocolBinding") != "JSONRPC"
+                    or interface.get("protocolVersion") != "1.0"):
+                continue
+            try:
+                candidates.append(validate_a2a_endpoint(interface.get("url"), selection.card_url, network))
+            except ValueError:
+                continue
+    if not candidates:
         raise A2AError("Agent Card has no authorized A2A 1.0 JSON-RPC endpoint.")
+    if identity is not None and identity.name == selection.name and identity.url in candidates:
+        return identity.url
+    return candidates[0]
+
+
+def card_description(card: dict) -> str:
     for key in ("defaultInputModes", "defaultOutputModes"):
         modes = card.get(key)
         if not isinstance(modes, list) or "text/plain" not in modes:
@@ -163,11 +179,12 @@ def direct_message(result: dict, request_id: str) -> str:
 
 
 class A2AClient:
-    def __init__(self, selection: A2AAgentConfig, identity: TrustedA2AAgent, network: NetworkConfig):
+    def __init__(self, selection: A2AAgentConfig, identity: TrustedA2AAgent | None, network: NetworkConfig):
         self.selection = selection
         self.identity = identity
         self.network = network
         self.description: str | None = None
+        self.endpoint_url: str | None = None
 
     @property
     def tool_name(self) -> str:
@@ -175,10 +192,13 @@ class A2AClient:
 
     async def discover(self) -> None:
         self.description = None
-        card = await _json_request(self.network, self.identity.card_url,
+        self.endpoint_url = None
+        card = await _json_request(self.network, self.selection.card_url,
                                    method="GET", timeout=min(self.selection.timeout_seconds, 15),
                                    limit=MAX_CARD_BYTES)
-        self.description = card_description(card, self.identity)
+        endpoint = select_endpoint(card, self.selection, self.identity, self.network)
+        self.description = card_description(card)
+        self.endpoint_url = endpoint
 
     def tool(self) -> dict:
         if self.description is None:
@@ -190,23 +210,33 @@ class A2AClient:
         }}
 
     async def ask(self, arguments: dict) -> str:
-        if self.description is None:
+        if self.description is None or self.endpoint_url is None:
             raise A2AError("A2A Agent Card is unavailable.")
         message = validate_message(arguments)
-        token = os.environ.get(self.identity.bearer_token_env)
-        if not token or len(token) > 8192 or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
-            raise A2AError("A2A bearer credential is missing or invalid.")
+        endpoint = self.endpoint_url
+        try:
+            validate_a2a_endpoint(endpoint, self.selection.card_url, self.network)
+        except ValueError:
+            raise A2AError("A2A endpoint is not authorized.") from None
+        token = None
+        headers = {"A2A-Version": "1.0"}
+        if (self.identity is not None and self.identity.name == self.selection.name
+                and self.identity.url == endpoint):
+            token = os.environ.get(self.identity.bearer_token_env)
+            if not token or len(token) > 8192 or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
+                raise A2AError("A2A bearer credential is missing or invalid.")
+            headers["Authorization"] = "Bearer " + token
         request_id = str(uuid.uuid4())
         result = await _json_request(
-            self.network, self.identity.endpoint_url, method="POST",
+            self.network, endpoint, method="POST",
             timeout=self.selection.timeout_seconds, limit=MAX_REPLY_BYTES,
-            headers={"Authorization": "Bearer " + token, "A2A-Version": "1.0"},
+            headers=headers,
             payload={"jsonrpc": "2.0", "id": request_id, "method": "SendMessage",
                      "params": {"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER",
                                             "parts": [{"text": message}]}}},
         )
         answer = direct_message(result, request_id)
-        if token in answer:
+        if token is not None and token in answer:
             raise A2AError("A2A reply contained credential material and was rejected.")
         return answer
 

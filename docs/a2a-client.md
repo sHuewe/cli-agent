@@ -10,53 +10,57 @@ direct-message, text-only profile. This is **not** full A2A conformance.
 ## Configure an authorized peer
 
 In machine-wide `admin_config.toml` (Linux: /etc/cli-agent/admin_config.toml;
-Windows: C:/ProgramData/cli-agent/admin_config.toml), add the host to the
-existing network table and define an exact identity:
+Windows: C:/ProgramData/cli-agent/admin_config.toml), extend the existing
+network table. No individual registration is required for discovery.
 
 ```toml
 [network]
-# Preserve any existing model, MCP and web allowlists.
-a2a_allowed_hosts = ["authmanager-agent.intern"]
-
-[[a2a.agents]]
-name = "authmanager"
-card_url = "https://authmanager-agent.intern:8443/.well-known/agent-card.json"
-endpoint_url = "https://authmanager-agent.intern:8443/a2a"
-bearer_token_env = "AUTHMANAGER_A2A_TOKEN"
+a2a_allowed_hosts = ["127.0.0.1", "::1", "authmanager-agent.intern"]
 ```
 
-Set the dedicated bearer token environment variable in the client process
-using your secret-management mechanism. It must match the server's token.
-Do not place the value in TOML, prompt, Agent Card, or workspace files.
-Use a token specifically scoped to this agent, not a model or MCP credential.
-For an internal CA, use the existing host-specific `[[network.tls_trust]]`
-configuration with an absolute administrator-controlled CA file.
-
-In your normal user `config.toml`:
+Select agents in user `config.toml` or workspace `.cli-agent/project.toml`:
 
 ```toml
 [[a2a_agents]]
 name = "authmanager"
-card_url = "https://authmanager-agent.intern:8443/.well-known/agent-card.json"
+card_url = "http://127.0.0.1:8443/.well-known/agent-card.json"
 enabled = true
 timeout_seconds = 300
 ```
 
 Multiple entries are supported. Names are unique lowercase identifiers.
-Disabled entries are omitted. Workspace `.cli-agent/project.toml` cannot
-select A2A agents; selection is made in operator-controlled user config.
-A user entry must match an admin identity exactly, and both URLs must be
-allowlisted and on the same origin. Credentials are bound to that exact
-RPC URL, not sent to card discovery. A peer cannot override the address by
-advertising a different interface, through redirect, or through tool input.
-TLS certificate and hostname verification (TLS 1.2+) are enforced; proxies
-and CA overrides from the environment are not used.
+Disabled entries are omitted. As with other config arrays, a project-level
+A2A list replaces the inherited list. The client discovers a compatible
+A2A 1.0 JSON-RPC endpoint on the same origin as the card. Both URLs must
+pass the admin host allowlist. HTTPS is required except for literal
+127.0.0.1 or ::1 HTTP. TLS certificate and hostname verification (TLS 1.2+)
+are enforced; proxies and CA overrides from the environment are not used.
+Redirects are rejected. For an internal CA use host-specific
+`[[network.tls_trust]]` with an administrator-controlled absolute CA path.
 
-For local development only, use `http://127.0.0.1:8443` (or literal
-`http://[::1]:8443`) consistently in both files, add the IP to
-`a2a_allowed_hosts`, and set `allow_insecure_localhost = true` on the admin
-identity. HTTP is intentionally prohibited otherwise. It does not encrypt
-the bearer or the request, so do not expose this listener through a tunnel.
+### Optional bearer authentication
+
+For a peer requiring a token, add the following **only** to admin config:
+
+```toml
+[[a2a.trusted_agents]]
+name = "authmanager"
+url = "http://127.0.0.1:8443/a2a"
+
+[a2a.trusted_agents.from_env.authentication]
+bearer = "AUTHMANAGER_A2A_TOKEN"
+```
+
+The URL is a credential binding, not a second discovery setting. The token
+is sent only to the exact discovered RPC URL with the matching agent name,
+never to the card. If there is no matching binding the request has no
+Authorization header. A configured matching credential must be present
+and valid; there is no silent fallback to anonymous access. A peer may
+reject anonymous requests. Supply the dedicated token through the client
+process environment, never as a literal in TOML, prompt, or Agent Card.
+The user/project config is identical for authenticated and anonymous peers.
+Local HTTP does not encrypt data or tokens; never expose a local listener
+through a tunnel. For the own server, see explicit local `--no-auth` mode.
 
 ## Use from CLI, API/UI, Flow and SDK
 
@@ -65,7 +69,7 @@ Start the usual cli-agent using that config and ask, for example:
     cli-agent --config config.toml "Ask the AuthManager agent how login sessions are validated."
 
 At startup the client retrieves the public Card and requires text modes
-and an exact A2A 1.0 JSON-RPC endpoint. An unavailable or incompatible card
+and a policy-authorized A2A 1.0 JSON-RPC endpoint. An unavailable or incompatible card
 is logged by tool identifier and its tool is not offered for this lifecycle.
 Restart to rediscover. The agent sees a bounded, untrusted description and
 skills list, not credentials or remote system instructions. The only argument

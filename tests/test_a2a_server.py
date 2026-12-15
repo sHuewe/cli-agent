@@ -315,3 +315,43 @@ def test_tls_files_required_unless_explicit_http(tmp_path, card_file, monkeypatc
     args = arguments(tmp_path, card_file, "--allow-insecure-localhost")
     with pytest.raises(ValueError, match="Do not combine"):
         a2a.build_server(args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+async def test_explicit_no_auth_local_server(tmp_path, card_file, monkeypatch, host):
+    args = a2a.build_parser().parse_args([
+        "--workspace", str(tmp_path), "--card", str(card_file),
+        "--host", host, "--allow-insecure-localhost", "--no-auth",
+    ])
+    monkeypatch.setattr(a2a, "load_admin_config", lambda: SimpleNamespace(security_audit_enabled=False))
+    run = AsyncMock(return_value=SimpleNamespace(answer="local answer"))
+    monkeypatch.setattr(a2a, "run_once", run)
+    app, cert, key = a2a.build_server(args)
+    assert cert is None and key is None
+    origin = "http://" + ("[" + host + "]" if ":" in host else host) + ":8443"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(host, 1234)), base_url=origin) as http:
+        card = (await http.get(a2a.CARD_PATH)).json()
+        assert "securitySchemes" not in card and "securityRequirements" not in card
+        assert (await http.post("/a2a", json=request(), headers={"A2A-Version": "1.0"})).json()["result"]["message"]["parts"] == [{"text": "local answer"}]
+        assert (await http.post("/a2a", json=request(), headers={"A2A-Version": "1.0", "Origin": origin})).status_code == 403
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("192.0.2.1", 1234)), base_url=origin) as http:
+        assert (await http.post("/a2a", json=request(), headers={"A2A-Version": "1.0"})).status_code == 403
+    run.assert_awaited_once()
+
+
+@pytest.mark.parametrize("host,url", [
+    ("192.0.2.1", "https://192.0.2.1:8443/a2a"),
+    ("127.0.0.1", "https://agent.example:8443/a2a"),
+])
+def test_no_auth_rejects_nonmatching_loopback(host, url):
+    args = argparse.Namespace(host=host, public_url=url, port=8443, no_auth=True)
+    with pytest.raises(ValueError):
+        a2a._public_url(args)
+
+
+def test_no_auth_cannot_be_implicit_or_combined_with_token(card_file):
+    required = ["--card", str(card_file)]
+    for extra in ([], ["--no-auth", "--token-file", "token.txt"]):
+        with pytest.raises(SystemExit):
+            a2a.build_parser().parse_args(required + extra)

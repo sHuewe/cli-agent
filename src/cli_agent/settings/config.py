@@ -909,8 +909,6 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
             merge_project_overrides, read_project_overrides,
         )
         overrides = read_project_overrides(workspace)
-        if "a2a_agents" in overrides:
-            raise ValueError("A2A agents must be selected by the operator in config.toml, not project.toml.")
         if "skills" in overrides:
             project_skills = overrides["skills"]
             if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:
