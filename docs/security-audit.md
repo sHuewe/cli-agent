@@ -200,3 +200,5 @@ security proof; re-evaluate them when the affected code or trust model changes.
 The report preserves the scan output and fails on unresolved findings; CI
 also verifies optimized execution. The initial result was a scanner finding
 count, not 89 confirmed vulnerabilities.
+
+The experimental A2A server uses the same prepared-agent policy and audit events for every independent request. Its gateway additionally emits metadata-only `a2a_request` events (`started`, `success`, `failed`) for authenticated delegations. These are execution outcomes, not a guarantee of transactional rollback or authorization of individual users.

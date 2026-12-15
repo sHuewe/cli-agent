@@ -280,7 +280,7 @@ jobs:
         shell: pwsh
         run: |
           $wheel = Get-ChildItem -Path dist -Filter *.whl | Select-Object -First 1
-          uv run --no-project --with $wheel.FullName python -c "from importlib.metadata import distribution; expected = {'cli-agent', 'cli-agent-api', 'cli-agent-flow', 'cli-agent-knowledge', 'cli-agent-rag'}; entries = {e.name: e for e in distribution('shuewe-cli-agent').entry_points if e.group == 'console_scripts'}; assert set(entries) == expected; assert all(callable(e.load()) for e in entries.values())"
+          uv run --no-project --with $wheel.FullName python -c "from importlib.metadata import distribution; expected = {'cli-agent', 'cli-agent-api', 'cli-agent-a2a-server', 'cli-agent-flow', 'cli-agent-knowledge', 'cli-agent-rag'}; entries = {e.name: e for e in distribution('shuewe-cli-agent').entry_points if e.group == 'console_scripts'}; assert set(entries) == expected; assert all(callable(e.load()) for e in entries.values())"
 
       - name: Verify relocated bundled resources in built wheel
         shell: pwsh
@@ -301,6 +301,14 @@ jobs:
           $wheelUri = [System.Uri]::new($wheel.FullName).AbsoluteUri
           $requirement = "shuewe-cli-agent[web] @ $wheelUri"
           uv run --no-project --with "$requirement" python -c "from cli_agent.interfaces.web_ui import ensure_web_ui_available; ensure_web_ui_available(); import starlette, uvicorn, websockets"
+
+      - name: Verify built wheel A2A extra installs
+        shell: pwsh
+        run: |
+          $wheel = Get-ChildItem -Path dist -Filter *.whl | Select-Object -First 1
+          $wheelUri = [System.Uri]::new($wheel.FullName).AbsoluteUri
+          $requirement = "shuewe-cli-agent[a2a] @ $wheelUri"
+          uv run --no-project --with "$requirement" cli-agent-a2a-server --help
 
       - name: Verify source distribution exists
         shell: pwsh
