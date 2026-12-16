@@ -316,6 +316,11 @@ async def test_generic_a2a_coordination_rule_only_with_available_tools(tmp_path,
         assert rule not in restricted._build_system_prompt()
 
 
+def task_response(envelope):
+    return httpx.Response(200, headers={"content-type": "application/json"},
+                          stream=httpx.ByteStream(json.dumps(envelope).encode()))
+
+
 @pytest.mark.asyncio
 async def test_task_submission_polling_and_text_artifacts(monkeypatch, card):
     """FastA2A-style Task on SendMessage followed by GetTask snapshots."""
@@ -341,8 +346,7 @@ async def test_task_submission_polling_and_text_artifacts(monkeypatch, card):
             assert payload["method"] == "GetTask"
             assert payload["params"] == {"id": "remote-task-1"}
             content = task(states.pop(0))
-        return httpx.Response(200, headers={"content-type": "application/json"},
-                              json={"jsonrpc": "2.0", "id": payload["id"], "result": content})
+        return task_response({"jsonrpc": "2.0", "id": payload["id"], "result": content})
 
     requests = use_transport(monkeypatch, httpx.MockTransport(handler))
     client = A2AClient(SELECTED, IDENTITY, NETWORK)
@@ -361,7 +365,7 @@ async def test_completed_task_needs_no_poll(monkeypatch, card):
     async def handler(request):
         payload = json.loads(request.content)
         assert payload["method"] == "SendMessage"
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"],
+        return task_response({"jsonrpc": "2.0", "id": payload["id"],
                                           "result": {"task": {"id": "t1",
                                               "status": {"state": "TASK_STATE_COMPLETED"},
                                               "artifacts": [{"parts": [{"text": "finished"}]}]}}})
@@ -376,13 +380,13 @@ async def test_completed_task_needs_no_poll(monkeypatch, card):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", [
     "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED",
-    "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED", "unexpected",
+    "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED", "unexpected", [], {}, None,
 ])
 async def test_unusable_task_states_fail_closed(monkeypatch, card, state):
     monkeypatch.setenv(IDENTITY.bearer_token_env, TOKEN)
     async def handler(request):
         payload = json.loads(request.content)
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"],
+        return task_response({"jsonrpc": "2.0", "id": payload["id"],
                                           "result": {"task": {
                                               "id": "t1", "status": {"state": state}}}})
     requests = use_transport(monkeypatch, httpx.MockTransport(handler))
@@ -395,8 +399,13 @@ async def test_unusable_task_states_fail_closed(monkeypatch, card, state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["different-id", "binary", "empty", "wrong-rpc-id", "error"])
-async def test_task_poll_malformed_or_unsupported_result(monkeypatch, card, change):
+@pytest.mark.parametrize(("change", "expected"), [
+    ("different-id", "identifier changed"), ("binary", "text artifacts"),
+    ("empty", "answer is empty"), ("wrong-rpc-id", "response identity"),
+    ("error", "reported an error"), ("reflected-token", "credential material"),
+    ("redirect", "unsuccessful HTTP status"),
+])
+async def test_task_poll_malformed_or_unsupported_result(monkeypatch, card, change, expected):
     monkeypatch.setenv(IDENTITY.bearer_token_env, TOKEN)
     monkeypatch.setattr(a2a_client, "TASK_POLL_INTERVAL_SECONDS", 0)
 
@@ -405,11 +414,13 @@ async def test_task_poll_malformed_or_unsupported_result(monkeypatch, card, chan
         if payload["method"] == "SendMessage":
             result = {"task": {"id": "t1", "status": {"state": "TASK_STATE_WORKING"}}}
         else:
+            if change == "redirect":
+                return httpx.Response(307, headers={"Location": "https://evil.example/a2a"})
             result = {"id": "t2" if change == "different-id" else "t1",
                       "status": {"state": "TASK_STATE_COMPLETED"},
                       "artifacts": [{"parts": [
                           {"raw": "aGVsbG8="} if change == "binary" else
-                          {"text": "" if change == "empty" else TOKEN}]}]}
+                          {"text": "" if change == "empty" else TOKEN if change == "reflected-token" else "OK"}]}]}
         envelope = {"jsonrpc": "2.0",
                     "id": "wrong" if change == "wrong-rpc-id" and
                                   payload["method"] == "GetTask" else payload["id"],
@@ -417,12 +428,12 @@ async def test_task_poll_malformed_or_unsupported_result(monkeypatch, card, chan
         if change == "error" and payload["method"] == "GetTask":
             envelope = {"jsonrpc": "2.0", "id": payload["id"],
                         "error": {"code": -32001, "message": TOKEN}}
-        return httpx.Response(200, json=envelope)
+        return task_response(envelope)
 
     requests = use_transport(monkeypatch, httpx.MockTransport(handler))
     client = A2AClient(SELECTED, IDENTITY, NETWORK)
     client.description, client.endpoint_url = a2a_client.card_description(card), IDENTITY.url
-    with pytest.raises(A2AError) as error:
+    with pytest.raises(A2AError, match=expected) as error:
         await client.ask({"message": QUESTION})
     assert TOKEN not in str(error.value)
     assert len(requests) == 2
@@ -438,12 +449,29 @@ async def test_task_poll_time_budget(monkeypatch, card):
         result = ({"task": {"id": "t1", "status": {"state": "TASK_STATE_WORKING"}}}
                   if payload["method"] == "SendMessage"
                   else {"id": "t1", "status": {"state": "TASK_STATE_WORKING"}})
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result})
+        return task_response({"jsonrpc": "2.0", "id": payload["id"], "result": result})
 
     requests = use_transport(monkeypatch, httpx.MockTransport(handler))
     client = A2AClient(replace(SELECTED, timeout_seconds=1), IDENTITY, NETWORK)
     client.description, client.endpoint_url = a2a_client.card_description(card), IDENTITY.url
-    with pytest.raises(A2AError, match="time limit"):
+    with pytest.raises(A2AError, match="time limit|timed out"):
         await client.ask({"message": QUESTION})
     assert len(requests) >= 2
     assert sum(json.loads(r.content)["method"] == "SendMessage" for r in requests) == 1
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_id", ["", "\ud800", "x" * 257, "bad\n", [], TOKEN])
+async def test_invalid_task_id_never_polled(monkeypatch, card, task_id):
+    monkeypatch.setenv(IDENTITY.bearer_token_env, TOKEN)
+
+    async def handler(request):
+        payload = json.loads(request.content)
+        return task_response({"jsonrpc": "2.0", "id": payload["id"], "result": {
+            "task": {"id": task_id, "status": {"state": "TASK_STATE_WORKING"}}}})
+
+    requests = use_transport(monkeypatch, httpx.MockTransport(handler))
+    client = A2AClient(SELECTED, IDENTITY, NETWORK)
+    client.description, client.endpoint_url = a2a_client.card_description(card), IDENTITY.url
+    with pytest.raises(A2AError, match="identifier|credential material"):
+        await client.ask({"message": QUESTION})
+    assert len(requests) == 1

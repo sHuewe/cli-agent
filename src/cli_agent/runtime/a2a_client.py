@@ -153,7 +153,7 @@ def direct_message(result: dict, request_id: str) -> str:
         raise A2AError("Remote A2A agent reported an error. No automatic retry was made.")
     envelope = result.get("result")
     if not isinstance(envelope, dict) or set(envelope) != {"message"}:
-        raise A2AError("Only a direct A2A Message result is supported (not Tasks).")
+        raise A2AError("Invalid direct A2A Message result.")
     message = envelope["message"]
     if (not isinstance(message, dict) or message.get("role") != "ROLE_AGENT"
             or not isinstance(message.get("messageId"), str) or not message["messageId"]
@@ -205,15 +205,20 @@ def _task_outcome(task: object, expected_id: str | None) -> tuple[str, str | Non
     if not isinstance(task, dict):
         raise A2AError("Invalid A2A Task result.")
     task_id = task.get("id")
-    if (not isinstance(task_id, str) or not task_id or len(task_id.encode("utf-8")) > 256
-            or any(ord(char) < 32 or ord(char) == 127 for char in task_id)):
-        raise A2AError("Invalid A2A Task identifier.")
+    try:
+        if (not isinstance(task_id, str) or not task_id or len(task_id.encode("utf-8")) > 256
+                or any(ord(char) < 32 or ord(char) == 127 for char in task_id)):
+            raise A2AError("Invalid A2A Task identifier.")
+    except UnicodeError:
+        raise A2AError("Invalid A2A Task identifier.") from None
     if expected_id is not None and task_id != expected_id:
         raise A2AError("A2A Task identifier changed during polling.")
     status = task.get("status")
     if not isinstance(status, dict):
         raise A2AError("Invalid A2A Task status.")
     state = status.get("state")
+    if not isinstance(state, str):
+        raise A2AError("Invalid A2A Task state.")
     if state in _TASK_PENDING:
         return task_id, None
     if state in _TASK_UNSUPPORTED:
@@ -318,6 +323,8 @@ class A2AClient:
             elif set(payload) == {"task"}:
                 task_id, answer = _task_outcome(payload["task"], None)
                 while answer is None:
+                    if token is not None and token in task_id:
+                        raise A2AError("A2A reply contained credential material and was rejected.")
                     # GetTask is a status lookup, never a retry of SendMessage.
                     await asyncio.sleep(min(TASK_POLL_INTERVAL_SECONDS, remaining()))
                     poll_id = str(uuid.uuid4())
