@@ -35,6 +35,11 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 - Explicit selection of admin-defined MCP servers through `--with-mcp` and Flow configuration, workspace-access requirements for trusted profiles, user-facing MCP messages and configurable MCP tool timeouts.
 - Configurable PDF page limits, ranged PDF reads, and optional vision analysis of workspace images; configurable time zone for agent time context.
 
+**Agent-to-Agent (A2A) integration**
+
+- Experimental native [A2A server](docs/a2a-server.md) (`cli-agent-a2a-server`, optional `a2a` extra): expose a configured agent as a specialist to compatible external clients. Generate a public Agent Card from local TOML metadata and reuse the existing workspace, Knowledge, Skills, model and exact-tool approval policies for each independent request.
+- Experimental native [A2A client](docs/a2a-client.md): select multiple peers in user or workspace configuration, discover their Agent Cards and expose them as `a2a__<name>__ask` tools in the main agent execution phase across CLI, API/Web UI, Flow Runner and SDK. The model receives bounded, untrusted capability descriptions and a generic coordination instruction to resolve dependencies between agents; no hard-coded orchestration sequence or external A2A SDK is required.
+
 **Declarative workflows**
 
 - Reusable Flow Roots (`--flow-root`) separate reviewed definitions, prompts and scripts from project data; typed root inputs/defaults, workspace-local TOML/JSON input files and CLI input overrides. Existing workspace-local flows remain supported.
@@ -46,7 +51,7 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 **Auditability and diagnostics**
 
 - [AI output labeling](docs/output-labels.md) for explicit model-generated files: CLI and Flow controls plus an enforceable administrative minimum. Metadata includes configured model/provider, software version, UTC timestamp and SHA-256 of stored bytes; inline labels for human-readable MD/TXT and unchanged structured JSON output contracts.
-- Optional administrator-controlled, metadata-only [security audit event stream](docs/security-audit.md) for selected MCP connection, approval, contract-drift, dispatch and rejection events; no raw prompts, arguments or credentials. Protected log collection remains a deployment responsibility.
+- Optional administrator-controlled, metadata-only [security audit event stream](docs/security-audit.md) for selected MCP and A2A connection, approval, dispatch and rejection events, MCP contract drift and A2A request outcomes; no raw prompts, arguments or credentials. Protected log collection remains a deployment responsibility.
 - Optional local [OpenTelemetry](docs/telemetry.md) tracing and SDK diagnostics for tool arguments and Knowledge retrieval, with explicit opt-in and separate trust boundaries.
 
 ### Changed
@@ -69,6 +74,7 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 ### Security
 
 - Enforced TLS 1.2 or newer for core HTTPX transports while retaining certificate/hostname verification, the existing CA store and permitted loopback HTTP. External processes and other transports retain separate trust boundaries.
+- Outbound A2A connections require an explicit machine-wide `network.a2a_allowed_hosts` grant, same-origin Card/RPC endpoints, verified TLS 1.2+ for remote peers, and exact endpoint-bound optional client bearer credentials from environment variables. Remote servers require TLS and bearer authentication; insecure HTTP and anonymous server modes require explicit opt-in and literal loopback binding. Delegations use existing exact-tool approvals and emit metadata-only security audit events when auditing is enabled; remote agents independently enforce their own execution policies.
 - Strengthened deterministic tool authorization and workspace isolation: exact tool selection, per-step write scopes, verified artifact inputs, path/link validation, and separate trusted Flow host-code and sandbox execution boundaries.
 - Generated code is offline-only; network-enabled skills can execute only installed scripts with an explicit administrator network grant and exact-tool approval. Offline sandbox calls still require all capability checks; native skill tools have distinct approval identities.
 - Telemetry requires both an explicit administrative grant and user/project opt-in. Security audit logging is independently controlled by machine policy and disabled by default.
@@ -88,6 +94,7 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 - **Skills and sandbox:** Skills are disabled by default. Review installed skills and configure administrator-authorized runtimes explicitly; network access is never granted merely by activating a skill. Prefer exact skill/binding names in approval and Flow tool lists.
 - **Reusable flows:** Ordinary JSON checkpoints are not automatically invalidated when source data, inputs or flow definitions change. Use distinct output paths or explicit overwrite/regeneration where appropriate. Trusted Flow Python scripts retain host permissions and are not sandboxed by default.
 - **AI output labels:** The administrative minimum defaults to `inline`, including without an admin policy file; `sidecar` preserves output bytes, while `inline` adds a visible label to MD/TXT and also writes metadata. The label defaults to the end of the document; configure `ai_label_position = "start"` for reader-facing reports. Choose sidecars for machine-read documents if machine policy permits. The admin minimum cannot be reduced by a user or step. Labels identify the configured model, not an independently verified provider-side model identity; they are not signatures or comprehensive labeling of arbitrary tool-generated artifacts.
+- **Experimental A2A profile:** Both client and server implement stateless, blocking A2A 1.0 JSON-RPC `SendMessage` with direct text responses, not full protocol conformance. No streaming, persistent Tasks, shared conversation context, binary transfers, remote interactive approval forwarding or automatic retries. Only the explicit outgoing message is sent; remote replies are untrusted data and remote side effects are not rolled back by timeouts. Review the [client](docs/a2a-client.md) and [server](docs/a2a-server.md) deployment limits before enabling them.
 - **Optional ChromaDB:** The `rag` extra remains available but is outside the v1.1 core security baseline because its dependency tree has unresolved vulnerability findings. Its separate audit is advisory; a successful scan does not imply absence of vulnerabilities. Do not deploy it in restricted profiles without separate assessment. SQLite/OKF does not require the extra.
 - **Trust and deployment:** Managed CLI/API/Flow entry points enforce machine policy; trusted SDK hosts, external MCP processes, installed scripts and deployment infrastructure require their own review. The audit stream is not tamper-proof, and core client network restrictions are not an OS-wide firewall.
 
