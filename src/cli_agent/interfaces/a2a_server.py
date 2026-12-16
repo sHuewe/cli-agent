@@ -84,9 +84,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tls-cert", type=Path)
     parser.add_argument("--tls-key", type=Path)
     parser.add_argument("--allow-insecure-localhost", action="store_true",
-                        help="Use HTTP only on 127.0.0.1 or ::1; bearer authentication remains mandatory.")
-    parser.add_argument("--token-file", required=True, type=Path,
-                        help="Dedicated high-entropy bearer token outside the workspace.")
+                        help="Use HTTP only on 127.0.0.1 or ::1.")
+    authentication = parser.add_mutually_exclusive_group(required=True)
+    authentication.add_argument("--token-file", type=Path,
+                                help="Dedicated high-entropy bearer token outside the workspace.")
+    authentication.add_argument("--no-auth", action="store_true",
+                                help="Explicitly allow unauthenticated local development on literal loopback only.")
     parser.add_argument("--request-timeout", type=lambda value: _integer(value, 1, 3600),
                         default=600, help="Maximum execution time in seconds, excluding cleanup.")
     return parser
@@ -100,7 +103,8 @@ def _public_url(args: argparse.Namespace) -> str:
         if not address.is_loopback and not args.public_url:
             raise ValueError
         insecure = getattr(args, "allow_insecure_localhost", False)
-        if insecure and str(address) not in {"127.0.0.1", "::1"}:
+        local_only = insecure or getattr(args, "no_auth", False)
+        if local_only and str(address) not in {"127.0.0.1", "::1"}:
             raise ValueError
         scheme = "http" if insecure else "https"
         default_port = 80 if insecure else 443
@@ -127,7 +131,7 @@ def _public_url(args: argparse.Namespace) -> str:
             if advertised_ip.is_unspecified:
                 raise ValueError
         # Cleartext may only advertise the very same literal loopback address.
-        if insecure and host != str(address):
+        if local_only and host != str(address):
             raise ValueError
         # Construct a canonical authority; never advertise an inbound Host header.
         authority = f"[{host}]" if ":" in host else host
@@ -175,7 +179,7 @@ def _strings(value: object, *, maximum: int = 32) -> list[str]:
     return [_text(item) for item in value]
 
 
-def load_card(path: Path, url: str) -> dict:
+def load_card(path: Path, url: str, *, authenticated: bool = True) -> dict:
     """Transform local descriptive TOML into the public A2A wire representation."""
     raw = tomllib.loads(_read_local(path, MAX_CARD_BYTES).decode("utf-8"))
     if set(raw) != {"agent", "skills"}:
@@ -207,8 +211,10 @@ def load_card(path: Path, url: str) -> dict:
         "supportedInterfaces": [{"url": url, "protocolBinding": "JSONRPC",
                                  "protocolVersion": PROTOCOL_VERSION}],
         "capabilities": {"streaming": False, "pushNotifications": False, "extendedAgentCard": False},
-        "securitySchemes": {"bearer": {"httpAuthSecurityScheme": {"scheme": "Bearer"}}},
-        "securityRequirements": [{"schemes": {"bearer": {"list": []}}}],
+        **({
+            "securitySchemes": {"bearer": {"httpAuthSecurityScheme": {"scheme": "Bearer"}}},
+            "securityRequirements": [{"schemes": {"bearer": {"list": []}}}],
+        } if authenticated else {}),
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
         "skills": public_skills,
@@ -310,7 +316,7 @@ def _rpc_error(request_id: Any, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
-def create_app(card: dict, token: bytes, answer: Callable[[str], Awaitable[str]], *,
+def create_app(card: dict, token: bytes | None, answer: Callable[[str], Awaitable[str]], *,
                request_timeout: int = 600):
     """Lazy ASGI imports keep the default installation independent of the extra."""
     from starlette.applications import Starlette
@@ -322,6 +328,10 @@ def create_app(card: dict, token: bytes, answer: Callable[[str], Awaitable[str]]
     scheme = endpoint.scheme
     if scheme not in {"http", "https"} or (scheme == "http" and endpoint.hostname not in {"127.0.0.1", "::1"}):
         raise ValueError("Invalid A2A transport endpoint.")
+    if token is None and endpoint.hostname not in {"127.0.0.1", "::1"}:
+        raise ValueError("Unauthenticated A2A is restricted to literal loopback.")
+    if token is not None and not token:
+        raise ValueError("Empty A2A bearer token.")
     default_port = 80 if scheme == "http" else 443
     authority = endpoint.netloc.lower()
     hosts = {authority}
@@ -331,7 +341,7 @@ def create_app(card: dict, token: bytes, answer: Callable[[str], Awaitable[str]]
 
     def trusted_request(request: Request) -> bool:
         host = request.headers.getlist("host")
-        if scheme == "http":
+        if scheme == "http" or token is None:
             # Defense in depth: the listener is loopback-only, and proxies
             # cannot supply a trusted peer address (proxy_headers=False).
             try:
@@ -357,7 +367,7 @@ def create_app(card: dict, token: bytes, answer: Callable[[str], Awaitable[str]]
         if not trusted_request(request):
             return json_response({"error": "Disallowed request."}, 403)
         authorization = request.headers.getlist("authorization")
-        if (len(authorization) != 1
+        if token is not None and (len(authorization) != 1
                 or not hmac.compare_digest(authorization[0].encode("latin-1"), b"Bearer " + token)):
             return json_response({"error": "Authentication required."}, 401,
                                  **{"WWW-Authenticate": "Bearer"})
@@ -479,9 +489,17 @@ def build_server(args: argparse.Namespace):
             raise ValueError("HTTPS requires both --tls-cert and --tls-key.")
         cert = _secret_path(args.tls_cert, options.workspace)
         key = _secret_path(args.tls_key, options.workspace)
-    token_file = _secret_path(args.token_file, options.workspace)
-    token = _read_token(token_file)
-    card = load_card(args.card, url)
+    no_auth = getattr(args, "no_auth", False)
+    if no_auth:
+        if args.token_file is not None:
+            raise ValueError("Do not combine --no-auth with --token-file.")
+        token = None
+    else:
+        if args.token_file is None:
+            raise ValueError("A2A requires --token-file or explicit local --no-auth.")
+        token_file = _secret_path(args.token_file, options.workspace)
+        token = _read_token(token_file)
+    card = load_card(args.card, url, authenticated=token is not None)
     dependencies = ExecutionDependencies(load_admin_config=lambda: policy)
 
     # Audit the authenticated delegation independently of the per-agent

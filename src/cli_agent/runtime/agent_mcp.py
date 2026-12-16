@@ -184,6 +184,10 @@ class McpLifecycleMixin:
                 await self._start_vector_knowledge()
             if self._knowledge_session is not None or self._vector_session is not None:
                 self._register_knowledge_reentry_tool()
+            from cli_agent.runtime.a2a_client import discover_clients
+            for client in getattr(self, "_a2a_clients", {}).values():
+                client.description = None
+            await discover_clients(self)
             self.history = []
             system_prompt = self._build_system_prompt()
             if self.logging_config.log_model_messages:
@@ -266,7 +270,7 @@ class McpLifecycleMixin:
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
                 # before committing routes, tool definitions or identity state.
-                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME} | SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(exposed_name):
+                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME} | SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(exposed_name) or exposed_name.startswith("a2a__"):
                     raise RuntimeError(
                         f"MCP tool name {exposed_name!r} is reserved for an "
                         "internal agent tool."

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.settings.a2a_config import A2ACredential, parse_a2a_credentials
+
 import platform
 import re
 import tomllib
@@ -140,6 +142,7 @@ class AdminConfig:
     security_audit_revision: str = "unspecified"
     security_audit_remote: RemoteAuditConfig = RemoteAuditConfig()
     minimum_output_ai_label: str = "inline"
+    a2a_credentials: tuple[A2ACredential, ...] = ()
 
 
 def default_admin_config_file() -> Path:
@@ -445,12 +448,14 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     model_hosts = _host_list(network_values, "model_allowed_hosts", LOCAL_HOSTS)
     mcp_hosts = _host_list(network_values, "mcp_allowed_hosts", LOCAL_HOSTS)
     web_hosts = _host_list(network_values, "web_allowed_hosts", ())
+    a2a_hosts = _host_list(network_values, "a2a_allowed_hosts", ())
     network = NetworkConfig(
         model_allowed_hosts=model_hosts,
         mcp_allowed_hosts=mcp_hosts,
         web_allowed_hosts=web_hosts,
+        a2a_allowed_hosts=a2a_hosts,
         tls_trust=_parse_tls_trust(
-            network_values.get("tls_trust", []), model_hosts + mcp_hosts + web_hosts,
+            network_values.get("tls_trust", []), model_hosts + mcp_hosts + web_hosts + a2a_hosts,
         ),
     )
 
@@ -508,6 +513,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     audit_enabled, audit_revision, audit_remote = _parse_security_audit_policy(values.get("security_audit", {}))
     return AdminConfig(
         network=network,
+        a2a_credentials=parse_a2a_credentials(values.get("a2a", {}), network),
         model_credentials=model_credentials,
         web=WebPolicy(providers=web_providers),
         mcp=McpPolicy(trusted_servers=trusted_servers),

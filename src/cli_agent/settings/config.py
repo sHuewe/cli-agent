@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.settings.a2a_config import A2AAgentConfig, parse_a2a_agents
+
 import os
 import json
 from datetime import date, datetime, time
@@ -391,6 +393,7 @@ class AppConfig:
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     output_ai_label: str = "none"
     output_ai_label_position: str = "end"
+    a2a_agents: tuple[A2AAgentConfig, ...] = ()
 
 
 def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str) -> bool:
@@ -879,6 +882,7 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
         logging=_logging_config(logging_values),
         telemetry=_telemetry_config(values.get("telemetry", {})),
         mcp_servers=mcp_servers,
+        a2a_agents=parse_a2a_agents(values.get("a2a_agents", [])),
         okf=okf,
         max_pdf_pages=max_pdf_pages,
         skills=_skills_config(values.get("skills", {})) if "skills" in values else SkillsConfig(),

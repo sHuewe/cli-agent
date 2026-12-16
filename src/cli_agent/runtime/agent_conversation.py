@@ -186,6 +186,12 @@ class ConversationMixin:
                 suffix = "" if changed else " (war bereits so)"
                 return f"OKF-Knowledge-Lauf {state}{suffix}."
 
+            if server_name in getattr(self, "_a2a_clients", {}):
+                changed = self.set_tool_enabled(server_name, enabled=enabled)
+                state = "aktiviert" if enabled else "deaktiviert"
+                suffix = "" if changed else " (war bereits so)"
+                return f"A2A-Tool {server_name} {state}{suffix}."
+
             changed = await self.set_server_enabled(
                 server_name,
                 enabled=enabled,

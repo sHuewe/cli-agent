@@ -30,7 +30,10 @@ def available_tools(runtime: Any) -> tuple[ToolInfo, ...]:
         if not isinstance(name, str) or not name:
             continue
         route = routes.get(name)
-        if route is None:
+        if name in getattr(runtime, "_a2a_clients", {}):
+            server = "a2a"
+            requires_approval = name not in runtime._session_approved_tools
+        elif route is None:
             server = "agent"
             requires_approval = False
         else:

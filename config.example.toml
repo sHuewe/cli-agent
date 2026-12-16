@@ -13,6 +13,13 @@ dump_llm_context = false
 # evidence_enabled = true  # false also disables sub-runs
 # sub_runs_enabled = true  # false disables delegation only
 
+# Optional native external A2A delegation, authorized by admin policy:
+# [[a2a_agents]]
+# name = "authmanager"
+# card_url = "https://authmanager-agent.intern:8443/.well-known/agent-card.json"
+# enabled = true
+# timeout_seconds = 300
+
 [logging]
 enabled = true
 level = "INFO"
