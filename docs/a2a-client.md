@@ -2,10 +2,12 @@
 
 The cli-agent can delegate a question to another agent as a native
 `a2a__<name>__ask` tool. It consumes an A2A Agent Card and sends a blocking,
-stateless A2A 1.0 JSON-RPC `SendMessage`. It is independent of MCP and does not
-require installing an A2A SDK. It interoperates with the
-[cli-agent A2A server](a2a-server.md) and other peers implementing the same
-direct-message, text-only profile. This is **not** full A2A conformance.
+single-turn A2A 1.0 JSON-RPC `SendMessage`. It accepts a direct Message or a
+Task containing text artifacts. For a pending Task, it polls `GetTask`
+until completion or the configured timeout. It is independent of MCP
+and does not require installing an A2A SDK. It interoperates with the
+[cli-agent A2A server](a2a-server.md) and other peers implementing this
+text-only profile. This is **not** full A2A conformance.
 
 ## Configure an authorized peer
 
@@ -134,13 +136,22 @@ the normal approval requirement.
 
 ## Limits and failure semantics
 
-- Text only; no streaming, Tasks, stateful contexts, files, push
-  notifications, automatic discovery or protocol-version fallback.
+- Text only. A completed Task is read from its text artifacts in response
+  order; submitted and working Tasks are polled every second at the same
+  authorized endpoint, with the same credential binding and fresh RPC
+  identifiers. Failed, rejected, canceled, input-required, auth-required,
+  unknown states and malformed responses fail closed.
+- The configured timeout includes initial submission, all status requests
+  and waits. No Task IDs or contexts are retained between tool calls.
+  No streaming, task cancellation, continuation, files, push notifications,
+  automatic discovery or protocol-version fallback. The cli-agent **server**
+  still returns independent direct Messages.
 - 128 KiB card, 64,000 UTF-8 bytes per question, 2 MiB response envelope,
   1,000,000 UTF-8 bytes decoded answer. Card discovery takes at most 15 s per
   configured peer; each call has an overall configurable 1–1,800 s timeout.
   Redirects and compressed responses are rejected.
-- No automatic retries. Timeouts and failures are sanitized; a timeout
+- No automatic retries of failed requests or resubmission of SendMessage.
+  Polling is a read of an existing task, not a resubmission. Timeouts and failures are sanitized; a timeout
   does not guarantee that the server aborted the operation.
 - Existing metadata-only security audit records connection, approval,
   dispatch and result outcomes. A2A uses regular model/tool diagnostics

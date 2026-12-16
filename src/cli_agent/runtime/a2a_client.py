@@ -153,7 +153,7 @@ def direct_message(result: dict, request_id: str) -> str:
         raise A2AError("Remote A2A agent reported an error. No automatic retry was made.")
     envelope = result.get("result")
     if not isinstance(envelope, dict) or set(envelope) != {"message"}:
-        raise A2AError("Only a direct A2A Message result is supported (not Tasks).")
+        raise A2AError("Invalid direct A2A Message result.")
     message = envelope["message"]
     if (not isinstance(message, dict) or message.get("role") != "ROLE_AGENT"
             or not isinstance(message.get("messageId"), str) or not message["messageId"]
@@ -176,6 +176,78 @@ def direct_message(result: dict, request_id: str) -> str:
     except UnicodeError:
         raise A2AError("A2A answer must be valid UTF-8.") from None
     return text
+
+
+# A2A 1.0 GetTask is deliberately polling-only: no streaming, retries, or
+# continuation of input-required tasks. The selection timeout bounds the
+# entire initial request plus every subsequent status request and sleep.
+TASK_POLL_INTERVAL_SECONDS = 1.0
+_TASK_PENDING = frozenset({"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"})
+_TASK_UNSUPPORTED = frozenset({
+    "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED",
+    "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED",
+})
+
+
+def _rpc_payload(result: dict, request_id: str) -> dict:
+    if result.get("jsonrpc") != "2.0" or result.get("id") != request_id:
+        raise A2AError("Invalid A2A JSON-RPC response identity.")
+    if "error" in result:
+        raise A2AError("Remote A2A agent reported an error. No automatic retry was made.")
+    payload = result.get("result")
+    if not isinstance(payload, dict):
+        raise A2AError("Invalid A2A response payload.")
+    return payload
+
+
+def _task_outcome(task: object, expected_id: str | None) -> tuple[str, str | None]:
+    """Validate one task snapshot and extract only final text artifacts."""
+    if not isinstance(task, dict):
+        raise A2AError("Invalid A2A Task result.")
+    task_id = task.get("id")
+    try:
+        if (not isinstance(task_id, str) or not task_id or len(task_id.encode("utf-8")) > 256
+                or any(ord(char) < 32 or ord(char) == 127 for char in task_id)):
+            raise A2AError("Invalid A2A Task identifier.")
+    except UnicodeError:
+        raise A2AError("Invalid A2A Task identifier.") from None
+    if expected_id is not None and task_id != expected_id:
+        raise A2AError("A2A Task identifier changed during polling.")
+    status = task.get("status")
+    if not isinstance(status, dict):
+        raise A2AError("Invalid A2A Task status.")
+    state = status.get("state")
+    if not isinstance(state, str):
+        raise A2AError("Invalid A2A Task state.")
+    if state in _TASK_PENDING:
+        return task_id, None
+    if state in _TASK_UNSUPPORTED:
+        raise A2AError("Remote A2A Task ended without a supported completed text result.")
+    if state != "TASK_STATE_COMPLETED":
+        raise A2AError("Unknown A2A Task state.")
+    artifacts = task.get("artifacts")
+    if not isinstance(artifacts, list) or not 1 <= len(artifacts) <= 64:
+        raise A2AError("Completed A2A Task has no supported artifacts.")
+    texts: list[str] = []
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            raise A2AError("Invalid A2A artifact.")
+        parts = artifact.get("parts")
+        if not isinstance(parts, list) or not 1 <= len(parts) <= 64:
+            raise A2AError("A2A artifact has no supported text parts.")
+        for part in parts:
+            if (not isinstance(part, dict) or not isinstance(part.get("text"), str)
+                    or set(part) - {"text", "mediaType", "metadata"}
+                    or part.get("mediaType", "text/plain") != "text/plain"):
+                raise A2AError("Only A2A text artifacts are supported.")
+            texts.append(part["text"])
+    answer = "\n".join(texts)
+    try:
+        if not answer.strip() or len(answer.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise A2AError("A2A answer is empty or exceeds the size limit.")
+    except UnicodeError:
+        raise A2AError("A2A answer must be valid UTF-8.") from None
+    return task_id, answer
 
 
 class A2AClient:
@@ -227,15 +299,46 @@ class A2AClient:
                 raise A2AError("A2A bearer credential is missing or invalid.")
             headers["Authorization"] = "Bearer " + token
         request_id = str(uuid.uuid4())
-        result = await _json_request(
-            self.network, endpoint, method="POST",
-            timeout=self.selection.timeout_seconds, limit=MAX_REPLY_BYTES,
-            headers=headers,
-            payload={"jsonrpc": "2.0", "id": request_id, "method": "SendMessage",
-                     "params": {"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER",
-                                            "parts": [{"text": message}]}}},
-        )
-        answer = direct_message(result, request_id)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.selection.timeout_seconds
+
+        def remaining() -> float:
+            left = deadline - loop.time()
+            if left <= 0:
+                raise A2AError("A2A Task exceeded the configured time limit.")
+            return left
+
+        try:
+            result = await _json_request(
+                self.network, endpoint, method="POST",
+                timeout=remaining(), limit=MAX_REPLY_BYTES,
+                headers=headers,
+                payload={"jsonrpc": "2.0", "id": request_id, "method": "SendMessage",
+                         "params": {"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER",
+                                                "parts": [{"text": message}]}}},
+            )
+            payload = _rpc_payload(result, request_id)
+            if set(payload) == {"message"}:
+                answer = direct_message(result, request_id)
+            elif set(payload) == {"task"}:
+                task_id, answer = _task_outcome(payload["task"], None)
+                while answer is None:
+                    if token is not None and token in task_id:
+                        raise A2AError("A2A reply contained credential material and was rejected.")
+                    # GetTask is a status lookup, never a retry of SendMessage.
+                    await asyncio.sleep(min(TASK_POLL_INTERVAL_SECONDS, remaining()))
+                    poll_id = str(uuid.uuid4())
+                    polled = await _json_request(
+                        self.network, endpoint, method="POST", timeout=remaining(),
+                        limit=MAX_REPLY_BYTES, headers=headers,
+                        payload={"jsonrpc": "2.0", "id": poll_id, "method": "GetTask",
+                                 "params": {"id": task_id}},
+                    )
+                    task_id, answer = _task_outcome(_rpc_payload(polled, poll_id), task_id)
+            else:
+                raise A2AError("A2A response must contain exactly a Message or a Task.")
+        except TimeoutError:
+            raise A2AError("A2A Task exceeded the configured time limit.") from None
         if token is not None and token in answer:
             raise A2AError("A2A reply contained credential material and was rejected.")
         return answer

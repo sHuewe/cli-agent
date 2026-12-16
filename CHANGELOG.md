@@ -40,6 +40,8 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 - Experimental native [A2A server](docs/a2a-server.md) (`cli-agent-a2a-server`, optional `a2a` extra): expose a configured agent as a specialist to compatible external clients. Generate a public Agent Card from local TOML metadata and reuse the existing workspace, Knowledge, Skills, model and exact-tool approval policies for each independent request.
 - Experimental native [A2A client](docs/a2a-client.md): select multiple peers in user or workspace configuration, discover their Agent Cards and expose them as `a2a__<name>__ask` tools in the main agent execution phase across CLI, API/Web UI, Flow Runner and SDK. The model receives bounded, untrusted capability descriptions and a generic coordination instruction to resolve dependencies between agents; no hard-coded orchestration sequence or external A2A SDK is required.
 
+- A2A client interoperates with Task-returning peers: extracts completed text artifacts and polls pending Tasks using the same authorized endpoint under a single timeout, without resubmitting the request. Direct Message support is unchanged.
+
 **Declarative workflows**
 
 - Reusable Flow Roots (`--flow-root`) separate reviewed definitions, prompts and scripts from project data; typed root inputs/defaults, workspace-local TOML/JSON input files and CLI input overrides. Existing workspace-local flows remain supported.
