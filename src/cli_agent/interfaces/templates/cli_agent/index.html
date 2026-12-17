@@ -68,6 +68,11 @@
     {% block composer %}
     <form id="composer">
       <textarea id="prompt" rows="3" data-i18n-placeholder="composer.placeholder" placeholder="Message to {{ ui.title }}" required></textarea>
+      <div id="image-attachments" hidden>
+        <input id="image-files" type="file" accept="image/png,image/jpeg" multiple hidden>
+        <button id="attach-images" class="secondary" type="button" data-i18n="composer.attachImages">Attach images</button>
+        <div id="image-previews" aria-live="polite"></div>
+      </div>
       <button id="send" type="submit" data-i18n="composer.send">Send</button>
       <button id="stop-run" class="secondary" type="button" hidden data-i18n="composer.stop">Stop</button>
     </form>

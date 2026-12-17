@@ -39,6 +39,8 @@ class OllamaClient:
         for message in messages:
             result = dict(message)
             result.pop("tool_call_id", None)
+            if result.get("images"):
+                result["images"] = [part["data"] for part in result["images"]]
             converted.append(result)
 
         return converted

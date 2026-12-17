@@ -326,6 +326,8 @@ const assert = require("node:assert/strict");
 let busy = false;
 let sessionId = "session";
 let runId = null;
+let attachImages = null;
+let pendingCommand = null;
 const prompt = {disabled: false, focus() {}};
 const send = {disabled: false, hidden: false};
 const stopRun = {disabled: false, hidden: true};
@@ -541,5 +543,106 @@ function submit(value) {
     result = subprocess.run(
         [node, "-e", script], text=True, encoding="utf-8",
         capture_output=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_browser_image_composer_counts_decoded_bytes_at_history_limit():
+    """Execute the actual addImages handler, including its queued-file budget."""
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    start = API_APP_JS.index("  const MAX_IMAGE_BYTES")
+    end = API_APP_JS.index("  function imageElement", start)
+    constants = API_APP_JS[start:end]
+    start = API_APP_JS.index("  async function addImages(files)")
+    end = API_APP_JS.index("  if (attachImages && imageFiles)", start)
+    handler = API_APP_JS[start:end]
+    script = r'''
+const assert = require("node:assert/strict");
+const t = key => key;
+const attachmentPane = {};
+const imageFiles = {value: ""};
+let busy = false;
+let pendingCommand = null;
+let sessionId = "session";
+let aguiMessages = [];
+const errors = [];
+let renders = 0;
+const showApiError = error => errors.push(error.message);
+const renderImagePreviews = () => { renders++; };
+
+function png(size) {
+  const bytes = Buffer.alloc(size, 97);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(bytes);
+  return {type: "image/png", size, bytes};
+}
+class FileReader {
+  readAsDataURL(file) {
+    this.result = "data:" + file.type + ";base64," + file.bytes.toString("base64");
+    this.onload();
+  }
+}
+function historicalImage(size, index) {
+  const file = png(size);
+  return {id: "user-" + index, role: "user", content: [
+    {type: "text", text: "Question"},
+    {type: "image", source: {type: "data", mimeType: file.type,
+                             value: file.bytes.toString("base64")}}
+  ]};
+}
+''' + constants + handler + r'''
+(async () => {
+  visionEnabled = true;
+  // Each prior turn is separately padded: cover ==, =, and no padding.
+  const priorSizes = [
+    [MAX_IMAGE_BYTES],
+    [MAX_IMAGE_BYTES - 11, 11],
+    [MAX_IMAGE_BYTES - 10, 10]
+  ];
+  for (const sizes of priorSizes) {
+    aguiMessages = sizes.map(historicalImage);
+    selectedImages = [];
+    errors.length = 0;
+    const before = renders;
+    await addImages([png(MAX_IMAGE_BYTES)]);
+    assert.deepEqual(errors, [], "exactly 8 MiB must be accepted");
+    assert.equal(selectedImages.length, 1);
+    assert.equal(selectedImages[0].size, MAX_IMAGE_BYTES);
+    assert.equal(Buffer.from(selectedImages[0].data, "base64").length, MAX_IMAGE_BYTES);
+    assert.equal(renders, before + 1);
+
+    // Selected but not yet sent files must also count towards the budget.
+    await addImages([png(8)]);
+    assert.deepEqual(errors, ["composer.imageHistoryLimit"]);
+    assert.equal(selectedImages.length, 1);
+  }
+
+  // Verify a true one-byte overflow, without a false rejection at the
+  // immediately preceding valid total.
+  aguiMessages = [historicalImage(MAX_IMAGE_BYTES - 7, 0)];
+  selectedImages = [];
+  errors.length = 0;
+  await addImages([png(MAX_IMAGE_BYTES)]);
+  assert.deepEqual(errors, []);
+  await addImages([png(8)]);
+  assert.deepEqual(errors, ["composer.imageHistoryLimit"]);
+  assert.equal(selectedImages.length, 1);
+
+  visionEnabled = false;
+  selectedImages = [];
+  errors.length = 0;
+  await addImages([png(8)]);
+  assert.equal(selectedImages.length, 0);
+  assert.deepEqual(errors, []);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+    result = subprocess.run(
+        [node, "-e", script], text=True, encoding="utf-8",
+        capture_output=True, timeout=20,
     )
     assert result.returncode == 0, result.stderr

@@ -45,7 +45,7 @@ from cli_agent.runtime.agent_prompts import (
 )
 from cli_agent.context.knowledge_vector import VectorKnowledgeSession, source_root, db_path
 from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, ToolRoute, UserMessageCallback
-from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig
+from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig
 from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
@@ -162,7 +162,7 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = ()) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = (), vision_enabled: bool | None = None, vision_model_config: ModelConfig | None = None) -> None:
         self.mcp_tool_timeout = validate_mcp_tool_timeout(mcp_tool_timeout)
         self.planning_enabled, self.max_planning_tool_calls = validate_planning_options(
             planning_enabled, max_planning_tool_calls,
@@ -193,6 +193,9 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         # Delegation requires the existing source-backed evidence handoff.
         self._sub_run_enabled = evidence_enabled and sub_runs_enabled
         self.model_client = model_client
+        self.vision_enabled = vision_enabled is True
+        self._vision_explicit = vision_enabled is not None
+        self._vision_model_config = vision_model_config if self.vision_enabled else None
         self.mcp_servers = mcp_servers
         for name, value in (("request_tool_limit", request_tool_limit),
                             ("max_additional_knowledge_calls", max_additional_knowledge_calls)):
@@ -465,6 +468,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             self.base_system_prompt,
             self._format_current_time(datetime.datetime.now(datetime.UTC)),
         ]
+
+        if getattr(self, "vision_enabled", False):
+            from cli_agent.models.image_input import IMAGE_INPUT_RULE
+            parts.append(IMAGE_INPUT_RULE)
 
         active_instructions = [
             (name, instructions)

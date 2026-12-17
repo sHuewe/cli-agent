@@ -8,6 +8,9 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 
 ### Added
 
+- Add opt-in multimodal PNG/JPEG chat attachments for Web UI, SDK and AG-UI, with provider-specific model adapters and bounded history.
+- Configure workspace Vision through `[vision]` using the main model by default; optional model overrides and explicit disable take precedence over deprecated Vision environment variables.
+
 **Agent runtime and evidence**
 
 - Optional Evidence and Plan working state, isolated sub-runs with explicit delegation, bounded tool/knowledge budgets and session-wide source references.

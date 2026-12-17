@@ -6,6 +6,8 @@ cli-agent configuration remains separate from the AG-UI run contract.
 """
 from __future__ import annotations
 
+from cli_agent.models.image_input import ImageAttachment, MAX_IMAGE_HISTORY_BYTES, normalize_images, user_message
+
 import argparse
 import asyncio
 import base64
@@ -79,6 +81,7 @@ class AgentRun:
     id: str
     thread_id: str
     prompt: str
+    images: tuple[ImageAttachment, ...] = ()
     status: str = "queued"
     # Subscribers belong to this run, not the parent session. A slow
     # subscriber draining a previous run must never authorize a new run.
@@ -135,7 +138,7 @@ class AgentSession:
         self.debug_errors = debug_errors
         self.initial_commands = initial_commands
         self.initial_messages: list[str] = []
-        self.ui_messages: list[dict[str, str]] = []
+        self.ui_messages: list[dict[str, Any]] = []
         self.agui_messages: list[dict[str, Any]] = []
         self.agui_state: Any = {}
         self.agui_context: list[dict[str, Any]] = []
@@ -244,11 +247,11 @@ class AgentSession:
                             # question, matching MCP artifact cleanup semantics.
                             self.published_artifacts.clear()
                             self._published_tool_calls.clear()
-                            self._remember("user", run.prompt)
+                            self._remember("user", run.prompt, images=run.images)
                             if self._system_prompt_override is not None:
                                 from cli_agent.security.audit import record_security_event
                                 record_security_event(agent, "system_prompt_override", "active")
-                            answer = await agent.ask(run.prompt)
+                            answer = await agent.ask(run.prompt, images=run.images) if run.images else await agent.ask(run.prompt)
                         if not isinstance(answer, str):
                             raise TypeError("Agentenantwort muss Text sein.")
                         # An AG-UI approval may have ended one or more earlier
@@ -434,12 +437,25 @@ class AgentSession:
                     "No SSE client is connected for the agent run."
                 ) from exc
 
-    def _remember(self, role: str, content: str) -> None:
+    def _remember(self, role: str, content: str, *, images: tuple[ImageAttachment, ...] = ()) -> None:
         # Bounded, in-memory chat display history. Never retain MCP payloads,
         # approval arguments or internal LLM context as browser transcript.
-        self.ui_messages.append({"role": role, "content": content[:100_000]})
+        self.ui_messages.append(user_message(content[:100_000], normalize_images(images)) if role == "user" else {"role": role, "content": content[:100_000]})
         if len(self.ui_messages) > 200:
             del self.ui_messages[:-200]
+        # The display transcript outlives the compacted model transcript.
+        # Bound its image bytes independently (keep text of older turns).
+        total_bytes = 0
+        for message in reversed(self.ui_messages):
+            parts = message.get("images", [])
+            # These Base64 payloads have been normalized or validated on restore.
+            # Count decoded bytes per image, ignoring its own padding, without
+            # decoding the image again just to compute its size.
+            part_bytes = sum(len(part["data"].rstrip("=")) * 3 // 4 for part in parts)
+            if total_bytes + part_bytes > MAX_IMAGE_HISTORY_BYTES:
+                message.pop("images", None)
+            else:
+                total_bytes += part_bytes
 
     def _replay_capacity(self) -> int:
         """Ensure a run's replay buffer covers configured tool-call budgets.
@@ -462,7 +478,7 @@ class AgentSession:
     def submit(self, prompt: str, *, require_listener: bool = False,
                agui: bool = False, thread_id: str | None = None,
                run_id: str | None = None,
-               frontend_results: list[dict[str, Any]] | None = None) -> AgentRun:
+               frontend_results: list[dict[str, Any]] | None = None, images: tuple[ImageAttachment, ...] = ()) -> AgentRun:
         if self._closed:
             raise RuntimeError("Session ist geschlossen.")
         if self._busy:
@@ -472,7 +488,7 @@ class AgentSession:
             id=run_id or uuid.uuid4().hex, thread_id=thread_id or self.id, prompt=prompt,
             max_events=self._replay_capacity(),
             require_listener=require_listener, agui=agui,
-            frontend_results=frontend_results,
+            frontend_results=frontend_results, images=images,
         )
         if agui:
             if run.id in self._agui_seen_run_ids:
@@ -754,7 +770,8 @@ class AgentSession:
 
 
 class AgentApiService:
-    def __init__(self, factory: Callable[[AgentSession], Any], *, approval_workspace: Any = None, output_target: Any = None, initial_commands: tuple[str, ...] = (), debug_errors: bool = False, session_storage: Any = None) -> None:
+    def __init__(self, factory: Callable[[AgentSession], Any], *, approval_workspace: Any = None, output_target: Any = None, initial_commands: tuple[str, ...] = (), debug_errors: bool = False, session_storage: Any = None, vision_enabled: bool = False) -> None:
+        self.vision_enabled = vision_enabled
         self.debug_errors = debug_errors
         self.initial_commands = initial_commands
         self.factory = factory

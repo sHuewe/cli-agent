@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.models.image_input import ImageAttachment, normalize_images, user_message, validate_history_images
+
 import copy
 import json
 import logging
@@ -152,6 +154,7 @@ class ConversationMixin:
             )
 
         self.history.clear()
+        self._agui_pending_original_images = []
         reset_knowledge_reentry_context(self)
         if getattr(self, "_skills", None) is not None:
             self._skills.reset()
@@ -172,11 +175,13 @@ class ConversationMixin:
         logger.info("conversation_history_reset")
 
     @traced_agent_question
-    async def ask(self, prompt: str) -> str:
+    async def ask(self, prompt: str, *, images: tuple[ImageAttachment, ...] = ()) -> str:
         if self._exit_stack is None:
             raise RuntimeError("Der Agent wurde noch nicht gestartet.")
 
-        command = re.fullmatch(r"(enable|disable)\s+(\S+)", prompt.strip())
+        raw_user_message = user_message(prompt, normalize_images(images))
+        validate_history_images([*self.history, raw_user_message], enabled=getattr(self, "vision_enabled", False))
+        command = re.fullmatch(r"(enable|disable)\s+(\S+)", prompt.strip()) if not images else None
         if command:
             action, server_name = command.groups()
             enabled = action == "enable"
@@ -228,7 +233,7 @@ class ConversationMixin:
             # The preparation loop owns focused, adaptive requests instead.
             self._last_working_messages = []
             self._last_working_tools = []
-            preparation = await run_planning(self, prompt)
+            preparation = await run_planning(self, prompt, images=raw_user_message.get("images", [])) if images else await run_planning(self, prompt)
             planning_handoff = build_planning_handoff(self, preparation)
         else:
             trace_observe(self, "begin", origin="initial")
@@ -245,12 +250,12 @@ class ConversationMixin:
         # repair or delegation messages. Preserve the raw history for storage,
         # cleanup, knowledge selection and UI transcript synchronization.
         evidence = getattr(self, "_evidence_state", None)
-        current_user_message = {"role": "user", "content": prompt}
+        current_user_message = raw_user_message
         dialogue = copy.deepcopy(self.history)
         if evidence is not None:
-            current_user_message = evidence.user_message_for_model(prompt, current=True)
+            current_user_message = evidence.user_message_for_model(prompt, current=True, images=raw_user_message.get("images", []))
             dialogue = [
-                evidence.user_message_for_model(message["content"])
+                evidence.user_message_for_model(message["content"], images=message.get("images", []))
                 if message.get("role") == "user" and isinstance(message.get("content"), str)
                 else message
                 for message in dialogue
@@ -310,12 +315,13 @@ class ConversationMixin:
             # JSON repair. Both must retain identical trusted model context.
             self._agui_pending_working_messages = working_messages
             self._agui_pending_original_prompt = prompt
+            self._agui_pending_original_images = raw_user_message.get("images", [])
             self._agui_pending_run_state = main_run_state
             raise
 
         self.history.extend(
             [
-                {"role": "user", "content": prompt},
+                raw_user_message,
                 {"role": "assistant", "content": answer},
             ]
         )
@@ -393,6 +399,8 @@ class ConversationMixin:
         prompt = getattr(self, "_agui_pending_original_prompt", "")
         self._agui_pending_working_messages = None
         self._agui_pending_original_prompt = ""
+        original_images = getattr(self, "_agui_pending_original_images", [])
+        self._agui_pending_original_images = []
         run_state = getattr(self, "_agui_pending_run_state", None)
         if run_state is None:
             run_state = ModelLoopRunState()
@@ -449,11 +457,12 @@ class ConversationMixin:
         except FrontendToolHandoff:
             self._agui_pending_working_messages = messages
             self._agui_pending_original_prompt = prompt
+            self._agui_pending_original_images = original_images
             self._agui_pending_run_state = run_state
             raise
         self._agui_pending_run_state = None
         self.history.extend([
-            {"role": "user", "content": prompt},
+            user_message(prompt, original_images),
             {"role": "assistant", "content": answer},
         ])
         self._dump_context(messages, phase="main")
@@ -820,7 +829,8 @@ class ConversationMixin:
                     "role": "system",
                     "content": self._build_knowledge_system_prompt(vector_active=active_vector, tools=run_tools),
                 },
-                *copy.deepcopy(self.history),
+                *[{key: value for key, value in message.items() if key != "images"}
+                  for message in copy.deepcopy(self.history)],
                 {"role": "user", "content": knowledge_request},
             ]
 
@@ -1057,7 +1067,8 @@ class ConversationMixin:
                 {"role": "system", "content": self._build_knowledge_system_prompt(
                     vector_active=True, tools=run_tools,
                 )},
-                *copy.deepcopy(self.history),
+                *[{key: value for key, value in message.items() if key != "images"}
+                  for message in copy.deepcopy(self.history)],
                 {"role": "user", "content": knowledge_request},
             ]
             final_reason = "model_loop"

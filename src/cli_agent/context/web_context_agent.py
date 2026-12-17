@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.models.image_input import ImageAttachment
+
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -170,9 +172,12 @@ class WebContextCliAgent(CliAgent):
         super().reset_history()
         self._reset_last_usage()
 
-    async def ask(self, prompt: str) -> str:
+    async def ask(self, prompt: str, *, images: tuple[ImageAttachment, ...] = ()) -> str:
         if self._exit_stack is None:
             raise RuntimeError("Der Agent wurde noch nicht gestartet.")
+        if images:
+            self._reset_last_usage()
+            return await super().ask(prompt, images=images)
         stripped = prompt.strip()
         local_command = classify_local_command(stripped)
         if local_command.is_local and local_command.error is not None:

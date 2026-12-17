@@ -251,3 +251,64 @@ async def test_web_redirect_reselects_ca_for_destination(monkeypatch, local_cert
     )
     assert result.final_url == "https://other.example/page"
     assert seen == [1, create_tls_context().cert_store_stats()["x509_ca"]]
+
+
+@pytest.mark.asyncio
+async def test_sdk_vision_preserves_effective_tls_snapshot(tmp_path, local_certificate):
+    """Use the SDK-selected CA snapshot even after the original CA is removed."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from cli_agent.sdk import AgentBuilder
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "vision answer"},
+                                             "finish_reason": "stop"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    cert, key = local_certificate
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(cert), str(key))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Use a non-default admin file and a CA that is exclusively trusted
+        # for the chosen Vision host, not system roots or environment overrides.
+        path = tmp_path / "admin-policy.toml"
+        path.write_text(
+            '[network]\nmodel_allowed_hosts=["localhost"]\n'
+            '[[network.tls_trust]]\nhost="localhost"\n'
+            f'ca_file={json.dumps(str(cert))}\ninclude_default_cas=false\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "picture.png").write_bytes(b"\x89PNG\r\n\x1a\nexample-image")
+
+        async def approve(*_args):
+            return True
+
+        builder = AgentBuilder().with_admin_config(path=path).with_project_config(
+            workspace=tmp_path, workspace_access="read", vision={
+                "enabled": True, "provider": "openai", "model": "vision",
+                "base_url": f"https://localhost:{server.server_address[1]}/v1",
+            },
+        ).with_approval_callback(approve)
+        cert.unlink()
+        async with builder.build() as agent:
+            result = await agent.mcp.call_tool("os__analyze_image", path="picture.png", question="Question")
+            assert not result.is_error
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

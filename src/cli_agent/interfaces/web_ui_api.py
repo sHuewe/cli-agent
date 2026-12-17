@@ -1,6 +1,7 @@
 # API-backed variant of the existing Web-UI JavaScript.
 # The browser talks only to the Starlette API endpoints and never to agent.ask().
 from importlib.resources import files
+from cli_agent.settings.config import vision_agent_options
 
 # Packaged browser code; keep the module-level API_APP_JS contract for callers.
 API_APP_JS = files("cli_agent.interfaces").joinpath("static", "app.js").read_text(encoding="utf-8")
@@ -102,6 +103,7 @@ async def run_web_ui_via_api(
         )
         agent = ContextFileCliAgent(
             workspace, client, config.mcp_servers,
+            **vision_agent_options(config),
             logging_config=config.logging,
             agent_timezone=config.agent.timezone,
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
@@ -146,6 +148,7 @@ async def run_web_ui_via_api(
         factory,
         approval_workspace=preview_workspace,
         session_storage=SessionPersistence(workspace),
+        vision_enabled=bool(getattr(getattr(config, "vision", None), "enabled", False)),
         output_target=output_target,
         debug_errors=bool(getattr(args, 'debug', False)),
         initial_commands=tuple(

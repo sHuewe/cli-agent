@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.settings.config import vision_agent_options
+
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 import logging
@@ -713,6 +715,7 @@ def prepare_agent(
         workspace,
         model_client,
         config.mcp_servers,
+        **vision_agent_options(config),
         logging_config=config.logging,
         agent_timezone=config.agent.timezone,
         mcp_tool_timeout=config.agent.mcp_tool_timeout,

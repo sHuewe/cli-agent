@@ -589,7 +589,7 @@ def _security_headers(response: Any) -> Any:
         "script-src 'self'; "
         "style-src 'self'; "
         "connect-src 'self'; "
-        "img-src 'self'; "
+        "img-src 'self' blob:; "
         "object-src 'none'; "
         "frame-ancestors 'none'; "
         "base-uri 'none'; "

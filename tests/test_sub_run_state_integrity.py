@@ -274,3 +274,30 @@ async def test_sub_run_receives_original_user_sources_not_generated_task(monkeyp
     )
     promoted = parent.evidences[result["evidence_ids"][0]]
     assert [s["source_ref"] for s in promoted["tool_calls"]] == ["C2", "C3"]
+
+
+@pytest.mark.asyncio
+async def test_sub_run_receives_cited_user_image(monkeypatch):
+    from cli_agent.models.image_input import ImageAttachment, normalize_images
+
+    agent = _coordinator_with_evidence()
+    parent = agent._evidence_state
+    images = normalize_images([ImageAttachment("image/png", b"\x89PNG\r\n\x1a\nimage")])
+    message = parent.user_message_for_model("Current screenshot", current=True, images=images)
+
+    async def child_loop(child_agent, **kwargs):
+        task = json.loads(kwargs["messages"][-1]["content"])
+        assert task["user_message_sources"][0]["content"] == "Current screenshot"
+        assert task["user_message_sources"][0]["attached_image_positions"] == [1]
+        assert kwargs["messages"][-1]["images"] == images
+        child_agent._evidence_state.add_evidence({"id": "child", "type": "hypothesis",
+                                                 "statement": "Conditional result",
+                                                 "source_refs": [parent.current_user_source_ref]})
+        return _answer("completed", ["child"])
+
+    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    result = await sub_runs.execute_sub_run(agent, {
+        "task": "Generated task for screenshot analysis", "skills": [],
+        "plan_step_id": "read",
+    }, coordinator_messages=[message])
+    assert result["evidence_ids"]

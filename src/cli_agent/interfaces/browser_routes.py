@@ -111,6 +111,7 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
             from cli_agent.interfaces.agent_api_sessions import skill_status_snapshot
             return JSONResponse({
                 "session_id": session_id, "lease": lease,
+                "vision_enabled": bool(getattr(session.agent, "vision_enabled", False)),
                 **ui["info"], **skill_status_snapshot(session.agent),
                 "initial_messages": session.initial_messages,
                 "history": session.ui_messages,

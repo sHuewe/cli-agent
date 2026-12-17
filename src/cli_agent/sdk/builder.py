@@ -12,7 +12,7 @@ from cli_agent.settings.admin_config import (
 )
 from cli_agent.settings.config import (
     AppConfig, ModelConfig, McpServerConfig, load_config, default_config_file,
-    _model_config, _mcp_server_config, _agent_config,
+    _model_config, _mcp_server_config, _agent_config, _vision_config,
 )
 from cli_agent.security.network_policy import NetworkConfig, LOCAL_HOSTS
 from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, validate_a2a_credentials
@@ -108,7 +108,7 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
-    "context_length", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
+    "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
     "logging", "dump_llm_context", "max_pdf_pages", "a2a_agents",
 }
 _RUN_OPTIONS = {
@@ -194,6 +194,8 @@ class AgentBuilder:
         if model_opts:
             if _model_config(asdict(config.model)) != config.model:
                 raise ValueError("Invalid model configuration.")
+        if "vision" in overrides:
+            config = replace(config, vision=_vision_config(overrides["vision"], config.model))
         if agent_opts:
             _agent_config(asdict(config.agent))
         if "mcp_servers" in overrides:
