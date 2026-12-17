@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import base64
+import copy
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from cli_agent.interfaces.agent_api import AgentApiService, create_app
+from cli_agent.interfaces.ag_ui_protocol import parse_run_input
+from cli_agent.interfaces.ag_ui_frontend_tools import history_for_model
+from cli_agent.interfaces.session_persistence import SessionPersistence
+from cli_agent.models.image_input import (
+    ImageAttachment, normalize_images, user_message, validate_history_images,
+    redact_image_messages,
+)
+from cli_agent.models.openai_client import OpenAIClient
+from cli_agent.models.ollama import OllamaClient
+from cli_agent.platform import os_mcp_server, vision_analysis
+from cli_agent.platform.os_operations import Workspace
+from cli_agent.runtime.agent import CliAgent
+from cli_agent.settings.config import load_config, vision_agent_options, McpServerConfig
+from cli_agent.state.evidence_state import EvidenceState
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"example-image"
+JPEG = b"\xff\xd8\xffexample"
+
+
+def image():
+    return ImageAttachment("image/png", PNG)
+
+
+def image_part():
+    return {"type": "image", "source": {"type": "data", "mimeType": "image/png",
+                                         "value": base64.b64encode(PNG).decode()}}
+
+
+def test_vision_configuration_inherits_effective_model_and_can_disable(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[model]\nprovider="openai"\nmodel="main"\nbase_url="http://localhost:9000/v1"\napi_key_env="KEY"\n'
+                   '[vision]\nenabled=true\nmodel="vision"\n', encoding="utf-8")
+    config = load_config(cfg)
+    resolved = vision_agent_options(config)
+    assert resolved["vision_enabled"] is True
+    assert resolved["vision_model_config"] == replace(config.model, model="vision")
+    cfg.write_text('[model]\nmodel="main"\n[vision]\nenabled=true\n', encoding="utf-8")
+    config = load_config(cfg)
+    override = replace(config, model=replace(config.model, model="cli-override"))
+    assert vision_agent_options(override)["vision_model_config"].model == "cli-override"
+    cfg.write_text('[vision]\nenabled=false\n', encoding="utf-8")
+    monkeypatch.setenv("VISION_MODEL", "legacy")
+    assert vision_agent_options(load_config(cfg)) == {
+        "vision_enabled": False, "vision_model_config": None,
+    }
+    monkeypatch.setenv("CLI_AGENT_VISION_CONFIG", "null")
+    assert vision_analysis.vision_config_from_environment() is None
+
+
+@pytest.mark.parametrize("section", [
+    "enabled=1", "unknown=true", 'enabled=true\nprovider="wrong"',
+    'enabled=true\nprovider="openai"', 'enabled=true\ntimeout=0',
+    'enabled=true\napi_key_env="CLI_AGENT_VISION_CONFIG"',
+])
+def test_invalid_vision_settings(tmp_path, section):
+    path = tmp_path / "config.toml"
+    path.write_text("[vision]\n" + section)
+    with pytest.raises(ValueError):
+        load_config(path)
+
+
+def test_image_validation_and_provider_conversion():
+    attached = normalize_images([image(), ImageAttachment("image/jpeg", JPEG)])
+    message = user_message("What?", attached)
+    validate_history_images([message], enabled=True)
+    original = copy.deepcopy(message)
+    openai = OpenAIClient._convert_messages([message])[0]
+    assert openai["content"][0] == {"type": "text", "text": "What?"}
+    assert openai["content"][1]["image_url"]["url"] == "data:image/png;base64," + attached[0]["data"]
+    assert openai["content"][2]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert "images" not in openai
+    ollama = OllamaClient._convert_messages([message])[0]
+    assert ollama["content"] == "What?"
+    assert ollama["images"] == [part["data"] for part in attached]
+    assert message == original
+    assert redact_image_messages(message)["images"][0]["data"] == "[image payload omitted]"
+    with pytest.raises(ValueError, match="disabled"):
+        validate_history_images([message], enabled=False)
+    with pytest.raises(ValueError):
+        ImageAttachment("image/jpeg", PNG)
+    with pytest.raises(ValueError):
+        ImageAttachment("image/png", PNG + b"x" * (4 * 1024 * 1024))
+    with pytest.raises(ValueError):
+        normalize_images([image()] * 5)
+    with pytest.raises(ValueError):
+        ImageAttachment.from_message_part({"mime_type": "image/png", "data": "!?!?"})
+    with pytest.raises(ValueError):
+        ImageAttachment.from_message_part({"mime_type": [], "data": attached[0]["data"]})
+
+
+def test_history_image_budget():
+    large = ImageAttachment("image/png", PNG + b"x" * (3 * 1024 * 1024))
+    messages = [user_message("Q", normalize_images([large]))] * 3
+    with pytest.raises(ValueError, match="8 MiB"):
+        validate_history_images(messages, enabled=True)
+
+
+class Model:
+    model = "fake"
+    base_url = "http://localhost:9000"
+    context_length = None
+    last_usage = None
+    last_finish_reason = None
+    supports_structured_output = False
+
+    def __init__(self):
+        self.calls = []
+        self.usage_history = []
+
+    async def chat(self, messages, tools, **kwargs):
+        self.calls.append((copy.deepcopy(messages), tools))
+        return {"role": "assistant", "content": "answer"}
+
+
+@pytest.mark.asyncio
+async def test_real_agent_image_context_history_reset_and_disable(tmp_path):
+    model = Model()
+    agent = CliAgent(tmp_path, model, (), vision_enabled=True, evidence_enabled=True)
+    async with agent:
+        assert await agent.ask("First", images=[image()]) == "answer"
+        assert agent.history[0]["images"] == normalize_images([image()])
+        assert any(m.get("images") for m in model.calls[-1][0])
+        assert await agent.ask("Follow-up") == "answer"
+        assert any(m.get("images") for m in model.calls[-1][0])
+        agent.reset_history()
+        assert await agent.ask("New") == "answer"
+        assert not any(m.get("images") for m in model.calls[-1][0])
+    disabled = CliAgent(tmp_path, Model(), (), vision_enabled=False)
+    async with disabled:
+        with pytest.raises(ValueError, match="disabled"):
+            await disabled.ask("First", images=[image()])
+        assert not disabled.model_client.calls
+
+
+def test_agui_inline_image_normalization_and_snapshot():
+    wire = {"id": "u1", "role": "user",
+            "content": [{"type": "text", "text": "Question"}, image_part()]}
+    incoming = parse_run_input({"threadId": "thread", "runId": "run", "messages": [wire]})
+    assert incoming.prompt == "Question"
+    assert incoming.images == (image(),)
+    assert history_for_model([wire]) == [user_message("Question", normalize_images([image()]))]
+    wire["content"][1]["source"]["value"] = "%%%%"
+    with pytest.raises(ValueError):
+        parse_run_input({"threadId": "thread", "runId": "run", "messages": [wire]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_agui_image_api_and_capability(tmp_path, enabled):
+    calls = []
+
+    class Agent:
+        vision_enabled = enabled
+
+        def __init__(self):
+            self.history = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def ask(self, prompt, *, images=()):
+            calls.append((prompt, tuple(images), copy.deepcopy(self.history)))
+            return "answer"
+
+    service = AgentApiService(lambda session: Agent(), vision_enabled=enabled)
+    headers = {"Authorization": f"Bearer {service.token}", "Accept": "text/event-stream"}
+    first = {"id": "u", "role": "user", "content": [
+        {"type": "text", "text": "Question"}, image_part()
+    ]}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service)),
+                                     base_url="http://127.0.0.1", headers=headers) as client:
+            response = await client.get("/ag-ui/capabilities")
+            assert response.json()["multimodal"]["input"]["image"] is enabled
+            response = await client.post("/ag-ui", json={"threadId": "thread", "runId": "one",
+                                                           "messages": [first]})
+            if not enabled:
+                assert response.status_code == 400
+                assert not calls
+                return
+            assert response.status_code == 200 and "RUN_FINISHED" in response.text
+            assert calls[0] == ("Question", (image(),), [])
+            response = await client.post("/ag-ui", json={"threadId": "thread", "runId": "two",
+                "messages": [first, {"id": "a", "role": "assistant", "content": "answer"},
+                             {"id": "u2", "role": "user", "content": "Follow-up"}]})
+            assert response.status_code == 200 and "RUN_FINISHED" in response.text
+            assert calls[1][0:2] == ("Follow-up", ())
+            assert calls[1][2][0]["images"] == normalize_images([image()])
+    finally:
+        await service.shutdown()
+
+
+def test_snapshot_round_trip_images(tmp_path):
+    message = user_message("Question", normalize_images([image()]))
+    agui = {"role": "user", "id": "m", "content": [
+        {"type": "text", "text": "Question"}, image_part()
+    ]}
+    session = SimpleNamespace(_busy=False, _closed=False, _pending_interrupt=None,
+        agent=SimpleNamespace(history=[message], _evidence_state=EvidenceState()),
+        ui_messages=[message], agui_messages=[agui])
+    store = SessionPersistence(tmp_path)
+    restored = store.load(store.save(session, "Images")["id"])
+    assert restored["history"] == [message]
+    assert restored["ui_messages"] == [message]
+    assert restored["agui_messages"] == [agui]
+
+
+@pytest.mark.asyncio
+async def test_shared_model_tool_and_disabled_registration(tmp_path, monkeypatch):
+    (tmp_path / "picture.png").write_bytes(PNG)
+    config = McpServerConfig(name="os")
+    workspace = Workspace.from_directory(tmp_path, config)
+    model = Model()
+    vision = vision_analysis.VisionConfig("fake", "http://localhost:9000", None, client=model)
+    result = await vision_analysis.analyze_image_with_model(
+        workspace, "picture.png", "Question", vision, context="context"
+    )
+    assert result == "answer"
+    messages, tools = model.calls[0]
+    assert messages[0]["images"] == normalize_images([image()])
+    assert "context" in messages[0]["content"] and tools == []
+    class FakeMcp:
+        def __init__(self, *args, **kwargs):
+            self.tools = {}
+        def tool(self):
+            def register(fn):
+                self.tools[fn.__name__] = fn
+                return fn
+            return register
+    monkeypatch.setattr(os_mcp_server, "FastMCP", FakeMcp)
+    assert "analyze_image" not in os_mcp_server.create_server(workspace, config).tools
+    tool = os_mcp_server.create_server(workspace, config, vision_config=vision).tools["analyze_image"]
+    assert await tool("picture.png", "Question") == "answer"
+
+
+def test_evidence_image_identity_distinguishes_same_text():
+    state = EvidenceState()
+    first = state.user_message_for_model("Describe", images=normalize_images([image()]))
+    second = state.user_message_for_model("Describe", images=normalize_images([ImageAttachment("image/jpeg", JPEG)]))
+    assert first["content"] != second["content"]
+    assert first["images"] == normalize_images([image()])
+    assert all(base64.b64encode(PNG).decode() not in source for source in state.source_payloads.values())
+
+
+@pytest.mark.asyncio
+async def test_sdk_native_attachment_forwarding(tmp_path, monkeypatch):
+    from cli_agent.sdk import AgentBuilder
+
+    model = Model()
+    runtime = CliAgent(tmp_path, model, (), vision_enabled=True)
+
+    def prepare(_options, **kwargs):
+        config = kwargs["project_config"]
+        assert config.vision.enabled
+        assert config.vision.resolve(config.model).model == "main"
+        return SimpleNamespace(agent=runtime)
+
+    monkeypatch.setattr("cli_agent.sdk.agent.prepare_agent", prepare)
+    async with AgentBuilder().with_project_config(workspace=tmp_path, model="main",
+                                                  vision={"enabled": True}).build() as agent:
+        result = await agent.ask("Question", images=[image()])
+        assert result.answer == "answer"
+        assert runtime.history[0]["images"] == normalize_images([image()])
+
+
+@pytest.mark.asyncio
+async def test_validation_receives_cited_image_not_description_alone():
+    from cli_agent.state.evidence_validation import validate_operation
+    from cli_agent.state.evidence_tools import EvidenceInputError
+    state = EvidenceState()
+    input_message = state.user_message_for_model("Describe", current=True, images=normalize_images([image()]))
+    requests = []
+
+    class Validator:
+        async def chat(self, *, messages, tools):
+            requests.append(messages)
+            return {"content": json.dumps({"status": "supported", "reason": "checked image"})}
+
+    agent = SimpleNamespace(_evidence_validation_enabled=True, model_client=Validator(),
+                            _last_working_messages=[input_message])
+    args = {"id": "finding", "type": "observation", "statement": "Image finding",
+            "source_refs": [state.current_user_source_ref]}
+    assert await validate_operation(agent, state, "add_evidence", args)
+    assert requests[0][1]["images"] == normalize_images([image()])
+    assert json.loads(requests[0][1]["content"])["sources"][0]["attached_image_positions"] == [1]
+    agent._last_working_messages = []
+    with pytest.raises(EvidenceInputError, match="image unavailable"):
+        await validate_operation(agent, state, "add_evidence", args)
+
+
+@pytest.mark.asyncio
+async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
+    """Actual built-in subprocess and an in-process OpenAI-compatible test endpoint."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from cli_agent.sdk import AgentBuilder
+
+    requests = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "vision answer"},
+                                             "finish_reason": "stop"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    (tmp_path / "picture.png").write_bytes(PNG)
+    monkeypatch.setenv("VISION_MODEL", "legacy")
+    try:
+        for enabled in (False, True):
+            async def approve(*_args):
+                return True
+            builder = AgentBuilder().with_project_config(
+                workspace=tmp_path, workspace_access="read", provider="openai", model="main",
+                base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
+                vision={"enabled": enabled, "model": "specialized"},
+            ).with_approval_callback(approve)
+            async with builder.build() as agent:
+                tools = {tool.name: tool for tool in await agent.list_tools()}
+                assert ("os__analyze_image" in tools) is enabled
+                if enabled:
+                    assert tools["os__analyze_image"].approval_required
+                    result = await agent.mcp.call_tool("os__analyze_image", path="picture.png", question="Question")
+                    assert not result.is_error
+        assert len(requests) == 1
+        assert requests[0]["model"] == "specialized"
+        assert requests[0]["messages"][0]["content"][-1]["image_url"]["url"].startswith("data:image/png;base64,")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

@@ -446,7 +446,7 @@ def test_cancelled_exit_confirmation_keeps_composer_interactive():
     )[0]
     assert '["exit", "quit"].includes(content.toLowerCase())' in form
     assert form.index('void deleteUnusedSession(sessionId)') < form.index(
-        'addMessage("user", content)'
+        'addMessage("user", content, null, images)'
     )
     assert form.index('void deleteUnusedSession(sessionId)') < form.index(
         'setBusy(true)'

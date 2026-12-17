@@ -284,15 +284,14 @@ class EvidenceState(EvidenceOperationsMixin):
         self.refresh_model_tools()
         return ref
 
-    def user_message_for_model(self, content: str, *, current: bool = False) -> dict[str, Any]:
+    def user_message_for_model(self, content: str, *, current: bool = False, images: list[dict[str, str]] | None = None) -> dict[str, Any]:
         """Register actual user input; leave stored dialogue and its role intact."""
-        ref = self.register_context("user_message", "user_message", content)
+        from cli_agent.models.image_input import image_digest, user_message
+        source = {"text": content, "image_digests": [image_digest(part) for part in images]} if images else content
+        ref = self.register_context("user_message", "user_message", source)
         if current:
             self.current_user_source_ref = ref
-        return {
-            "role": "user",
-            "content": f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content,
-        }
+        return user_message(f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content, images)
 
     def sync_evidence_sources(self) -> None:
         """Expose current immutable evidence versions as optional derived sources."""

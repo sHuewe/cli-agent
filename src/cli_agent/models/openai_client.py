@@ -79,6 +79,10 @@ class OpenAIClient:
 
         for message in messages:
             result = dict(message)
+            images = result.pop("images", None)
+            if images:
+                from cli_agent.models.image_input import openai_image_content
+                result["content"] = openai_image_content(result.get("content", ""), images)
 
             result.pop("thinking", None)
             result.pop("tool_name", None)
@@ -282,6 +286,9 @@ class OpenAIClient:
                         )
                         if truncated and detail:
                             detail += "... [HTTP error response truncated]"
+                        if any(message.get("images") for message in messages):
+                            # Some providers echo the request body on validation errors.
+                            detail = "Image request rejected; verify that the configured model supports images."
                         suffix = f": {detail}" if detail else ""
                         status = response.status_code
                         retryable = is_retryable_model_http_status(status)

@@ -93,6 +93,17 @@ timeout = 120
 # timeout = 120
 # context_length = 262144
 
+# Optional multimodal chat input and workspace image analysis.
+# All unspecified Vision model options inherit the effective [model] settings.
+# An explicitly false value also disables legacy VISION_* environment settings.
+[vision]
+enabled = false
+# model = "specialized-vision-model" # only affects os__analyze_image
+# timeout = 300
+# provider = "openai"
+# base_url = "https://llm.example.org/v1"
+# api_key_env = "LLM_API_KEY"
+
 # -----------------------------------------------------------------------------
 # Optional MCP servers
 # -----------------------------------------------------------------------------

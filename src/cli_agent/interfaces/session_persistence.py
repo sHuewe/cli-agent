@@ -39,14 +39,29 @@ def _remove_artifact_paths(value: Any) -> Any:
     return value
 
 
-def _conversation(messages: Any, *, allow_ids: bool = False) -> list[dict[str, str]]:
+def _conversation(messages: Any, *, allow_ids: bool = False) -> list[dict[str, Any]]:
     if not isinstance(messages, list) or len(messages) > 500:
         raise ValueError("Invalid snapshot conversation.")
-    clean: list[dict[str, str]] = []
+    clean: list[dict[str, Any]] = []
     for message in messages:
         if not isinstance(message, dict):
             raise ValueError("Invalid snapshot message.")
         role, content = message.get("role"), message.get("content")
+        if allow_ids and role == "user" and isinstance(content, list):
+            from cli_agent.interfaces.ag_ui_protocol import _message_text, message_images
+            text = _message_text(message)
+            if len(text) > 100_000:
+                raise ValueError("Snapshot message is too large.")
+            images = message_images(message)
+            parts = [{"type": "text", "text": text}]
+            for attachment in images:
+                part = attachment.to_message_part()
+                parts.append({"type": "image", "source": {"type": "data", "value": part["data"], "mimeType": part["mime_type"]}})
+            entry = {"role": "user", "content": parts if images else text}
+            if isinstance(message.get("id"), str):
+                entry["id"] = message["id"][:128]
+            clean.append(entry)
+            continue
         if allow_ids and (role not in {"user", "assistant"} or not isinstance(content, str)):
             continue  # AG-UI may include tool messages; only persist dialogue text.
         if role not in {"user", "assistant"} or not isinstance(content, str):
@@ -54,9 +69,17 @@ def _conversation(messages: Any, *, allow_ids: bool = False) -> list[dict[str, s
         if len(content) > 100_000:
             raise ValueError("Snapshot message is too large.")
         entry = {"role": role, "content": content}
+        if message.get("images"):
+            entry["images"] = message["images"]
         if allow_ids and isinstance(message.get("id"), str):
             entry["id"] = message["id"][:128]
         clean.append(entry)
+    from cli_agent.models.image_input import validate_history_images
+    if allow_ids:
+        from cli_agent.interfaces.ag_ui_frontend_tools import history_for_model
+        validate_history_images(history_for_model(clean), enabled=True)
+    else:
+        validate_history_images(clean, enabled=True)
     return clean
 
 

@@ -266,6 +266,10 @@ class McpLifecycleMixin:
                 if tool.name in native_names:
                     raise RuntimeError(f"MCP server {server_config.name!r} offers duplicate tool name {tool.name!r}.")
                 native_names.add(tool.name)
+                if (server_config.name == "os" and getattr(server_config, "built_in", False)
+                        and tool.name == "analyze_image" and getattr(self, "_vision_explicit", False)
+                        and not getattr(self, "vision_enabled", False)):
+                    continue
                 exposed_name = f"{server_config.name}__{tool.name}"
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
@@ -482,7 +486,21 @@ class McpLifecycleMixin:
                     if built_in or not is_reserved_workspace_environment_name(key)
                 }
             )
-            if built_in and server_config.name == "os" and os.environ.get("VISION_MODEL"):
+            if built_in and server_config.name == "os" and getattr(self, "_vision_explicit", False):
+                from dataclasses import asdict
+                from cli_agent.models.model_factory import _validate_api_key_env
+                vision = getattr(self, "_vision_model_config", None)
+                environment["CLI_AGENT_VISION_CONFIG"] = json.dumps(asdict(vision) if vision is not None else None)
+                if vision is not None:
+                    validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
+                    if vision.provider == "openai":
+                        _validate_api_key_env(vision, self._model_credential_rules)
+                    if vision.provider == "openai" and vision.api_key_env:
+                        credential = os.environ.get(vision.api_key_env)
+                        if not credential:
+                            raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")
+                        environment[vision.api_key_env] = credential
+            elif built_in and server_config.name == "os" and os.environ.get("VISION_MODEL"):
                 # Pass only the explicitly selected Vision credential to the
                 # built-in OS process; the generic stdio environment is sanitized.
                 import re

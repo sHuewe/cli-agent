@@ -106,6 +106,28 @@ class ModelConfig:
 
 
 @dataclass(frozen=True)
+class VisionSettings:
+    enabled: bool = False
+    overrides: dict[str, Any] = field(default_factory=dict)
+
+    def resolve(self, main: ModelConfig) -> ModelConfig | None:
+        if not self.enabled:
+            return None
+        from dataclasses import asdict
+        import math
+        import re
+        config = _model_config({**asdict(main), **self.overrides})
+        if not math.isfinite(config.timeout) or not 0 < config.timeout <= 540:
+            raise ValueError("vision.timeout must be between 0 and 540 seconds.")
+        if config.api_key_env and (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", config.api_key_env)
+                                   or config.api_key_env == "CLI_AGENT_VISION_CONFIG"):
+            raise ValueError("vision.api_key_env must be an environment variable name.")
+        if config.provider != main.provider and "base_url" not in self.overrides:
+            raise ValueError("vision.base_url is required when changing provider.")
+        return config
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     timezone: str | None = None
     system_prompt: str | None = None
@@ -394,6 +416,7 @@ class AppConfig:
     output_ai_label: str = "none"
     output_ai_label_position: str = "end"
     a2a_agents: tuple[A2AAgentConfig, ...] = ()
+    vision: VisionSettings | None = None
 
 
 def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str) -> bool:
@@ -559,6 +582,23 @@ def _model_config(values: dict[str, Any]) -> ModelConfig:
         headers=headers,
         context_length=context_length,
     )
+
+
+def _vision_config(values: Any, model: ModelConfig) -> VisionSettings:
+    if not isinstance(values, dict) or set(values) - (set(ModelConfig.__dataclass_fields__) | {"enabled"}):
+        raise ValueError("[vision] must be a table containing only enabled and model options.")
+    settings = VisionSettings(_bool_value(values, "enabled", False, section="vision"),
+                              {key: value for key, value in values.items() if key != "enabled"})
+    settings.resolve(model)
+    return settings
+
+
+def vision_agent_options(config: AppConfig) -> dict[str, Any]:
+    # Absence preserves legacy VISION_* tool configuration; explicit false wins.
+    vision = getattr(config, "vision", None)
+    if vision is None:
+        return {}
+    return {"vision_enabled": vision.enabled, "vision_model_config": vision.resolve(config.model)}
 
 
 def _okf_config(values: dict[str, Any]) -> OkfConfig:
@@ -879,6 +919,7 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
         agent=_agent_config(values.get("agent", {})),
         ui=_ui_config(values.get("ui", {})),
         model=_model_config(model_values),
+        vision=_vision_config(values["vision"], _model_config(model_values)) if "vision" in values else None,
         logging=_logging_config(logging_values),
         telemetry=_telemetry_config(values.get("telemetry", {})),
         mcp_servers=mcp_servers,

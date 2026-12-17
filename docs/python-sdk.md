@@ -840,3 +840,20 @@ This new SDK replaces the earlier standalone SQLite file-indexer API:
 and `preview` are no longer available through `cli_agent.sdk`.
 The existing internal OKF vector retrieval subsystem and its CLI remain
 separate and unchanged.
+
+
+### Image input
+
+Use a multimodal main model and enable Vision in TOML, or set
+`vision={"enabled": True}` in `AgentBuilder.with_project_config(...)`.
+For a running SDK agent:
+
+```python
+from pathlib import Path
+from cli_agent.sdk import ImageAttachment
+
+image = ImageAttachment("image/png", Path("screenshot.png").read_bytes())
+result = await agent.ask("What does this error mean?", images=[image])
+```
+
+The caller supplies image bytes explicitly; no workspace tool or separate approval is needed for this user input. PNG/JPEG, four images per message, 4 MiB per image and 8 MiB per conversation are supported. The same image remains in history until reset. With `vision.enabled = false`, attachments are rejected and the built-in `os__analyze_image` tool is not exposed. The optional Vision model override is only for workspace image analysis. See [OS MCP Vision](mcp-os.md#optional-image-analysis-vision).

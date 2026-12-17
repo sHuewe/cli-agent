@@ -13,6 +13,119 @@
   const prompt = document.getElementById("prompt");
   prompt.placeholder = composerPlaceholder();
   const send = document.getElementById("send");
+  const attachmentPane = document.getElementById("image-attachments");
+  const imageFiles = document.getElementById("image-files");
+  const attachImages = document.getElementById("attach-images");
+  const imagePreviews = document.getElementById("image-previews");
+  const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+  const MAX_HISTORY_IMAGE_BYTES = 8 * 1024 * 1024;
+  let visionEnabled = false;
+  let selectedImages = [];
+  let readingImages = false;
+
+  function imageElement(part) {
+    if (!part || !["image/png", "image/jpeg"].includes(part.mime_type) ||
+        typeof part.data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(part.data)) return null;
+    const image = document.createElement("img");
+    image.className = "chat-attachment";
+    image.alt = t("composer.attachedImage");
+    try {
+      const bytes = Uint8Array.from(atob(part.data), character => character.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], {type: part.mime_type}));
+      const release = () => URL.revokeObjectURL(url);
+      image.addEventListener("load", release, {once: true});
+      image.addEventListener("error", release, {once: true});
+      image.src = url;
+      return image;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function renderImagePreviews() {
+    if (!imagePreviews || !attachmentPane) return;
+    attachmentPane.hidden = !visionEnabled;
+    imagePreviews.replaceChildren();
+    selectedImages.forEach((part, index) => {
+      const row = document.createElement("div");
+      row.className = "image-preview";
+      const image = imageElement(part);
+      if (image) row.append(image);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "secondary";
+      remove.textContent = t("composer.removeImage");
+      remove.addEventListener("click", () => {
+        if (busy || readingImages) return;
+        selectedImages.splice(index, 1);
+        renderImagePreviews();
+      });
+      row.append(remove);
+      imagePreviews.append(row);
+    });
+    prompt.required = selectedImages.length === 0;
+  }
+
+  function clearImages() {
+    selectedImages = [];
+    if (imageFiles) imageFiles.value = "";
+    renderImagePreviews();
+  }
+
+  async function addImages(files) {
+    if (!attachmentPane || !visionEnabled || busy || readingImages || pendingCommand || !sessionId) return;
+    readingImages = true;
+    const activeSession = sessionId;
+    try {
+      if (files.length + selectedImages.length > 4) throw new Error(t("composer.imageLimit"));
+      const previous = aguiMessages.flatMap(message => Array.isArray(message.content)
+        ? message.content.filter(part => part.type === "image" && part.source?.type === "data") : []);
+      let bytes = previous.reduce((total, part) => total + Math.floor(part.source.value.length * 3 / 4), 0);
+      bytes += selectedImages.reduce((total, part) => total + part.size, 0);
+      const attachments = [];
+      for (const file of files) {
+        if (!["image/png", "image/jpeg"].includes(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
+          throw new Error(t("composer.imageFormat"));
+        }
+        bytes += file.size;
+        if (bytes > MAX_HISTORY_IMAGE_BYTES) throw new Error(t("composer.imageHistoryLimit"));
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = reject;
+          reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+          reader.readAsDataURL(file);
+        });
+        attachments.push({mime_type: file.type, data, size: file.size});
+      }
+      if (sessionId === activeSession && visionEnabled && !busy) {
+        selectedImages.push(...attachments);
+        renderImagePreviews();
+      }
+    } catch (error) {
+      showApiError(error);
+    } finally {
+      readingImages = false;
+      if (imageFiles) imageFiles.value = "";
+    }
+  }
+
+  if (attachImages && imageFiles) {
+    attachImages.addEventListener("click", () => imageFiles.click());
+    imageFiles.addEventListener("change", () => void addImages(Array.from(imageFiles.files || [])));
+  }
+  prompt.addEventListener("paste", event => {
+    if (!attachmentPane || !visionEnabled || pendingCommand) return;
+    const files = Array.from(event.clipboardData?.files || []).filter(file => file.type.startsWith("image/"));
+    if (files.length) { event.preventDefault(); void addImages(files); }
+  });
+  form.addEventListener("dragover", event => {
+    if (attachmentPane && visionEnabled && event.dataTransfer?.types.includes("Files")) event.preventDefault();
+  });
+  form.addEventListener("drop", event => {
+    if (!attachmentPane || !visionEnabled || !event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    void addImages(Array.from(event.dataTransfer.files));
+  });
   const stopRun = document.getElementById("stop-run");
   const quit = document.getElementById("quit");
   // The API-backed UI supports multiple sessions; this only closes this tab's agent.
@@ -207,13 +320,19 @@
     }
   };
 
-  function addMessage(kind, content, renderedHtml = null) {
+  function addMessage(kind, content, renderedHtml = null, images = []) {
     const element = document.createElement("div");
     element.className = "message " + kind;
     if (kind === "assistant" && typeof renderedHtml === "string") {
       element.innerHTML = renderedHtml;
     } else {
       element.textContent = content;
+    }
+    if (kind === "user") {
+      for (const part of images) {
+        const image = imageElement(part);
+        if (image) element.append(image);
+      }
     }
     chat.appendChild(element);
     element.scrollIntoView({ block: "end", behavior: "smooth" });
@@ -373,6 +492,7 @@
     busy = Boolean(value);
     const disconnected = !sessionId;
     prompt.disabled = busy;
+    if (attachImages) attachImages.disabled = busy || disconnected || Boolean(pendingCommand);
     send.disabled = busy || disconnected;
     // Only a running AG-UI request can be cancelled. For local commands
     // or initial connection the disabled Send button remains visible.
@@ -418,6 +538,7 @@
   }
 
   function beginCommand(name) {
+    clearImages();
     const spec = COMMANDS[name];
     if (!spec) {
       return;
@@ -804,10 +925,11 @@
     let bytes = utf8Bytes(input);
     let start = 0;
     const lastUser = messages.findLastIndex(item => item.role === "user");
+    const requestLimit = messages.some(item => Array.isArray(item.content) && item.content.some(part => part.type === "image")) ? 12 * 1024 * 1024 - 65536 : MAX_SYNCED_REQUEST_BYTES;
     // Remove *whole* prior conversation turns. Never discard the newest
     // user turn or an in-progress tool/approval exchange to make room.
     while ((messages.length - start > MAX_SYNCED_MESSAGES ||
-            bytes > MAX_SYNCED_REQUEST_BYTES) &&
+            bytes > requestLimit) &&
            messages.length - start > 1) {
       if (lastUser <= start) break;
       let next = start + 1;
@@ -818,7 +940,7 @@
       start = next;
     }
     if (messages.length - start > MAX_SYNCED_MESSAGES ||
-        bytes > MAX_SYNCED_REQUEST_BYTES) {
+        bytes > requestLimit) {
       throw new Error(
         t("error.messageTooLarge")
       );
@@ -835,9 +957,10 @@
     const encoder = new TextEncoder();
     let start = Math.max(0, aguiMessages.length - MAX_WIRE_MESSAGES);
     let bytes = 0;
+    const wireLimit = aguiMessages.some(item => Array.isArray(item.content) && item.content.some(part => part.type === "image")) ? 12 * 1024 * 1024 - 65536 : MAX_WIRE_BYTES;
     for (let index = aguiMessages.length - 1; index >= start; index -= 1) {
       bytes += encoder.encode(JSON.stringify(aguiMessages[index])).length + 1;
-      if (bytes > MAX_WIRE_BYTES) {
+      if (bytes > wireLimit) {
         start = index + 1;
         break;
       }
@@ -884,12 +1007,17 @@
     }
     if (msg.type === "message") {
       if (typeof msg.content !== "string") throw new Error(t("error.invalidPrompt"));
-      if (["exit", "quit"].includes(msg.content.trim().toLowerCase())) {
+      if (!msg.images?.length && ["exit", "quit"].includes(msg.content.trim().toLowerCase())) {
         await deleteUnusedSession(sessionId);
         if (sessionId) setBusy(false);
         return;
       }
-      aguiMessages.push({id: crypto.randomUUID(), role: "user", content: msg.content});
+      const content = msg.images?.length
+        ? [{type: "text", text: msg.content}, ...msg.images.map(part => ({
+            type: "image", source: {type: "data", mimeType: part.mime_type, value: part.data}
+          }))]
+        : msg.content;
+      aguiMessages.push({id: crypto.randomUUID(), role: "user", content});
       let response;
       let input;
       try {
@@ -1337,6 +1465,8 @@
       catch (_error) {}
       if (tokenDialog.open) tokenDialog.close();
       sessionId = response.session_id;
+      visionEnabled = response.vision_enabled === true;
+      clearImages();
       leaseToken = response.lease;
       aguiMessages = Array.isArray(response.agui_messages)
         ? response.agui_messages : [];
@@ -1351,7 +1481,7 @@
           const content = String(message.content || "");
           addMessage("assistant", content, await renderAnswer(content));
         } else if (message.role === "user") {
-          addMessage("user", String(message.content || ""));
+          addMessage("user", String(message.content || ""), null, message.images || []);
         }
       }
       if (response.pending_interrupt) {
@@ -1554,26 +1684,28 @@
       return;
     }
     const content = prompt.value.trim();
-    if (!content) {
+    if (readingImages || (!content && !selectedImages.length)) {
       return;
     }
     // A rejected session-exit confirmation is not a run. Do not mark the
     // composer busy or append a fake conversation turn before confirmation.
-    if (!pendingCommand && ["exit", "quit"].includes(content.toLowerCase())) {
+    if (!pendingCommand && !selectedImages.length && ["exit", "quit"].includes(content.toLowerCase())) {
       void deleteUnusedSession(sessionId).catch(showApiError);
       return;
     }
     // Group subsequent tool events with this user turn, across approvals.
     activeToolGroup = null;
-    addMessage("user", content);
+    const images = pendingCommand ? [] : selectedImages.map(({mime_type, data}) => ({mime_type, data}));
+    addMessage("user", content, null, images);
     prompt.value = "";
+    clearImages();
     if (pendingCommand) {
       const command = pendingCommand;
       resetPendingCommand();
       sendCommand(command, content);
       return;
     }
-    socket.send(JSON.stringify({ type: "message", content }));
+    socket.send(JSON.stringify({ type: "message", content, ...(images.length ? {images} : {}) }));
     setBusy(true);
   });
 

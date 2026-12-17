@@ -12,11 +12,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from cli_agent.models.model_factory import _validate_api_key_env
+from cli_agent.models.model_factory import _validate_api_key_env, create_model_client
+from cli_agent.models.model import ModelClient, ModelRequestError
 from cli_agent.platform.workspace_core import WorkspaceError
 from cli_agent.security.network_policy import LOCAL_HOSTS, validate_http_url
 from cli_agent.settings.admin_config import load_admin_config
-from cli_agent.settings.config import ModelConfig
+from cli_agent.settings.config import ModelConfig, _model_config
 
 if TYPE_CHECKING:
     from cli_agent.platform.os_operations import Workspace
@@ -40,10 +41,15 @@ class VisionConfig:
     base_url: str
     api_key: str | None
     timeout_seconds: float = DEFAULT_VISION_TIMEOUT_SECONDS
+    client: ModelClient | None = None
 
 
 def vision_config_from_environment() -> VisionConfig | None:
     """Return an opt-in configuration, enforcing the admin model-host policy."""
+    raw_config = os.getenv("CLI_AGENT_VISION_CONFIG")
+    if raw_config is not None:
+        values = json.loads(raw_config)
+        return vision_config_from_model(_model_config(values)) if values is not None else None
     model = os.getenv("VISION_MODEL", "").strip()
     if not model:
         return None
@@ -83,6 +89,14 @@ def vision_config_from_environment() -> VisionConfig | None:
     elif (parsed.hostname or "").lower().rstrip(".") not in LOCAL_HOSTS:
         raise ValueError(f"Die Vision-Credential-Variable {key_env!r} ist nicht gesetzt.")
     return VisionConfig(model=model, base_url=base_url, api_key=key, timeout_seconds=timeout_seconds)
+
+
+def vision_config_from_model(config: ModelConfig | None) -> VisionConfig | None:
+    if config is None:
+        return None
+    admin = load_admin_config()
+    client = create_model_client(config, network=admin.network, credential_rules=admin.model_credentials)
+    return VisionConfig(config.model, config.base_url, None, config.timeout, client)
 
 
 def _image_mime(data: bytes) -> str | None:
@@ -299,3 +313,35 @@ def analyze_image(
     if len(content) > MAX_ANSWER_CHARS:
         raise WorkspaceError("Vision response exceeds the text limit.")
     return content
+
+
+async def analyze_image_with_model(
+    workspace: Workspace, path: str, question: str, vision: VisionConfig,
+    *, context: str | None = None, context_path: str | None = None,
+) -> str:
+    """Use the shared model adapter for configured Vision, with no tool access."""
+    if vision.client is None:
+        raise WorkspaceError("Vision model not configured.")
+    if not isinstance(question, str) or not question.strip() or len(question) > MAX_QUESTION_CHARS:
+        raise WorkspaceError(f"question muss 1 bis {MAX_QUESTION_CHARS} Zeichen enthalten.")
+    reference_context = _build_reference_context(workspace, context=context, context_path=context_path)
+    mime, data = _read_image(workspace, path)
+    prompt = question if reference_context is None else question + "\n\n" + reference_context
+    try:
+        # A fresh adapter per call avoids carrying a previous image task's
+        # context-limit state into an independent image analysis.
+        from cli_agent.state.sub_runs import _isolated_sub_run_client
+        client = _isolated_sub_run_client(vision.client)
+        response = await client.chat(
+            messages=[{"role": "user", "content": prompt,
+                       "images": [{"mime_type": mime, "data": base64.b64encode(data).decode("ascii")}]}],
+            tools=[],
+        )
+    except (ModelRequestError, RuntimeError):
+        # Never pass provider-controlled error bodies (potential image data)
+        # back through MCP or normal tool logs.
+        raise WorkspaceError("Vision model request failed; check model capabilities, configuration or connectivity.") from None
+    answer = response.get("content") if isinstance(response, dict) else None
+    if not isinstance(answer, str) or not answer.strip() or len(answer) > MAX_ANSWER_CHARS:
+        raise WorkspaceError("Vision model returned no usable text or exceeded the text limit.")
+    return answer

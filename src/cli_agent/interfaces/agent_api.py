@@ -1,6 +1,8 @@
 """Local authenticated HTTP and AG-UI routes; session lifecycle lives separately."""
 from __future__ import annotations
 
+from cli_agent.settings.config import vision_agent_options
+
 import argparse
 import asyncio
 import json
@@ -38,7 +40,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
             await service.shutdown()
 
     @asynccontextmanager
-    async def checked_json(request: Request):
+    async def checked_json(request: Request, *, max_bytes: int = MAX_JSON_BYTES):
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise ValueError("Content-Type application/json erforderlich.")
         declared_length = request.headers.get("content-length")
@@ -49,7 +51,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
                 raise ValueError("Invalid Content-Length header.") from exc
             if length < 0:
                 raise ValueError("Invalid Content-Length header.")
-            if length > MAX_JSON_BYTES:
+            if length > max_bytes:
                 raise ValueError("JSON request is too large.")
 
         # Content-Length is optional (for example with chunked encoding), and
@@ -59,7 +61,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
         total_bytes = 0
         async for chunk in request.stream():
             total_bytes += len(chunk)
-            if total_bytes > MAX_JSON_BYTES:
+            if total_bytes > max_bytes:
                 raise ValueError("JSON request is too large.")
             chunks.append(chunk)
         raw = b"".join(chunks)
@@ -263,6 +265,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
         )
         agent = ContextFileCliAgent(
             workspace, model_client, config.mcp_servers,
+            **vision_agent_options(config),
             logging_config=config.logging,
             agent_timezone=config.agent.timezone,
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
@@ -303,7 +306,8 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
 
     from cli_agent.interfaces.session_persistence import SessionPersistence
     return AgentApiService(factory, approval_workspace=approval_workspace,
-                           session_storage=SessionPersistence(workspace))
+                           session_storage=SessionPersistence(workspace),
+                           vision_enabled=bool(getattr(getattr(config, "vision", None), "enabled", False)))
 
 
 def main() -> None:

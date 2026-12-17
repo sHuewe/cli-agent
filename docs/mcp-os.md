@@ -57,24 +57,29 @@ Available only with write access:
 
 ## Optional image analysis (Vision)
 
-The built-in OS MCP may also offer `analyze_image(path, question, context=None, context_path=None) -> str`. The agent chooses the question and receives a text answer from a multimodal model. The tool is available **only if** `VISION_MODEL` is defined in the environment of the started cli-agent process.
+The built-in OS MCP offers `analyze_image(path, question, context=None, context_path=None) -> str` when image support is enabled and workspace OS access is granted. The agent chooses the question and receives a text answer from a multimodal model.
 
-Example using OpenRouter (PowerShell):
+Use the same model configuration as the agent:
 
-```powershell
-$env:VISION_MODEL = "z-ai/glm-5.3-flash"
-$env:VISION_BASE_URL = "https://openrouter.ai/api/v1"
-$env:VISION_TIMEOUT = "300"
-$env:VISION_API_KEY_ENV = "OPENROUTER_API_KEY"
-$env:OPENROUTER_API_KEY = "<TOKEN>"
-cli-agent --with-os-read
+```toml
+[model]
+provider = "openai"
+model = "your-multimodal-model"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+timeout = 120
+
+[vision]
+enabled = true
+# model = "your-specialized-vision-model" # optional
+# timeout = 300
 ```
 
-`VISION_API_KEY_ENV` names the credential environment variable (default `VISION_API_KEY`). For OpenRouter, `openrouter.ai` must be permitted in `network.model_allowed_hosts`, and this credential variable must be allowed for the host and `openai` provider by `[[model.credentials]].allowed_api_key_envs` in **admin configuration**. Without `VISION_BASE_URL`, the OpenRouter API is the default. Local OpenAI-compatible endpoints may be configured without credentials.
+All omitted Vision model fields inherit the effective main model configuration, including CLI/SDK model overrides. An optional Vision model override applies only to `os__analyze_image`, not to native image attachments in chat. Both OpenAI-compatible and Ollama endpoints are supported. Changing the provider requires an explicit `vision.base_url`. The usual admin model-host allowlist, TLS rules and credential environment-variable policy apply. The actual API key remains in the selected environment variable, not in TOML. No additional Vision-specific credential is required when the endpoint and credentials are shared.
 
-`VISION_TIMEOUT` sets the HTTP inactivity timeout in seconds for Vision requests (default: **300**; valid integers: **1–540**). It is inherited by the built-in OS MCP process from the agent process, independently of the main model timeout. The upper bound leaves room under the agent's 600-second outer MCP tool deadline. As an HTTPX inactivity timeout, it is not a strict end-to-end request deadline. Set the environment variable before starting `cli-agent` or `cli-agent-api` and restart the agent after changing it. Invalid values fail Vision initialization rather than silently falling back to the default.
+`vision.enabled = false` removes the built-in image tool and rejects native image input, even when old `VISION_*` environment variables are set. Without a `[vision]` section, the old `VISION_MODEL`, `VISION_BASE_URL`, `VISION_TIMEOUT` and `VISION_API_KEY_ENV` settings remain supported for the workspace tool only. They are deprecated; prefer the TOML configuration. A timeout override is an HTTP inactivity timeout (up to 540 seconds), not the separate outer MCP deadline. Restart sessions after changing configuration.
 
-Vision tool failures classify timeouts, connection/transport errors, malformed JSON, unexpected response schemas, and selected HTTP statuses. Errors returned to the agent omit the model name, URL, tokens, provider response body, and low-level exception text. The agent should not assume that retrying with different wording will fix a transport failure.
+The configured Vision model uses the shared ModelClient and returns a bounded textual answer or a sanitized error; provider response bodies and raw image data are not included in error messages.
 
 **The call always requires separate tool approval, even with `--with-os-read`.** Approving permits the image content and freely formulated question to be sent to the configured model server. Unlike `read_file`, image bytes do not enter the main agent's textual context. `--approve-tool os__analyze_image` explicitly preapproves it for the current process.
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any
+from cli_agent.models.image_input import ImageAttachment, normalize_images, user_message, validate_history_images
 
 AG_UI_VERSION = "1.0"
 MAX_AG_UI_MESSAGES = 512
@@ -24,6 +25,7 @@ class AgUiInput:
     tools: list[dict[str, Any]]
     context: list[dict[str, Any]]
     state: Any
+    images: tuple[ImageAttachment, ...] = ()
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -35,14 +37,36 @@ def _message_text(message: dict[str, Any]) -> str:
         for part in content:
             if not isinstance(part, dict):
                 raise ValueError("Invalid message content.")
-            # Unsupported image/audio/document/video input is skipped rather
-            # than treated as executable text or used as system instructions.
+            # Only text contributes to the text prompt; inline images are
+            # validated and processed separately. Other modalities are ignored.
             if part.get("type") == "text":
                 if not isinstance(part.get("text"), str):
                     raise ValueError("Invalid text part.")
                 parts.append(part["text"])
         return "\n".join(parts)
     raise ValueError("Invalid message content.")
+
+
+def message_images(message: dict[str, Any]) -> tuple[ImageAttachment, ...]:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ()
+    images = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "image":
+            continue
+        source = part.get("source")
+        # Never fetch remote URLs or resolve file references. Older clients
+        # may supply unsupported parts alongside plain text.
+        if not isinstance(source, dict) or source.get("type") != "data":
+            continue
+        if len(images) >= 4:
+            raise ValueError("At most four images per message are supported.")
+        images.append(ImageAttachment.from_message_part(
+            {"mime_type": source.get("mimeType"), "data": source.get("value")}
+        ))
+    normalize_images(images)
+    return tuple(images)
 
 
 def parse_run_input(body: dict[str, Any]) -> AgUiInput:
@@ -62,6 +86,7 @@ def parse_run_input(body: dict[str, Any]) -> AgUiInput:
     if not isinstance(messages, list) or len(messages) > MAX_AG_UI_MESSAGES:
         raise ValueError("messages muss eine begrenzte Nachrichtenliste sein.")
     normalized = []
+    image_history = []
     for message in messages:
         if not isinstance(message, dict) or message.get("role") not in {
             "user", "assistant", "system", "developer", "tool", "activity", "reasoning"
@@ -88,9 +113,11 @@ def parse_run_input(body: dict[str, Any]) -> AgUiInput:
             if "content" not in message:
                 raise ValueError("Benutzernachricht ohne Inhalt.")
             text = _message_text(message)
+            image_history.append(user_message(text, normalize_images(message_images(message))))
             if len(text.encode("utf-8")) > MAX_AG_UI_TEXT_BYTES:
                 raise ValueError("Message is too large.")
         normalized.append(message)
+    validate_history_images(image_history, enabled=True)
     resume = body.get("resume", [])
     if not isinstance(resume, list):
         raise ValueError("resume muss eine Liste sein.")
@@ -113,16 +140,18 @@ def parse_run_input(body: dict[str, Any]) -> AgUiInput:
     if "state" in body and body["state"] is None:
         raise ValueError("state darf nicht null sein.")
     prompt = ""
+    images = ()
     for message in reversed(normalized):
         if message["role"] == "user":
             prompt = _message_text(message)
+            images = message_images(message)
             break
     if len(prompt.encode("utf-8")) > MAX_AG_UI_TEXT_BYTES:
         raise ValueError("Prompt is too large.")
     return AgUiInput(
         thread_id=thread_id, run_id=run_id, prompt=prompt,
         messages=normalized, resume=resume, tools=tools,
-        context=context, state=body.get("state", {}),
+        context=context, state=body.get("state", {}), images=images,
     )
 
 

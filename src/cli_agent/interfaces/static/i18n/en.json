@@ -127,5 +127,11 @@
   "saved.save": "Save",
   "saved.load": "Load",
   "saved.delete": "Delete",
-  "saved.confirmDelete": "Permanently delete this saved session?"
+  "saved.confirmDelete": "Permanently delete this saved session?",
+  "composer.attachImages": "Attach images",
+  "composer.attachedImage": "Attached image",
+  "composer.removeImage": "Remove",
+  "composer.imageLimit": "Attach up to four images per message.",
+  "composer.imageFormat": "Only PNG and JPEG images up to 4 MiB are supported.",
+  "composer.imageHistoryLimit": "Image history exceeds 8 MiB. Reset history or start a new session."
 }

@@ -150,7 +150,7 @@ def history_for_model(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Lossless text/function-call history for the existing LLM adapter.
 
     Untrusted system/developer messages are NOT promoted into cli-agent's
-    system prompt. Rich content parts unsupported by the model are ignored.
+    system prompt. Inline user images are preserved; other rich parts are ignored.
     """
     history: list[dict[str, Any]] = []
     for message in messages:
@@ -163,7 +163,9 @@ def history_for_model(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     if isinstance(part, dict) and part.get("type") == "text"
                     and isinstance(part.get("text"), str)
                 )
-            history.append({"role": "user", "content": content})
+            from cli_agent.interfaces.ag_ui_protocol import message_images
+            from cli_agent.models.image_input import user_message, normalize_images
+            history.append(user_message(content, normalize_images(message_images(message))))
         elif role == "assistant":
             value: dict[str, Any] = {"role": "assistant", "content": message.get("content") or ""}
             calls = message.get("toolCalls")
