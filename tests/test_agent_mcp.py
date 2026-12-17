@@ -548,7 +548,7 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
             await agent._connect_server(
                 stack, McpServerConfig(name="os", command="unused", built_in=True),
             )
-            assert json.loads(captured[-1]["CLI_AGENT_VISION_CONFIG"])["model"] == "configured"
+            assert json.loads(captured[-1]["CLI_AGENT_VISION_CONFIG"])["model_config"]["model"] == "configured"
             assert "VISION_MODEL" not in captured[-1]
 
 

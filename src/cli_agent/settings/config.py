@@ -120,7 +120,7 @@ class VisionSettings:
         if not math.isfinite(config.timeout) or not 0 < config.timeout <= 540:
             raise ValueError("vision.timeout must be between 0 and 540 seconds.")
         if config.api_key_env and (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", config.api_key_env)
-                                   or config.api_key_env == "CLI_AGENT_VISION_CONFIG"):
+                                   or config.api_key_env.casefold() == "cli_agent_vision_config"):
             raise ValueError("vision.api_key_env must be an environment variable name.")
         if config.provider != main.provider and "base_url" not in self.overrides:
             raise ValueError("vision.base_url is required when changing provider.")

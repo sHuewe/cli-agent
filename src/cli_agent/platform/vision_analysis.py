@@ -15,8 +15,10 @@ import httpx
 from cli_agent.models.model_factory import _validate_api_key_env, create_model_client
 from cli_agent.models.model import ModelClient, ModelRequestError
 from cli_agent.platform.workspace_core import WorkspaceError
-from cli_agent.security.network_policy import LOCAL_HOSTS, validate_http_url
-from cli_agent.settings.admin_config import load_admin_config
+from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig, validate_http_url
+from cli_agent.settings.admin_config import (
+    ModelCredentialRule, _host_list, _model_credential_rule, _parse_tls_trust, load_admin_config,
+)
 from cli_agent.settings.config import ModelConfig, _model_config
 
 if TYPE_CHECKING:
@@ -49,7 +51,24 @@ def vision_config_from_environment() -> VisionConfig | None:
     raw_config = os.getenv("CLI_AGENT_VISION_CONFIG")
     if raw_config is not None:
         values = json.loads(raw_config)
-        return vision_config_from_model(_model_config(values)) if values is not None else None
+        if values is None:
+            return None
+        # The built-in parent process supplies only the effective model policy.
+        # Do not reload the machine policy over an SDK instance's permissions.
+        if not isinstance(values, dict) or set(values) != {
+            "model_config", "model_allowed_hosts", "model_credentials", "tls_trust",
+        }:
+            raise ValueError("Invalid internal Vision configuration.")
+        hosts = _host_list(values, "model_allowed_hosts", ())
+        network = NetworkConfig(
+            model_allowed_hosts=hosts,
+            tls_trust=_parse_tls_trust(values["tls_trust"], hosts),
+        )
+        rules = tuple(_model_credential_rule(rule, index)
+                      for index, rule in enumerate(values["model_credentials"]))
+        return vision_config_from_model(
+            _model_config(values["model_config"]), network=network, credential_rules=rules,
+        )
     model = os.getenv("VISION_MODEL", "").strip()
     if not model:
         return None
@@ -91,11 +110,19 @@ def vision_config_from_environment() -> VisionConfig | None:
     return VisionConfig(model=model, base_url=base_url, api_key=key, timeout_seconds=timeout_seconds)
 
 
-def vision_config_from_model(config: ModelConfig | None) -> VisionConfig | None:
+def vision_config_from_model(
+    config: ModelConfig | None,
+    *,
+    network: NetworkConfig | None = None,
+    credential_rules: tuple[ModelCredentialRule, ...] = (),
+) -> VisionConfig | None:
     if config is None:
         return None
-    admin = load_admin_config()
-    client = create_model_client(config, network=admin.network, credential_rules=admin.model_credentials)
+    if network is None:
+        # Standalone OS server only; parent-managed calls pass their policy.
+        admin = load_admin_config()
+        network, credential_rules = admin.network, admin.model_credentials
+    client = create_model_client(config, network=network, credential_rules=credential_rules)
     return VisionConfig(config.model, config.base_url, None, config.timeout, client)
 
 

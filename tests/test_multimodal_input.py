@@ -14,7 +14,7 @@ from cli_agent.interfaces.ag_ui_protocol import parse_run_input
 from cli_agent.interfaces.ag_ui_frontend_tools import history_for_model
 from cli_agent.interfaces.session_persistence import SessionPersistence
 from cli_agent.models.image_input import (
-    ImageAttachment, normalize_images, user_message, validate_history_images,
+    ImageAttachment, MAX_IMAGE_BYTES, normalize_images, user_message, validate_history_images,
     redact_image_messages,
 )
 from cli_agent.models.openai_client import OpenAIClient
@@ -63,6 +63,7 @@ def test_vision_configuration_inherits_effective_model_and_can_disable(tmp_path,
     "enabled=1", "unknown=true", 'enabled=true\nprovider="wrong"',
     'enabled=true\nprovider="openai"', 'enabled=true\ntimeout=0',
     'enabled=true\napi_key_env="CLI_AGENT_VISION_CONFIG"',
+    'enabled=true\napi_key_env="cli_agent_vision_config"',
 ])
 def test_invalid_vision_settings(tmp_path, section):
     path = tmp_path / "config.toml"
@@ -205,19 +206,36 @@ async def test_agui_image_api_and_capability(tmp_path, enabled):
         await service.shutdown()
 
 
-def test_snapshot_round_trip_images(tmp_path):
-    message = user_message("Question", normalize_images([image()]))
+@pytest.mark.parametrize("at_history_limit", [False, True])
+def test_snapshot_round_trip_images(tmp_path, at_history_limit):
+    attachments = [image()] if not at_history_limit else [
+        ImageAttachment("image/png", PNG.ljust(MAX_IMAGE_BYTES, b"a")),
+        ImageAttachment("image/jpeg", JPEG.ljust(MAX_IMAGE_BYTES, b"b")),
+    ]
+    parts = normalize_images(attachments)
+    message = user_message("Question", parts)
     agui = {"role": "user", "id": "m", "content": [
-        {"type": "text", "text": "Question"}, image_part()
+        {"type": "text", "text": "Question"},
+        *({"type": "image", "source": {"type": "data", "mimeType": part["mime_type"],
+                                       "value": part["data"]}} for part in parts),
     ]}
+    state = EvidenceState()
+    if at_history_limit:
+        # A normal persisted source also needs room outside the image budget.
+        state.tool_results["call-1"] = {"source_ref": "S1"}
+        state.source_payloads["call-1"] = "x" * (16 * 1024 * 1024)
+        state.evidences["e1"] = {"id": "e1", "tool_calls": [{"call_id": "call-1"}]}
     session = SimpleNamespace(_busy=False, _closed=False, _pending_interrupt=None,
-        agent=SimpleNamespace(history=[message], _evidence_state=EvidenceState()),
+        agent=SimpleNamespace(history=[message], _evidence_state=state),
         ui_messages=[message], agui_messages=[agui])
     store = SessionPersistence(tmp_path)
-    restored = store.load(store.save(session, "Images")["id"])
+    saved = store.save(session, "Images")
+    assert store.list()[0]["id"] == saved["id"]
+    restored = store.load(saved["id"])
     assert restored["history"] == [message]
     assert restored["ui_messages"] == [message]
     assert restored["agui_messages"] == [agui]
+    assert restored["evidence"].source_payloads == state.source_payloads
 
 
 @pytest.mark.asyncio
@@ -352,3 +370,57 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy_source", ["python", "file"])
+async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypatch, policy_source):
+    """The actual OS subprocess must not fall back to the machine admin file."""
+    from cli_agent.sdk import AgentBuilder
+    from cli_agent.settings.admin_config import ModelCredentialRule
+
+    monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
+    builder = AgentBuilder().with_project_config(
+        workspace=tmp_path, workspace_access="read", vision={
+            "enabled": True, "provider": "openai", "model": "vision",
+            "base_url": "https://vision.example.invalid/v1", "api_key_env": "SDK_VISION_TEST_KEY",
+        },
+    )
+    if policy_source == "python":
+        builder.with_admin_config(
+            model_allowed_hosts=["localhost", "vision.example.invalid"],
+            model_credentials=[ModelCredentialRule("openai", "vision.example.invalid", ("SDK_VISION_TEST_KEY",))],
+        )
+    else:
+        path = tmp_path / "admin-policy.toml"
+        path.write_text(
+            '[network]\nmodel_allowed_hosts=["localhost", "vision.example.invalid"]\n'
+            '[[model.credentials]]\nprovider="openai"\nhost="vision.example.invalid"\n'
+            'allowed_api_key_envs=["SDK_VISION_TEST_KEY"]\n', encoding="utf-8",
+        )
+        builder.with_admin_config(path=path)
+    async with builder.build() as agent:
+        # Registration initializes the adapter but makes no external request.
+        assert "os__analyze_image" in {tool.name for tool in await agent.list_tools()}
+
+
+@pytest.mark.parametrize("allowed_hosts,allowed_credentials,error", [
+    (["localhost"], ["SDK_VISION_TEST_KEY"], ValueError),
+    (["vision.example.invalid"], ["OTHER_KEY"], PermissionError),
+])
+def test_subprocess_vision_policy_still_checks_host_and_credential(
+    monkeypatch, allowed_hosts, allowed_credentials, error,
+):
+    monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
+    monkeypatch.setenv("CLI_AGENT_VISION_CONFIG", json.dumps({
+        "model_config": {
+            "provider": "openai", "model": "vision",
+            "base_url": "https://vision.example.invalid/v1", "api_key_env": "SDK_VISION_TEST_KEY",
+        },
+        "model_allowed_hosts": allowed_hosts,
+        "model_credentials": [{"provider": "openai", "host": "vision.example.invalid",
+                               "allowed_api_key_envs": allowed_credentials}],
+        "tls_trust": [],
+    }))
+    with pytest.raises(error):
+        vision_analysis.vision_config_from_environment()

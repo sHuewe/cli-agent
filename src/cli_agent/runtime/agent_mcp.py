@@ -490,11 +490,40 @@ class McpLifecycleMixin:
                 from dataclasses import asdict
                 from cli_agent.models.model_factory import _validate_api_key_env
                 vision = getattr(self, "_vision_model_config", None)
-                environment["CLI_AGENT_VISION_CONFIG"] = json.dumps(asdict(vision) if vision is not None else None)
+                environment["CLI_AGENT_VISION_CONFIG"] = "null"
                 if vision is not None:
+                    from urllib.parse import urlsplit
+
                     validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
                     if vision.provider == "openai":
                         _validate_api_key_env(vision, self._model_credential_rules)
+                    # Pass the effective, already validated admin policy, scoped
+                    # to the selected model host. SDK policy may be instance-local.
+                    hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
+                    tls_trust = []
+                    for rule in self.network.tls_trust:
+                        if rule.host != hostname:
+                            continue
+                        # Preserve the parent's CA snapshot, not a potentially
+                        # changed source file. Do not put PEM bytes in the env.
+                        directory = stack.enter_context(
+                            tempfile.TemporaryDirectory(prefix="cli-agent-vision-tls-")
+                        )
+                        ca_file = Path(directory) / "ca.pem"
+                        ca_file.write_text(rule.ca_pem, encoding="ascii")
+                        tls_trust.append({
+                            "host": hostname, "ca_file": str(ca_file),
+                            "include_default_cas": rule.include_default_cas,
+                        })
+                    environment["CLI_AGENT_VISION_CONFIG"] = json.dumps({
+                        "model_config": asdict(vision),
+                        "model_allowed_hosts": [hostname],
+                        "model_credentials": [
+                            asdict(rule) for rule in self._model_credential_rules
+                            if rule.provider == vision.provider and rule.host == hostname
+                        ],
+                        "tls_trust": tls_trust,
+                    })
                     if vision.provider == "openai" and vision.api_key_env:
                         credential = os.environ.get(vision.api_key_env)
                         if not credential:

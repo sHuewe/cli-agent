@@ -22,7 +22,11 @@ from cli_agent.security.filesystem_security import (
 from cli_agent.state.evidence_state import EvidenceState
 
 SCHEMA_VERSION = 1
-MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+# Three transcripts may each retain 8 MiB of decoded images. Their Base64
+# representations consume just over 32 MiB combined (including padding).
+# Preserve the previous 32 MiB headroom for dialogue/evidence and allow
+# another MiB for image representation overhead.
+MAX_SNAPSHOT_BYTES = 65 * 1024 * 1024
 MAX_SAVED_SESSIONS = 200
 MAX_NAME_LENGTH = 120
 _SNAPSHOT_ID = re.compile(r"[a-f0-9]{32}\Z")
@@ -265,7 +269,7 @@ class SessionPersistence:
         }
         raw = json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(raw) > MAX_SNAPSHOT_BYTES:
-            raise ValueError("Session snapshot exceeds 32 MiB.")
+            raise ValueError(f"Session snapshot exceeds {MAX_SNAPSHOT_BYTES // (1024 * 1024)} MiB.")
         path = self._file(snapshot_id, create=True)
         if path.exists() or path.is_symlink():
             if path_entry_is_symlink_or_reparse(path) or regular_file_has_multiple_links(path):
