@@ -206,6 +206,59 @@ async def test_agui_image_api_and_capability(tmp_path, enabled):
         await service.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_display_history_preserves_images_at_decoded_budget(tmp_path):
+    """Two separately padded 4 MiB attachments fit, including after reload."""
+    attachments = (
+        ImageAttachment("image/png", PNG.ljust(MAX_IMAGE_BYTES, b"a")),
+        ImageAttachment("image/jpeg", JPEG.ljust(MAX_IMAGE_BYTES, b"b")),
+    )
+    store = SessionPersistence(tmp_path)
+    service = AgentApiService(
+        lambda session: CliAgent(tmp_path, Model(), (), vision_enabled=True, evidence_enabled=False),
+        session_storage=store, vision_enabled=True,
+    )
+    headers = {"Authorization": f"Bearer {service.token}", "Accept": "text/event-stream"}
+    messages = []
+    expected = []
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(service)),
+            base_url="http://127.0.0.1", headers=headers,
+        ) as client:
+            for index, attachment in enumerate(attachments):
+                prompt = f"Question {index}"
+                part = attachment.to_message_part()
+                messages.append({"id": f"user-{index}", "role": "user", "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image", "source": {"type": "data", "mimeType": part["mime_type"],
+                                                 "value": part["data"]}},
+                ]})
+                response = await client.post("/ag-ui", json={
+                    "threadId": "thread", "runId": f"run-{index}", "messages": messages,
+                })
+                assert response.status_code == 200 and "RUN_FINISHED" in response.text
+                session = service.sessions[service._agui_threads["thread"]]
+                messages = list(session.agui_messages)
+                expected.extend([user_message(prompt, [part]),
+                                 {"role": "assistant", "content": "answer"}])
+        assert session.ui_messages == expected
+        saved = store.save(session, "Full image budget")
+        restored = await service.restore_saved_session(saved["id"])
+        assert restored.ui_messages == expected
+        assert restored.agent.history == expected
+        # The display transcript can outlive a compacted model transcript:
+        # only when genuinely above the decoded budget drop old images,
+        # retaining the textual conversation and the more recent attachments.
+        restored._remember("user", "New question", images=(image(),))
+        assert restored.ui_messages[0] == {"role": "user", "content": "Question 0"}
+        assert restored.ui_messages[1:4] == expected[1:4]
+        assert restored.ui_messages[-1] == user_message("New question", normalize_images([image()]))
+        validate_history_images(restored.ui_messages, enabled=True)
+    finally:
+        await service.shutdown()
+
+
 @pytest.mark.parametrize("at_history_limit", [False, True])
 def test_snapshot_round_trip_images(tmp_path, at_history_limit):
     attachments = [image()] if not at_history_limit else [

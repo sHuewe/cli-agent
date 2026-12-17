@@ -445,14 +445,17 @@ class AgentSession:
             del self.ui_messages[:-200]
         # The display transcript outlives the compacted model transcript.
         # Bound its image bytes independently (keep text of older turns).
-        total_chars = 0
+        total_bytes = 0
         for message in reversed(self.ui_messages):
             parts = message.get("images", [])
-            part_chars = sum(len(part["data"]) for part in parts)
-            if total_chars + part_chars > 4 * ((MAX_IMAGE_HISTORY_BYTES + 2) // 3):
+            # These Base64 payloads have been normalized or validated on restore.
+            # Count decoded bytes per image, ignoring its own padding, without
+            # decoding the image again just to compute its size.
+            part_bytes = sum(len(part["data"].rstrip("=")) * 3 // 4 for part in parts)
+            if total_bytes + part_bytes > MAX_IMAGE_HISTORY_BYTES:
                 message.pop("images", None)
             else:
-                total_chars += part_chars
+                total_bytes += part_bytes
 
     def _replay_capacity(self) -> int:
         """Ensure a run's replay buffer covers configured tool-call budgets.
