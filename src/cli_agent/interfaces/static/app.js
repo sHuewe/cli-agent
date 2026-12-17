@@ -80,7 +80,12 @@
       if (files.length + selectedImages.length > 4) throw new Error(t("composer.imageLimit"));
       const previous = aguiMessages.flatMap(message => Array.isArray(message.content)
         ? message.content.filter(part => part.type === "image" && part.source?.type === "data") : []);
-      let bytes = previous.reduce((total, part) => total + Math.floor(part.source.value.length * 3 / 4), 0);
+      // Like the server, count the decoded bytes of each Base64 payload,
+      // excluding its own padding. Do not decode the images again.
+      let bytes = previous.reduce((total, part) => {
+        const unpaddedLength = part.source.value.replace(/=+$/, "").length;
+        return total + Math.floor(unpaddedLength * 3 / 4);
+      }, 0);
       bytes += selectedImages.reduce((total, part) => total + part.size, 0);
       const attachments = [];
       for (const file of files) {
