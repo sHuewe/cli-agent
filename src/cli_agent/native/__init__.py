@@ -24,6 +24,8 @@ default, admin approval, resource limits and deterministic cleanup.
 Sub-PR 12 adds native SubAgents with bounded delegation. Children get
 only their own tools and skills; no recursive delegation or privilege
 inheritance. A2A only to approved peers.
+Sub-PR 13 adds public interface parity checks. Legacy tool aliases are
+rejected; approval, flow, telemetry and context contracts are preserved.
 """
 
 from .factory import AgentFactory, DefaultRunContext, RunContext, create_poc_agent
@@ -34,6 +36,7 @@ from .image_evidence import EvidenceValidation, EvidenceValidationPhase, ImageEx
 from .knowledge import KnowledgePolicy, KnowledgeRunResult, KnowledgeSelection, NativeKnowledgeAgent, selection_schema
 from .planning import NativePlanningPhase, PhaseBudget, PhaseSequence, PlanningPhaseResult
 from .sandbox import SandboxExecution, SandboxPolicy, create_sandbox_execution
+from .interface_parity import InterfaceParity, NATIVE_TOOL_CATALOG, ParityReport
 from .subagents import DelegationBudget, EvidenceHandoff, NativeSubAgents, SubAgentSpec
 from .skills import NativeSkills, SkillBinding, SkillSelection
 from .toolsets import (
@@ -81,4 +84,7 @@ __all__ = [
     "EvidenceHandoff",
     "NativeSubAgents",
     "SubAgentSpec",
+    "InterfaceParity",
+    "NATIVE_TOOL_CATALOG",
+    "ParityReport",
 ]
