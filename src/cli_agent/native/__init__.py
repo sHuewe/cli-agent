@@ -9,10 +9,13 @@ Sub-PR 04 adds policy-aware native toolsets, MCP contract binding and
 approval integration.
 Sub-PR 05 adds a thin NativeMainAgent facade for session lifecycle
 (history, reset, streaming, cancellation, usage).
+Sub-PR 06 adds a workspace-scoped native FileSystem (Harness) with
+explicit tool allowlists and sensitive-file denials.
 """
 
 from .factory import AgentFactory, DefaultRunContext, RunContext, create_poc_agent
 from .models import create_native_model, create_native_vision_model, create_secure_http_client
+from .filesystem import WorkspaceFileSystemPolicy, create_workspace_filesystem
 from .main_agent import NativeMainAgent
 from .toolsets import (
     ToolPolicy,
@@ -34,4 +37,6 @@ __all__ = [
     "create_policy_aware_toolset",
     "verify_mcp_contract",
     "NativeMainAgent",
+    "WorkspaceFileSystemPolicy",
+    "create_workspace_filesystem",
 ]
