@@ -153,6 +153,11 @@ enabled = false
 # javascript = "/usr/bin/node"
 # bash = "/bin/bash"
 
+# Privileged diagnostic recording to workspace/.cli-agent/traces/.
+# Also gates legacy dump_llm_context. Never grants automatic trace activation.
+[logging]
+allow_debug_trace = false
+
 # Metadata-only security audit stream (independent of telemetry/logging).
 # Collect stderr in a protected enterprise sink; local output is not tamper-proof.
 # revision is a non-secret deployment policy identifier, not a content hash.

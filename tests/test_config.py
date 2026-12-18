@@ -53,8 +53,7 @@ enabled = true
 level = "DEBUG"
 file = "logs/agent.log"
 log_prompts = false
-log_model_messages = true
-log_tool_results = true
+debug_trace = true
 max_bytes = 1234
 backup_count = 2
 """.strip(),
@@ -63,10 +62,7 @@ backup_count = 2
     config = load_config(config_file)
     assert config.logging.level == "DEBUG"
     assert config.logging.file == (state_dir / "logs" / "agent.log").resolve()
-    assert config.logging.log_prompts is False
-    assert config.logging.log_tool_calls is False
-    assert config.logging.log_model_messages is True
-    assert config.logging.log_tool_results is True
+    assert config.logging.debug_trace is True
     assert config.logging.max_bytes == 1234
     assert config.logging.backup_count == 2
     assert config.mcp_servers == ()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import DebugTrace, trace_event
+
 from cli_agent.security.audit import record_security_event
 
 import json
@@ -166,11 +168,16 @@ class McpLifecycleMixin:
         return self
 
     async def __aexit__(self, exc_type, exc_value, traceback) -> None:
+        if exc_type is not None:
+            trace_event(self, "session.error", error_type=exc_type.__name__)
         await self.close()
 
     async def start(self) -> None:
         if self._exit_stack is not None:
             return
+        if getattr(self.logging_config, "debug_trace", False) is True:
+            self._debug_trace = DebugTrace(self.workspace_directory)
+            trace_event(self, "session.started", flow_step=getattr(self, "dump_file_prefix", None))
         stack = AsyncExitStack()
         await stack.__aenter__()
         try:
@@ -190,11 +197,13 @@ class McpLifecycleMixin:
             await discover_clients(self)
             self.history = []
             system_prompt = self._build_system_prompt()
-            if self.logging_config.log_model_messages:
-                logger.info("System prompt length=%d: %s", len(system_prompt), system_prompt)
-                logger.info("Tools: %s", json.dumps(self._model_tools(), ensure_ascii=False))
+            if getattr(self, "_debug_trace", None) is not None:
+                trace_event(self, "session.ready", system_prompt=system_prompt, tools=self._model_tools())
             self._exit_stack = stack
-        except BaseException:
+        except BaseException as exc:
+            trace_event(self, "session.start_failed", error_type=type(exc).__name__)
+            if getattr(self, "_debug_trace", None) is not None:
+                self._debug_trace.close()
             await stack.aclose()
             self._sessions.clear(); self._server_stacks.clear(); self._server_configs.clear(); self._tool_routes.clear(); self._server_tools.clear(); self._server_instructions.clear(); self._server_untrusted_instructions.clear(); self._active_servers.clear()
             if self._vector_session is not None:
@@ -407,10 +416,10 @@ class McpLifecycleMixin:
             }}
             self._knowledge_tools.append(search_tool)
             self._knowledge_routes["vector__knowledge_search"] = (session, "knowledge_search", runtime)
-        except Exception:
+        except Exception as exc:
             if config.required:
                 raise
-            logger.exception("vector_knowledge_disabled")
+            logger.warning("vector_knowledge_disabled error_type=%s", type(exc).__name__)
             self._vector_session = None
 
     def _register_knowledge_reentry_tool(self) -> None:
@@ -632,6 +641,10 @@ class McpLifecycleMixin:
         return session, initialize_result.instructions
 
     async def close(self) -> None:
+        trace = getattr(self, "_debug_trace", None)
+        if trace is not None:
+            trace_event(self, "session.closed")
+            trace.close()
         if self._exit_stack is None:
             self._result_artifacts.cleanup()
             return

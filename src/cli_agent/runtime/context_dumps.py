@@ -1,6 +1,8 @@
 """Bounded and symlink-safe LLM context dump responsibility."""
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event
+
 from cli_agent.models.image_input import redact_image_messages
 import hashlib
 import json
@@ -204,6 +206,7 @@ class ContextDumpMixin:
             )
 
     def _dump_value(self, filename: str, value: Any) -> None:
+        trace_event(self, "diagnostic.snapshot", name=filename, value=value)
         if not self.dump_llm_context:
             return
         self._write_dump_json(filename, value)

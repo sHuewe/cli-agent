@@ -8109,7 +8109,7 @@ def main() -> None:
             and active_logger.handlers
             and active_logger.isEnabledFor(logging.ERROR)
         ):
-            _flow_logger.error("flow_failed %s", details, exc_info=True)
+            _flow_logger.error("flow_failed %s error_type=%s", details, type(exc).__name__)
         if args.debug:
             traceback_text = "".join(
                 traceback.format_exception(type(exc), exc, exc.__traceback__)

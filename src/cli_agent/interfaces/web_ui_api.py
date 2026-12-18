@@ -57,6 +57,8 @@ async def run_web_ui_via_api(
     from cli_agent.interfaces.terminal_output import sanitize_terminal_text
 
     configure_logging(config.logging)
+    from cli_agent.settings.debug_policy import effective_trace_logging
+    logging_config = effective_trace_logging(config.logging, admin_config, requested=getattr(args, "debug_trace", False))
     # Use the same opt-in telemetry configuration as CLI/API sessions.
     # The worker's agent.ask() establishes its own isolated telemetry scope.
     telemetry_config = effective_telemetry(
@@ -104,7 +106,7 @@ async def run_web_ui_via_api(
         agent = ContextFileCliAgent(
             workspace, client, config.mcp_servers,
             **vision_agent_options(config),
-            logging_config=config.logging,
+            logging_config=logging_config,
             agent_timezone=config.agent.timezone,
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
             planning_enabled=config.agent.planning_enabled,

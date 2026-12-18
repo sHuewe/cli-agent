@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event
+
 from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, resolve_a2a_agents
 from cli_agent.runtime.a2a_client import A2AClient
 
@@ -210,6 +212,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._request_tool_calls = 0
         self.max_additional_knowledge_calls = max_additional_knowledge_calls
         self.logging_config = logging_config or LoggingConfig()
+        self._debug_trace = None  # Initialized by start() from effective settings.
         logger.info("evidence_validation_config enabled=%s",
                     evidence_enabled and evidence_validation_enabled)
         self.telemetry_config = TelemetryConfig()  # Set by configured entry points.
@@ -313,9 +316,9 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 structuredContent={"status": status, "knowledge": knowledge},
                 content=[], isError=False,
             )
-        except Exception:
+        except Exception as exc:
             trace_observe(self, "finish", error=True)
-            logger.exception("additional_knowledge_failed")
+            logger.warning("additional_knowledge_failed error_type=%s", type(exc).__name__)
             return SimpleNamespace(
                 structuredContent={"status": "error", "reason": "Additional Knowledge retrieval failed."},
                 content=[], isError=True,
@@ -889,6 +892,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         call_id = getattr(self, "_agui_approval_call_id", None)
         if callback is not None:
             await callback("approval_requested", {"tool": tool_name, "call_id": call_id})
+        trace_call_id = call_id or getattr(self, "_debug_approval_call_id", None)
+        trace_event(self, "approval.requested", tool=tool_name, call_id=trace_call_id, arguments=arguments)
         decision: bool | str = False
         if self.approval_callback is None:
             logger.warning("tool_call_rejected name=%s reason=approval_callback_missing", tool_name)
@@ -906,6 +911,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             approved, status = False, "denied"
             if decision is not False:
                 logger.warning("tool_call_rejected name=%s reason=invalid_approval_decision", tool_name)
+        trace_event(self, "approval.decided", tool=tool_name, call_id=trace_call_id, status=status)
         record_security_event(self, "tool_approval", status, identifier=tool_name)
         if callback is not None:
             await callback("approval_decided", {

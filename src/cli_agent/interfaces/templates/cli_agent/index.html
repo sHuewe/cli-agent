@@ -54,6 +54,7 @@
     </header>
     {% endblock header_row %}
   <main class="shell">
+    <p id="debug-trace-warning" role="status" class="meta" hidden data-i18n="debugTrace.warning">Debug trace enabled: sensitive contents are recorded locally.</p>
     {% block chat %}<section id="chat" class="chat" aria-live="polite"></section>{% endblock chat %}
     {% block commands %}
     <div id="commands"{% if not (ui.buttons.commands.tokens or ui.buttons.commands.add_web_context or ui.buttons.commands.clear_web_context or ui.buttons.commands.enable or ui.buttons.commands.disable) %} hidden{% endif %} class="commands" data-i18n-aria-label="commands.label" aria-label="Local commands">

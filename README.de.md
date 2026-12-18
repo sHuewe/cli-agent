@@ -748,15 +748,24 @@ Die Provider-Konfiguration gehört ausschließlich zur Admin-Policy; eine normal
 [logging]
 enabled = true
 level = "INFO"
-log_prompts = false
-log_tool_calls = false
-log_model_messages = false
-log_tool_results = false
+debug_trace = false
 ```
 
 `[logging].file` ist optional und wird relativ zum lokalen `cli-agent`-State-Verzeichnis aufgelöst. Absolute Pfade und `..` sind nicht zulässig. Um parallele Prozesse sauber zu trennen, ergänzt `cli-agent` die aktuelle Prozess-ID vor der Dateiendung. Beispielsweise schreibt `file = "logs/projekt-a.log"` für PID `12345` nach `<cli-agent-state>/logs/projekt-a-12345.log`. `backup_count` begrenzt zusätzlich die Anzahl abgeschlossener Prozess-Logfamilien, die neben aktuell laufenden Instanzen erhalten bleiben.
 
-`dump_llm_context = true` schreibt Diagnoseinformationen unter `<workspace>/.cli-agent/` und ist standardmäßig deaktiviert.
+Für vollständige, vertrauliche Diagnoseaufzeichnungen muss die Admin-Policy
+`[logging].allow_debug_trace = true` erlauben. Die Aktivierung erfolgt
+über `[logging].debug_trace = true` in config.toml oder
+`.cli-agent/project.toml`,
+alternativ über `--debug-trace`. Pro Agent-Session entsteht eine private
+JSONL-Datei in `<workspace>/.cli-agent/traces/`. Die Aufzeichnung bleibt
+vom Application Log und Security Audit getrennt.
+
+Die bisherige Option `dump_llm_context = true` benötigt nun dieselbe
+Admin-Freigabe. Sie schreibt weiterhin die bisherigen Diagnose-Dateien
+unter `<workspace>/.cli-agent/` (CLI/Flow). Die vier alten
+`log_*`-Inhaltslogger wurden entfernt; auf `false` gesetzte Alteinträge
+können stehen bleiben. Details: [Debug Trace](docs/debug-trace.md).
 
 ## Technischer Ablauf
 

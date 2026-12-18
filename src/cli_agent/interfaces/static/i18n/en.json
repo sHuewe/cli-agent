@@ -1,4 +1,5 @@
 {
+  "debugTrace.warning": "Debug trace enabled: sensitive contents are recorded locally in .cli-agent/traces/.",
   "systemPrompt.open": "System prompt",
   "systemPrompt.description": "Changes apply only to this session. Configuration files and history are not changed.",
   "systemPrompt.overridden": "Session override active",

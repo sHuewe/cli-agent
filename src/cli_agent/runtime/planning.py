@@ -1,6 +1,8 @@
 """Bounded, read-only adaptive preparation before the main model loop."""
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event, traced_chat
+
 import copy
 import json
 import logging
@@ -180,7 +182,7 @@ async def _planning_chat(agent: Any, messages: list[dict[str, Any]],
     await _emit(agent, "model_started", {"call_id": call_id}, model=True)
     status = "error"
     try:
-        message = await agent.model_client.chat(messages=projected, tools=tools)
+        message = await traced_chat(agent, "planning", messages=projected, tools=tools)
         log_model_call_diagnostics(agent.model_client, phase="planning")
         if not isinstance(message, dict) or message.get("role") != "assistant":
             raise ValueError("Invalid planning model response.")
@@ -199,6 +201,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
     if not isinstance(name, str) or name not in offered:
         return json.dumps({"status": "error", "reason": "Tool not offered in planning."})
     call_id = call["id"]
+    trace_event(agent, "tool.requested", phase="planning", call_id=call_id, tool=name, arguments=function.get("arguments"))
     await _emit(agent, "tool_started", {"call_id": call_id, "tool": name})
     status = "error"
     question = None
@@ -232,6 +235,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
                 raise ValueError("Invalid Knowledge response.")
             result.knowledge.append({"question": question, **copy.deepcopy(payload)})
             status = "error" if getattr(response, "isError", False) else "success"
+            trace_event(agent, "tool.result", phase="planning", call_id=call_id, tool=name, result=payload, status=status)
             return json.dumps(payload, ensure_ascii=False)
         if name not in SKILL_TOOL_NAMES:
             raise ValueError("Tool not permitted in preparation.")
@@ -239,6 +243,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
         if name != ACTIVATE_SKILL:
             result.skill_resources.append({"tool": name, "arguments": args, "content": content})
         status = "success"
+        trace_event(agent, "tool.result", phase="planning", call_id=call_id, tool=name, result=content, status=status)
         return content
     except Exception as exc:
         # Never pass arbitrary host errors/paths or untrusted exception
@@ -248,6 +253,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
                    "error_type": type(exc).__name__}
         if name == REENTRY and question is not None:
             result.knowledge.append({"question": question, **failure})
+        trace_event(agent, "tool.result", phase="planning", call_id=call_id, tool=name, result=failure, status=status)
         return json.dumps(failure)
     finally:
         await _emit(agent, "tool_finished", {"call_id": call_id, "tool": name, "status": status})

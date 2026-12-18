@@ -112,6 +112,7 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
             return JSONResponse({
                 "session_id": session_id, "lease": lease,
                 "vision_enabled": bool(getattr(session.agent, "vision_enabled", False)),
+                "debug_trace_enabled": getattr(getattr(session.agent, "logging_config", None), "debug_trace", False) is True,
                 **ui["info"], **skill_status_snapshot(session.agent),
                 "initial_messages": session.initial_messages,
                 "history": session.ui_messages,

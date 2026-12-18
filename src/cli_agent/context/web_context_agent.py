@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event
+
 from cli_agent.models.image_input import ImageAttachment
 
 import logging
@@ -180,6 +182,8 @@ class WebContextCliAgent(CliAgent):
             return await super().ask(prompt, images=images)
         stripped = prompt.strip()
         local_command = classify_local_command(stripped)
+        if local_command.is_local and local_command.command not in {"enable", "disable"}:
+            trace_event(self, "local.command", prompt=prompt)
         if local_command.is_local and local_command.error is not None:
             return local_command.error
         if local_command.command == "tokens":
@@ -196,6 +200,8 @@ class WebContextCliAgent(CliAgent):
             self._web_contexts = [existing for existing in self._web_contexts if existing.requested_url != context.requested_url]
             self._web_contexts.append(context)
             self._disabled_web_context_urls.discard(context.requested_url)
+            if getattr(self, "_debug_trace", None) is not None:
+                trace_event(self, "context.web_added", context=context.as_dict())
             logger.info(
                 "web_context_added requested_url=%s final_url=%s chars=%d truncated=%s replaced=%s",
                 redact_url_for_display(context.requested_url),
