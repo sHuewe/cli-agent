@@ -86,3 +86,28 @@ def test_no_host_execution_path() -> None:
     )
     assert not hasattr(binding, "execute")
     assert not hasattr(binding, "run_on_host")
+
+
+def test_empty_selection_is_preserved(tmp_path: Path) -> None:
+    """An empty include list must not become an unrestricted catalog."""
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# Demo\n")
+    skills = NativeSkills([tmp_path], selection=SkillSelection(include=()))
+    assert skills.activated == ()
+    assert skills.resource_count() == 0
+
+
+def test_combined_resource_limit_is_enforced(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# Demo\n")
+    selection = SkillSelection(include=("demo",), max_resources=1)
+    binding = SkillBinding(
+        skill="demo",
+        tool="run",
+        script="scripts/run.py",
+        runtime_approved=True,
+    )
+    with pytest.raises(ValueError, match="exceeds resource limit"):
+        NativeSkills([tmp_path], selection=selection, bindings=[binding])

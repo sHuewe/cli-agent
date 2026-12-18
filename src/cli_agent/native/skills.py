@@ -88,9 +88,20 @@ class NativeSkills:
         for binding in self.bindings:
             if not binding.runtime_approved:
                 raise ValueError("Unapproved skill binding rejected.")
+        # Enforce the combined resource limit at construction time.
+        combined = len(self.selection.include) + len(self.bindings)
+        if combined > self.selection.max_resources:
+            raise ValueError(
+                f"Selection plus bindings exceeds resource limit "
+                f"({combined} > {self.selection.max_resources})."
+            )
+        # Preserve an explicit empty allowlist. Passing None removes the
+        # Harness include filter and permits discovery of unselected skills.
+        # An empty tuple keeps the filter active and activates nothing.
+        include = self.selection.include if self.selection.include else ()
         self._skills = Skills(
             directories=[Path(d) for d in directories],
-            include=self.selection.include or None,
+            include=include,
             exclude=self.selection.exclude or None,
             unknown_names="error",
             missing_directories="skip",
