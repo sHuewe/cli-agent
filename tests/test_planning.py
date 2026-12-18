@@ -57,14 +57,18 @@ class SkillHarness:
         self.active = {}
         self.calls = []
 
-    def prompt_section(self, *, can_activate, can_execute_scripts):
+    def prompt_section(self, *, can_activate, can_execute_scripts, rendered_skills):
         assert can_execute_scripts is False
-        return "Active skill guidance: " + json.dumps(self.active)
+        assert set(rendered_skills) == set(self.active)
+        return "Active skill guidance: " + json.dumps(rendered_skills)
 
     def call(self, name, args):
         self.calls.append((name, args))
         if name == "agent__activate_skill":
-            self.active[args["name"]] = "Use documented prerequisites."
+            self.active[args["name"]] = (
+                f"---\nname: {args['name']}\ndescription: Documented prerequisites\n---\n"
+                "Use documented prerequisites."
+            )
             return '{"status":"active"}'
         return "Original skill resource."
 
