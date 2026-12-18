@@ -6,6 +6,7 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Added
 
+- Public interface parity: `InterfaceParity` and `NATIVE_TOOL_CATALOG` document and check the contracts that CLI, Web UI, SDK, AG-UI, A2A and Flow Runner must satisfy. Legacy `os__`/`agent__` aliases are rejected; approval, flow, telemetry and context invariants are preserved. No UI or API redesign.
 - Native SubAgents: `NativeSubAgents` and `SubAgentSpec` provide bounded delegation. Children receive only their own tools and skills; recursive delegation and privilege inheritance are rejected. A2A delegation is limited to approved peers. Evidence is handed off by identifier only.
 - Native sandbox policy: `SandboxPolicy` and `create_sandbox_execution` enforce admin approval, pinned image ID, offline default, safe import/export paths, resource limits and deterministic cleanup. No host fallback and no model-controlled options.
 - Native Skills: `NativeSkills`, `SkillSelection` and `SkillBinding` use the Harness Skills capability for discovery and activation. Selection per config/project/flow/sub-run, resource limits and function-like bindings are preserved. Script execution requires administrative runtime approval; no native host execution is enabled.
