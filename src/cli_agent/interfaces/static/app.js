@@ -1471,8 +1471,6 @@
       if (tokenDialog.open) tokenDialog.close();
       sessionId = response.session_id;
       visionEnabled = response.vision_enabled === true;
-      const traceWarning = document.getElementById("debug-trace-warning");
-      if (traceWarning) traceWarning.hidden = response.debug_trace_enabled !== true;
       clearImages();
       leaseToken = response.lease;
       aguiMessages = Array.isArray(response.agui_messages)

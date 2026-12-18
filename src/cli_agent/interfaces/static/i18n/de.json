@@ -1,5 +1,4 @@
 {
-  "debugTrace.warning": "Debug Trace aktiv: Vertrauliche Inhalte werden lokal in .cli-agent/traces/ gespeichert.",
   "systemPrompt.open": "Systemprompt",
   "systemPrompt.description": "Änderungen gelten nur für diese Session. Konfigurationsdateien und Verlauf bleiben unverändert.",
   "systemPrompt.overridden": "Session-Override aktiv",

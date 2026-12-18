@@ -95,7 +95,7 @@ There is no automatic upload or retention/deletion job; delete completed
 trace files manually under your organization's retention policy, and
 exclude them from backups and support bundles unless specifically approved.
 
-The CLI reports activation, and the default browser UI shows a warning.
+The CLI reports activation; the browser UI remains unchanged.
 Normal application logging can be disabled or set to DEBUG without
 changing whether a debug trace is recorded.
 
