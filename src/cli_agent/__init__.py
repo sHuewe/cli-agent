@@ -1,3 +1,3 @@
 """General local CLI agent with configurable MCP servers."""
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
