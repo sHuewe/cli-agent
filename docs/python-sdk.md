@@ -845,7 +845,7 @@ separate and unchanged.
 
 ### Image input
 
-Use a multimodal main model and enable Vision in TOML, or set
+Enable a multimodal Vision model in TOML, or set
 `vision={"enabled": True}` in `AgentBuilder.with_project_config(...)`.
 For a running SDK agent:
 
@@ -857,4 +857,4 @@ image = ImageAttachment("image/png", Path("screenshot.png").read_bytes())
 result = await agent.ask("What does this error mean?", images=[image])
 ```
 
-The caller supplies image bytes explicitly; no workspace tool or separate approval is needed for this user input. PNG/JPEG, four images per message, 4 MiB per image and 8 MiB per conversation are supported. The same image remains in history until reset. With `vision.enabled = false`, attachments are rejected and the built-in `os__analyze_image` tool is not exposed. The optional Vision model override is only for workspace image analysis. See [OS MCP Vision](mcp-os.md#optional-image-analysis-vision).
+The caller supplies image bytes explicitly; no workspace tool or separate approval is needed for this user input. PNG/JPEG, four images per message, 4 MiB per image and 8 MiB per message are supported. New attachments run a tool-free `image_extraction` phase before Planning and Main. The resulting text is retained as a reference source, not a verified evidence. Original images are kept separately in a bounded 8 MiB session archive and sent only for initial extraction, targeted re-extraction (up to three per turn), or validation of image-linked evidence. Reset clears both. With `vision.enabled = false`, attachments are rejected and `os__analyze_image` and `agent__request_image_extraction` are unavailable. The Vision model inherits the effective main configuration unless overridden; the main model can be text-only. See [OS MCP Vision](mcp-os.md#optional-image-analysis-vision).

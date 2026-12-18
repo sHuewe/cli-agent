@@ -74,7 +74,7 @@ def validate_history_images(messages: Sequence[dict[str, Any]], *, enabled: bool
         for part in parts:
             total += len(ImageAttachment.from_message_part(part).data)
             if total > MAX_IMAGE_HISTORY_BYTES:
-                raise ValueError("Image history exceeds 8 MiB; reset history or start a new session.")
+                raise ValueError("Image data exceeds 8 MiB for this request or transcript.")
 
 
 def user_message(prompt: str, images: list[dict[str, str]] | None = None) -> dict[str, Any]:

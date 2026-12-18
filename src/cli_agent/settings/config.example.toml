@@ -95,7 +95,7 @@ timeout = 120
 # An explicitly false value also disables legacy VISION_* environment settings.
 [vision]
 enabled = false
-# model = "specialized-vision-model" # only affects os__analyze_image
+# model = "specialized-vision-model" # used for image extraction, visual validation and os__analyze_image
 # timeout = 300
 # provider = "openai"
 # base_url = "https://llm.example.org/v1"

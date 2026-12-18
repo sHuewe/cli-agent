@@ -24,6 +24,8 @@ def reference_context_catalog(state: Any, payload: dict) -> list[dict]:
             result.append({"source_ref": ref, "path": path, "kind": kind})
 
     for key, value in payload.items():
+        if key == "available_image_refs":
+            continue  # Archive metadata is not evidence.
         kind = kinds.get(key, key)
         if key == "mcp_server_instructions":
             for name, instructions in value.items():
@@ -35,6 +37,9 @@ def reference_context_catalog(state: Any, payload: dict) -> list[dict]:
                     label = str(next((entry[field] for field in
                                       ("workspace_path", "requested_url", "url", "name", "description", "concept", "id", "tool")
                                       if entry.get(field)), index))
+                if key == "image_extractions":
+                    kind = "image_extraction"
+                    label = ",".join(entry["image_refs"])
                 add(kind, [key, index], entry, label)
         else:
             label = str(value.get("workspace_path", key)) if isinstance(value, dict) else key

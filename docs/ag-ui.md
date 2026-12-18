@@ -142,7 +142,7 @@ active independent sessions remain supported.
 
 ### Image attachments
 
-Enable `[vision] enabled = true` in the agent configuration. The main model must support images and any required tools. A specialized `vision.model` override is only used for the separate workspace image-analysis tool.
+Enable `[vision] enabled = true` in the agent configuration. The effective Vision model must support images. It inherits the main model settings unless overridden (e.g. `vision.model`); the main model itself can be text-only. Image attachments trigger a tool-free `image_extraction` phase before Planning (if enabled) and Main. Derived text, with stable source references, enters the reference context instead of image bytes.
 
 AG-UI user messages can carry standard inline data parts:
 
@@ -157,6 +157,6 @@ AG-UI user messages can carry standard inline data parts:
 }
 ```
 
-PNG and JPEG only, up to 4 MiB per image, four images per message and 8 MiB of decoded image data in conversation history. The AG-UI request limit for enabled Vision is 12 MiB (other requests retain their original limit). Images are transmitted to the main model with subsequent turns while in context, subject to the existing transcript limits. URL/file references are never fetched; unsupported media parts are ignored. Explicitly disabled Vision rejects inline image parts.
+PNG and JPEG only, up to 4 MiB per image, four images per message and 8 MiB of decoded image data per new message. For compatibility the same aggregate budget applies to a single incoming AG-UI history payload. Clients should send historical user messages as text after the initial turn. The AG-UI request limit for enabled Vision is 12 MiB (other requests retain their original limit). Originals are retained separately in a session-local archive of up to 8 MiB (oldest originals evicted first). Main, Planning and ordinary subsequent turns receive only text; a focused re-extraction or visual evidence validation can send selected originals to the Vision model. The archive is not a permanent record, and visual validation fails explicitly if a cited original is unavailable. URL/file references are never fetched; unsupported media parts are ignored. Explicitly disabled Vision rejects inline image parts.
 
-The web UI supports file selection, drag & drop and clipboard paste. It shows thumbnails, allows removal before sending, and retains attachments in the active conversation and explicitly saved sessions within the 65 MiB total snapshot limit (including Base64 data in the three transcripts and dialogue/evidence metadata). Reset history clears the active image context. Saved sessions can contain sensitive raw image data; treat them accordingly.
+The web UI supports file selection, drag & drop and clipboard paste. It shows thumbnails, allows removal before sending, and retains attachments in the active conversation and explicitly saved sessions within the 65 MiB total snapshot limit (including Base64 in the display transcript and separate image archive, plus dialogue/evidence metadata). Reset history clears the active image context. Saved sessions can contain sensitive raw image data; treat them accordingly.

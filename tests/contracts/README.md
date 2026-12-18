@@ -74,11 +74,10 @@ output serialization without changing the user-visible contract, adapt the
 negative scenarios or relax expected side effects, resource boundaries,
 approval decisions or public events just to make a migration pass.
 
-This baseline reflects the release branch when it was created. Inline
-images are supported but a separate image-extraction phase is not yet part
-of that baseline; no test requires raw images to persist in follow-up
-history. Add extraction-specific tests alongside that functionality before
-the migration. Optional real Chroma/RAG, real container sandbox isolation,
+This baseline now includes the separate, tool-free image-extraction phase.
+The Vision model inherits the main model unless explicitly overridden;
+planning, main and ordinary follow-up requests receive extracted text, not
+raw attachments. Optional real Chroma/RAG, real container sandbox isolation,
 remote TLS infrastructure and browser rendering continue to require their
 existing dedicated tests and integration environments. Neither line coverage
 nor a passing contract suite alone proves security equivalence. Evaluate
