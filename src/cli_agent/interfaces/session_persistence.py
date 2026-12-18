@@ -220,7 +220,10 @@ class SessionPersistence:
             entry.pop("plan_step_id", None)
         evidence._next_source_number = state["next_source_number"]
         evidence._refresh_live_tool_definition()
+        from cli_agent.runtime.image_extraction import ImageContext
+        image_context = ImageContext.from_snapshot(document.get("image_context"))
         return {
+            "image_context": image_context,
             "id": snapshot_id, "name": name,
             "history": history, "ui_messages": ui_history,
             "agui_messages": agui_history, "evidence": evidence,
@@ -267,6 +270,9 @@ class SessionPersistence:
                 },
             },
         }
+        from cli_agent.runtime.image_extraction import ImageContext
+        if isinstance(getattr(agent, "_image_context", None), ImageContext):
+            document["image_context"] = agent._image_context.snapshot()
         raw = json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(raw) > MAX_SNAPSHOT_BYTES:
             raise ValueError(f"Session snapshot exceeds {MAX_SNAPSHOT_BYTES // (1024 * 1024)} MiB.")

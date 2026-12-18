@@ -823,6 +823,7 @@ class AgentApiService:
         try:
             agent = session.agent
             agent.history[:] = restored["history"]
+            agent._image_context = restored["image_context"]
             if getattr(agent, "_evidence_enabled", True):
                 agent._evidence_state = restored["evidence"]
             # A freshly initialized agent might have performed startup

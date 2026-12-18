@@ -97,3 +97,17 @@ Its generated task is not a user source. A validator can accept explicitly
 stipulated user premises for conditional findings without independently
 verifying them, but must distinguish such premises and labeled assumptions
 from independently established facts.
+
+
+### User-attached images
+
+An opted-in Vision model extracts textual observations before Planning/Main.
+The derived `image_extraction` context sources have stable `C...` aliases;
+they are not automatically accepted findings. Main can request a targeted
+`agent__request_image_extraction` for an available original (at most three
+times per turn), and can cite either the extraction context or its tool result.
+When validation is enabled and a proposed finding cites an image extraction,
+the validator uses the effective Vision model with only the cited original(s).
+An evicted original yields `insufficient_sources`, rather than treating the
+generated description as independent verification. Other validation requests
+remain text-only. Images are untrusted source data throughout.

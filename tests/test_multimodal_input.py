@@ -131,11 +131,20 @@ async def test_real_agent_image_context_history_reset_and_disable(tmp_path):
     agent = CliAgent(tmp_path, model, (), vision_enabled=True, evidence_enabled=True)
     async with agent:
         assert await agent.ask("First", images=[image()]) == "answer"
-        assert agent.history[0]["images"] == normalize_images([image()])
-        assert any(m.get("images") for m in model.calls[-1][0])
+        assert agent.history[0] == user_message("First")
+        assert len(model.calls) == 2
+        assert model.calls[0][0][-1]["images"] == normalize_images([image()])
+        assert model.calls[0][1] == []
+        assert not any(m.get("images") for m in model.calls[-1][0])
+        assert any("image_extractions" in m.get("content", "") for m in model.calls[-1][0])
         assert await agent.ask("Follow-up") == "answer"
-        assert any(m.get("images") for m in model.calls[-1][0])
+        assert len(model.calls) == 3
+        assert not any(m.get("images") for m in model.calls[-1][0])
+        assert any("image_extractions" in m.get("content", "") for m in model.calls[-1][0])
+        assert "agent__request_image_extraction" in {t["function"]["name"] for t in agent._model_tools()}
         agent.reset_history()
+        assert not agent._image_context.images and not agent._image_context.extractions
+        assert "agent__request_image_extraction" not in {t["function"]["name"] for t in agent._model_tools()}
         assert await agent.ask("New") == "answer"
         assert not any(m.get("images") for m in model.calls[-1][0])
     disabled = CliAgent(tmp_path, Model(), (), vision_enabled=False)
@@ -143,6 +152,7 @@ async def test_real_agent_image_context_history_reset_and_disable(tmp_path):
         with pytest.raises(ValueError, match="disabled"):
             await disabled.ask("First", images=[image()])
         assert not disabled.model_client.calls
+        assert "agent__request_image_extraction" not in disabled._tool_routes
 
 
 def test_agui_inline_image_normalization_and_snapshot():
@@ -246,7 +256,9 @@ async def test_display_history_preserves_images_at_decoded_budget(tmp_path):
         saved = store.save(session, "Full image budget")
         restored = await service.restore_saved_session(saved["id"])
         assert restored.ui_messages == expected
-        assert restored.agent.history == expected
+        assert restored.agent.history == [{k: v for k, v in m.items() if k != "images"} for m in expected]
+        assert list(restored.agent._image_context.images.values()) == normalize_images(attachments)
+        assert len(restored.agent._image_context.extractions) == 2
         # The display transcript can outlive a compacted model transcript:
         # only when genuinely above the decoded budget drop old images,
         # retaining the textual conversation and the more recent attachments.
@@ -346,7 +358,10 @@ async def test_sdk_native_attachment_forwarding(tmp_path, monkeypatch):
                                                   vision={"enabled": True}).build() as agent:
         result = await agent.ask("Question", images=[image()])
         assert result.answer == "answer"
-        assert runtime.history[0]["images"] == normalize_images([image()])
+        assert runtime.history[0] == user_message("Question")
+        assert model.calls[0][0][-1]["images"] == normalize_images([image()])
+        assert not any(m.get("images") for m in model.calls[-1][0])
+        assert any(event.phase == "image_extraction" for event in result.events)
 
 
 @pytest.mark.asyncio
@@ -477,3 +492,90 @@ def test_subprocess_vision_policy_still_checks_host_and_credential(
     }))
     with pytest.raises(error):
         vision_analysis.vision_config_from_environment()
+
+
+@pytest.mark.asyncio
+async def test_image_extraction_precedes_planning_and_uses_vision_override(tmp_path, monkeypatch):
+    from cli_agent.settings.config import ModelConfig
+
+    order = []
+    vision = Model()
+    vision.model = "vision"
+    main = Model()
+
+    async def visual_chat(messages, tools, **kwargs):
+        order.append("image_extraction")
+        assert tools == []
+        assert messages[-1]["images"] == normalize_images([image()])
+        assert "Read the error" in messages[-1]["content"]
+        return {"role": "assistant", "content": "The screenshot shows ERROR 42."}
+
+    async def text_chat(messages, tools, **kwargs):
+        assert not any(m.get("images") for m in messages)
+        assert any("ERROR 42" in (m.get("content") or "") for m in messages)
+        order.append("planning" if len(order) == 1 else "main")
+        return {"role": "assistant", "content": '{"plan": null}' if len(order) == 2 else "answer"}
+
+    vision.chat = visual_chat
+    main.chat = text_chat
+    config = ModelConfig(model="vision")
+    def create(config_arg, **kwargs):
+        assert config_arg == config
+        return vision
+    monkeypatch.setattr("cli_agent.runtime.image_extraction.create_model_client", create)
+    async with CliAgent(tmp_path, main, (), planning_enabled=True,
+                        vision_enabled=True, vision_model_config=config) as agent:
+        assert await agent.ask("Read the error", images=[image()]) == "answer"
+        assert order == ["image_extraction", "planning", "main"]
+        assert agent._image_context.extractions[0]["model"] == "vision"
+        catalog = agent._evidence_state.tool_results
+        assert any(v["tool_name"] == "image_extraction" for v in catalog.values())
+
+
+@pytest.mark.asyncio
+async def test_reextraction_and_visual_validation_only_use_cited_image(tmp_path):
+    from cli_agent.runtime.image_extraction import image_reference, REQUEST_IMAGE_EXTRACTION
+    from cli_agent.state.evidence_validation import validate_operation
+    from cli_agent.state.evidence_tools import EvidenceInputError
+
+    model = Model()
+    async with CliAgent(tmp_path, model, (), vision_enabled=True,
+                        evidence_validation_enabled=True) as agent:
+        await agent.ask("First", images=[image()])
+        other = ImageAttachment("image/jpeg", JPEG)
+        await agent.ask("Second", images=[other])
+        ref = image_reference(normalize_images([image()])[0])
+        session, name, _ = agent._tool_routes[REQUEST_IMAGE_EXTRACTION]
+        result = await session.call_tool(name, {"image_ref": ref, "question": "Read the small label"})
+        assert not result.isError
+        assert model.calls[-1][0][-1]["images"] == normalize_images([image()])
+        assert result.structuredContent["source_ref"].startswith("C")
+        source_ref = result.structuredContent["source_ref"]
+        args = {"id": "finding", "type": "observation", "statement": "Image finding",
+                "source_refs": [source_ref]}
+
+        async def validate_chat(messages, tools, **kwargs):
+            assert messages[-1]["images"] == normalize_images([image()])
+            return {"content": json.dumps({"status": "supported", "reason": "checked image"})}
+
+        model.chat = validate_chat
+        assert await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        del agent._image_context.images[ref]
+        with pytest.raises(EvidenceInputError, match="image unavailable"):
+            await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        assert (await session.call_tool(name, {"image_ref": ref, "question": "Read again"})).isError
+
+
+def test_image_archive_evicts_originals_but_preserves_text_sources():
+    from cli_agent.runtime.image_extraction import ImageContext
+    archive = ImageContext()
+    first = normalize_images([ImageAttachment("image/png", PNG.ljust(MAX_IMAGE_BYTES, b"a"))])
+    second = normalize_images([ImageAttachment("image/png", PNG.ljust(MAX_IMAGE_BYTES, b"b"))])
+    third = normalize_images([ImageAttachment("image/png", PNG.ljust(MAX_IMAGE_BYTES, b"c"))])
+    refs = archive.archive(first)
+    archive.remember(refs, "First", "Visible text", "vision")
+    archive.archive(second)
+    archive.archive(third)
+    assert refs[0] not in archive.images
+    assert archive.extractions[0]["image_refs"] == refs
+    assert ImageContext.from_snapshot(archive.snapshot()).snapshot() == archive.snapshot()

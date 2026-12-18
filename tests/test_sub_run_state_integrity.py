@@ -277,22 +277,36 @@ async def test_sub_run_receives_original_user_sources_not_generated_task(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_sub_run_receives_cited_user_image(monkeypatch):
+async def test_sub_run_receives_textual_image_extraction_without_original_pixels(monkeypatch):
     from cli_agent.models.image_input import ImageAttachment, normalize_images
+    from cli_agent.runtime.image_extraction import ImageContext
+    from cli_agent.context.source_references import reference_context_catalog
 
     agent = _coordinator_with_evidence()
     parent = agent._evidence_state
     images = normalize_images([ImageAttachment("image/png", b"\x89PNG\r\n\x1a\nimage")])
-    message = parent.user_message_for_model("Current screenshot", current=True, images=images)
+    archive = ImageContext()
+    refs = archive.archive(images)
+    archive.remember(refs, "Current screenshot", "Error 42 is visible.", "vision")
+    message = parent.user_message_for_model("Current screenshot", current=True)
+
+    def reference_context(*, knowledge, source_state=None):
+        payload = archive.payload()
+        payload["context_source_refs"] = reference_context_catalog(source_state, payload)
+        return json.dumps(payload)
+
+    agent._build_reference_context_message = reference_context
 
     async def child_loop(child_agent, **kwargs):
         task = json.loads(kwargs["messages"][-1]["content"])
         assert task["user_message_sources"][0]["content"] == "Current screenshot"
-        assert task["user_message_sources"][0]["attached_image_positions"] == [1]
-        assert kwargs["messages"][-1]["images"] == images
+        assert not any(m.get("images") for m in kwargs["messages"])
+        context = json.loads(kwargs["messages"][1]["content"])
+        assert context["image_extractions"][0]["extracted_text"] == "Error 42 is visible."
+        image_source_ref = context["context_source_refs"][0]["source_ref"]
         child_agent._evidence_state.add_evidence({"id": "child", "type": "hypothesis",
                                                  "statement": "Conditional result",
-                                                 "source_refs": [parent.current_user_source_ref]})
+                                                 "source_refs": [image_source_ref]})
         return _answer("completed", ["child"])
 
     monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
