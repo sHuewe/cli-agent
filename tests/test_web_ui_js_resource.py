@@ -646,3 +646,29 @@ function historicalImage(size, index) {
         capture_output=True, timeout=20,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_legacy_custom_composer_can_omit_image_attachment_controls():
+    """Image attachments must remain optional for existing project templates."""
+    from cli_agent.interfaces.ui_templates import render_ui_template
+    from cli_agent.settings.config import UiConfig
+
+    project_template = """
+{% extends "cli_agent/index.html" %}
+{% block composer %}
+<form id="composer">
+  <textarea id="prompt" required></textarea>
+  <button id="send" type="submit">Send</button>
+  <button id="stop-run" type="button" hidden>Stop</button>
+</form>
+{% endblock composer %}
+"""
+    html = render_ui_template(UiConfig(), project_template=project_template)
+    default_html = render_ui_template(UiConfig())
+    for element_id in ("image-attachments", "image-files", "attach-images", "image-previews"):
+        assert f'id="{element_id}"' not in html
+        assert f'id="{element_id}"' in default_html
+    assert 'id="composer"' in html
+    assert 'id="prompt"' in html
+    assert 'id="send"' in html
+    assert 'id="stop-run"' in html
