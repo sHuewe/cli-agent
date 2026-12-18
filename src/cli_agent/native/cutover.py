@@ -11,21 +11,32 @@ the native catalog and the native components are authoritative.
 
 from __future__ import annotations
 
+from typing import Any
+
 from cli_agent.native.interface_parity import NATIVE_TOOL_CATALOG, InterfaceParity
 
 
 class EngineCutover:
-    """Authoritative marker that the native engine is productive.
+    """Authoritative gate for the productive native engine.
 
     Parameters
     ----------
     version:
         The release version that this cutover belongs to.
+    effective_tools:
+        Additional tool names (for example namespaced MCP tools) that are
+        valid in this configuration. Legacy aliases are never accepted,
+        even when listed here.
     """
 
-    def __init__(self, version: str = "1.2.0") -> None:
+    def __init__(
+        self,
+        version: str = "1.2.0",
+        *,
+        effective_tools: set[str] | None = None,
+    ) -> None:
         self.version = version
-        self._parity = InterfaceParity()
+        self._parity = InterfaceParity(effective_tools=effective_tools)
 
     @property
     def productive_engine(self) -> str:
@@ -79,3 +90,23 @@ def migration_notes() -> str:
         "SDK calls to the native catalog. All other public contracts "
         "(approval, flow, telemetry, context, evidence) are unchanged."
     )
+
+
+def create_productive_session(
+    *,
+    session_id: str = "session",
+    instructions: str = "You are a helpful assistant.",
+    model: str | Any = "test",
+) -> Any:
+    """Return a native session that is the productive execution path.
+
+    Public entry points that declare a productive configuration must use
+    this factory. The returned object is a NativeMainAgent backed by the
+    native AgentFactory. Legacy aliases are not accepted.
+    """
+    from cli_agent.native.factory import AgentFactory
+    from cli_agent.native.main_agent import NativeMainAgent
+
+    factory = AgentFactory(model=model)
+    agent = factory.create(instructions=instructions)
+    return NativeMainAgent(agent, session_id=session_id)

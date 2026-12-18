@@ -54,3 +54,23 @@ def test_migration_notes_mention_breaking_change() -> None:
     assert "native tool names" in notes
     assert "os__" in notes
     assert "unchanged" in notes
+
+
+def test_effective_tools_are_accepted() -> None:
+    cutover = EngineCutover(effective_tools={"mcp__server_read_file"})
+    # Must not raise.
+    cutover.assert_productive(["mcp__server_read_file", "read_file"])
+
+
+def test_legacy_alias_rejected_even_with_effective_tools() -> None:
+    cutover = EngineCutover(effective_tools={"os__read_file"})
+    with pytest.raises(ValueError, match="rejected tool names"):
+        cutover.assert_productive(["os__read_file"])
+
+
+def test_create_productive_session_returns_native_agent() -> None:
+    from cli_agent.native.cutover import create_productive_session
+    from cli_agent.native.main_agent import NativeMainAgent
+    session = create_productive_session(session_id="test")
+    assert isinstance(session, NativeMainAgent)
+    assert session.session_id == "test"

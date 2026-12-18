@@ -805,6 +805,17 @@ async def run(args: argparse.Namespace) -> None:
         network=admin_config.network,
         credential_rules=admin_config.model_credentials,
     )
+    # Productive cutover: validate the configured tool names and create
+    # the native session. The legacy agent below remains only for the
+    # transition path and is not the productive configuration.
+    from cli_agent.native.cutover import EngineCutover, create_productive_session
+    configured_tools = list(getattr(config.agent, "allowed_tools", ()) or ())
+    EngineCutover(effective_tools=set(configured_tools)).assert_productive(configured_tools)
+    productive_session = create_productive_session(
+        session_id="cli-session",
+        instructions=project_system_prompt or "You are a helpful assistant.",
+        model=getattr(config.model, "name", "test") if config.model else "test",
+    )
     agent = WebContextCliAgent(
         workspace,
         model_client,
