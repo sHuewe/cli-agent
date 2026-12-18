@@ -9,8 +9,8 @@ Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI 
 ### Added
 
 - Add admin-gated local JSONL debug traces for CLI, Web UI/API, Flow, A2A and SDK; remove content-bearing application-log switches and gate legacy context dumps.
-- Add opt-in multimodal PNG/JPEG chat attachments for Web UI, SDK and AG-UI, with provider-specific model adapters and bounded history.
-- Configure workspace Vision through `[vision]` using the main model by default; optional model overrides and explicit disable take precedence over deprecated Vision environment variables.
+- Add opt-in multimodal PNG/JPEG chat attachments for Web UI, SDK and AG-UI, with a dedicated tool-free image extraction phase before Planning/Main, stable textual evidence sources, targeted re-extraction and a bounded original-image archive outside model history.
+- Configure attachment extraction and workspace Vision through `[vision]` using the main model by default; optional model overrides and explicit disable take precedence over deprecated Vision environment variables.
 
 **Agent runtime and evidence**
 

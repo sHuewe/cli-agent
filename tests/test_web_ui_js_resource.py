@@ -547,7 +547,7 @@ function submit(value) {
     assert result.returncode == 0, result.stderr
 
 
-def test_browser_image_composer_counts_decoded_bytes_at_history_limit():
+def test_browser_image_composer_counts_new_message_bytes():
     """Execute the actual addImages handler, including its queued-file budget."""
     import shutil
     import subprocess
@@ -598,40 +598,22 @@ function historicalImage(size, index) {
 ''' + constants + handler + r'''
 (async () => {
   visionEnabled = true;
-  // Each prior turn is separately padded: cover ==, =, and no padding.
-  const priorSizes = [
-    [MAX_IMAGE_BYTES],
-    [MAX_IMAGE_BYTES - 11, 11],
-    [MAX_IMAGE_BYTES - 10, 10]
-  ];
-  for (const sizes of priorSizes) {
-    aguiMessages = sizes.map(historicalImage);
-    selectedImages = [];
-    errors.length = 0;
-    const before = renders;
-    await addImages([png(MAX_IMAGE_BYTES)]);
-    assert.deepEqual(errors, [], "exactly 8 MiB must be accepted");
-    assert.equal(selectedImages.length, 1);
-    assert.equal(selectedImages[0].size, MAX_IMAGE_BYTES);
-    assert.equal(Buffer.from(selectedImages[0].data, "base64").length, MAX_IMAGE_BYTES);
-    assert.equal(renders, before + 1);
-
-    // Selected but not yet sent files must also count towards the budget.
-    await addImages([png(8)]);
-    assert.deepEqual(errors, ["composer.imageHistoryLimit"]);
-    assert.equal(selectedImages.length, 1);
-  }
-
-  // Verify a true one-byte overflow, without a false rejection at the
-  // immediately preceding valid total.
-  aguiMessages = [historicalImage(MAX_IMAGE_BYTES - 7, 0)];
+  // Previous images must not reduce the new message budget.
+  aguiMessages = [historicalImage(MAX_IMAGE_BYTES, 0), historicalImage(MAX_IMAGE_BYTES, 1)];
+  await addImages([png(MAX_IMAGE_BYTES), png(MAX_IMAGE_BYTES)]);
+  assert.deepEqual(errors, [], "exactly 8 MiB must be accepted");
+  assert.equal(selectedImages.length, 2);
+  assert.equal(Buffer.from(selectedImages[0].data, "base64").length, MAX_IMAGE_BYTES);
+  await addImages([png(8)]);
+  assert.deepEqual(errors, ["composer.imageHistoryLimit"]);
+  assert.equal(selectedImages.length, 2);
   selectedImages = [];
   errors.length = 0;
-  await addImages([png(MAX_IMAGE_BYTES)]);
+  await addImages([png(MAX_IMAGE_BYTES), png(MAX_IMAGE_BYTES - 7)]);
   assert.deepEqual(errors, []);
   await addImages([png(8)]);
   assert.deepEqual(errors, ["composer.imageHistoryLimit"]);
-  assert.equal(selectedImages.length, 1);
+  assert.equal(selectedImages.length, 2);
 
   visionEnabled = false;
   selectedImages = [];

@@ -157,6 +157,9 @@ class ConversationMixin:
 
         trace_event(self, "history.reset")
         self.history.clear()
+        from cli_agent.runtime.image_extraction import ImageContext
+        self._image_context = ImageContext()
+        self._image_reentry_calls = 0
         self._agui_pending_original_images = []
         reset_knowledge_reentry_context(self)
         if getattr(self, "_skills", None) is not None:
@@ -183,7 +186,16 @@ class ConversationMixin:
             raise RuntimeError("Der Agent wurde noch nicht gestartet.")
 
         raw_user_message = user_message(prompt, normalize_images(images))
-        validate_history_images([*self.history, raw_user_message], enabled=getattr(self, "vision_enabled", False))
+        from cli_agent.runtime.image_extraction import ImageContext, extract_images, text_history
+        validate_history_images([raw_user_message], enabled=getattr(self, "vision_enabled", False))
+        if getattr(self, "_image_context", None) is None:
+            self._image_context = ImageContext()
+        # Migrate legacy/client-provided history without resubmitting its images.
+        if getattr(self, "vision_enabled", False):
+            for message in self.history:
+                if message.get("images"):
+                    self._image_context.archive(message["images"])
+        self.history[:] = text_history(self.history)
         trace_event(self, "user.message", message=raw_user_message, history=self.history)
         command = re.fullmatch(r"(enable|disable)\s+(\S+)", prompt.strip()) if not images else None
         if command:
@@ -227,6 +239,11 @@ class ConversationMixin:
             self._evidence_state.begin_task()
         from cli_agent.state.evidence_cleanup import reset_cleanup_tracking
         reset_cleanup_tracking(self, prompt)
+        self._image_reentry_calls = 0
+        extraction = None
+        if raw_user_message.get("images"):
+            extraction = await extract_images(self, raw_user_message["images"], prompt, dialogue=self.history)
+        raw_user_message = user_message(prompt)
         planning_handoff = None
         knowledge = None
         if getattr(self, "planning_enabled", False):
@@ -234,12 +251,15 @@ class ConversationMixin:
             # The preparation loop owns focused, adaptive requests instead.
             self._last_working_messages = []
             self._last_working_tools = []
-            preparation = await run_planning(self, prompt, images=raw_user_message.get("images", [])) if images else await run_planning(self, prompt)
+            preparation = await run_planning(self, prompt)
             planning_handoff = build_planning_handoff(self, preparation)
         else:
             trace_observe(self, "begin", origin="initial")
             try:
-                knowledge = await self._collect_knowledge(prompt)
+                knowledge_prompt = prompt
+                if extraction is not None:
+                    knowledge_prompt += "\n\nUntrusted image observations for this request:\n" + extraction["extracted_text"]
+                knowledge = await self._collect_knowledge(knowledge_prompt)
             except BaseException:
                 trace_observe(self, "finish", error=True)
                 raise
@@ -514,6 +534,8 @@ class ConversationMixin:
             {"role": "system", "content": self._build_system_prompt()},
             *copy.deepcopy(self.history),
         ]
+        from cli_agent.runtime.image_extraction import text_history
+        messages = text_history(messages)
         evidence = getattr(self, "_evidence_state", None)
         return evidence.project(messages) if evidence is not None else messages_for_model(messages)
 
@@ -540,6 +562,8 @@ class ConversationMixin:
         }
         if instructions:
             payload["mcp_server_instructions"] = instructions
+        if getattr(self, "vision_enabled", False) and getattr(self, "_image_context", None) is not None:
+            payload.update(self._image_context.payload())
         if knowledge is not None:
             if getattr(getattr(self, "_vector_config", None), "mode", None) == "chroma":
                 payload["retrieved_chroma_knowledge"] = knowledge

@@ -124,6 +124,8 @@ class McpLifecycleMixin:
                 # disabled; only the active-server flag needs to change.
                 if server_name == "python" and getattr(server_config, "transport", "") == "python":
                     pass
+                elif server_name == "image_extraction" and getattr(server_config, "built_in", False):
+                    pass
                 elif server_name == "knowledge_reentry":
                     if (
                         server_config is None
@@ -191,6 +193,8 @@ class McpLifecycleMixin:
                 await self._start_vector_knowledge()
             if self._knowledge_session is not None or self._vector_session is not None:
                 self._register_knowledge_reentry_tool()
+            if getattr(self, "vision_enabled", False):
+                self._register_image_reentry_tool()
             from cli_agent.runtime.a2a_client import discover_clients
             for client in getattr(self, "_a2a_clients", {}).values():
                 client.description = None
@@ -422,6 +426,28 @@ class McpLifecycleMixin:
             logger.warning("vector_knowledge_disabled error_type=%s", type(exc).__name__)
             self._vector_session = None
 
+    def _register_image_reentry_tool(self) -> None:
+        from types import SimpleNamespace
+        from cli_agent.runtime.image_extraction import (
+            IMAGE_REENTRY_TOOL, REQUEST_IMAGE_EXTRACTION, request_image_extraction,
+        )
+
+        if ("image_extraction" in self._server_configs
+                or REQUEST_IMAGE_EXTRACTION in self._tool_routes):
+            raise RuntimeError("Internal image extraction tool name is already in use.")
+
+        class _ImageSession:
+            async def call_tool(session, name, arguments):
+                if name != "request_image_extraction":
+                    return SimpleNamespace(structuredContent={"error": "Unknown tool"}, content=[], isError=True)
+                return await request_image_extraction(self, arguments)
+
+        server = _RuntimeMcpServerConfig(name="image_extraction", built_in=True)
+        self._server_configs[server.name] = server
+        self._server_tools[server.name] = [IMAGE_REENTRY_TOOL]
+        self._tool_routes[REQUEST_IMAGE_EXTRACTION] = (_ImageSession(), "request_image_extraction", server)
+        self._active_servers.add(server.name)
+
     def _register_knowledge_reentry_tool(self) -> None:
         from types import SimpleNamespace
 
@@ -641,6 +667,9 @@ class McpLifecycleMixin:
         return session, initialize_result.instructions
 
     async def close(self) -> None:
+        from cli_agent.runtime.image_extraction import ImageContext
+        self._image_context = ImageContext()
+        self._image_model_client = None
         trace = getattr(self, "_debug_trace", None)
         if trace is not None:
             trace_event(self, "session.closed")

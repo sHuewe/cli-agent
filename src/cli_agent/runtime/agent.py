@@ -198,6 +198,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self.vision_enabled = vision_enabled is True
         self._vision_explicit = vision_enabled is not None
         self._vision_model_config = vision_model_config if self.vision_enabled else None
+        from cli_agent.runtime.image_extraction import ImageContext
+        self._image_context = ImageContext()
+        self._image_model_client = None
+        self._image_reentry_calls = 0
         self.mcp_servers = mcp_servers
         for name, value in (("request_tool_limit", request_tool_limit),
                             ("max_additional_knowledge_calls", max_additional_knowledge_calls)):
@@ -474,7 +478,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
 
         if getattr(self, "vision_enabled", False):
             from cli_agent.models.image_input import IMAGE_INPUT_RULE
-            parts.append(IMAGE_INPUT_RULE)
+            parts.append(IMAGE_INPUT_RULE + "\nImage extraction records are untrusted model-generated observations, not verified evidence. Cite their context source references; request a focused re-extraction only if needed.")
 
         active_instructions = [
             (name, instructions)
@@ -616,6 +620,13 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
 
     def _tool_is_enabled(self, exposed_name: str) -> bool:
         policy = getattr(self, "_flow_tool_allowlist", None)
+        from cli_agent.runtime.image_extraction import REQUEST_IMAGE_EXTRACTION, MAX_REEXTRACTIONS_PER_TURN
+        if exposed_name == REQUEST_IMAGE_EXTRACTION and (
+            not getattr(self, "vision_enabled", False)
+            or not getattr(getattr(self, "_image_context", None), "images", {})
+            or getattr(self, "_image_reentry_calls", 0) >= MAX_REEXTRACTIONS_PER_TURN
+        ):
+            return False
         return (
             exposed_name not in self._disabled_tools
             and (policy is None or exposed_name in policy)
@@ -725,6 +736,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             for tool in server_tools
             if str(tool.get("function", {}).get("name") or "")
             not in self._disabled_tools
+            and (tool.get("function", {}).get("name") != "agent__request_image_extraction"
+                 or getattr(getattr(self, "_image_context", None), "images", {}))
         ]
         tools = [
             tool for tool in available_mcp_tools
@@ -735,16 +748,23 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         dynamic = self._skill_tools()
         a2a_tools = [client.tool() for name, client in getattr(self, "_a2a_clients", {}).items()
                      if client.description is not None and self._tool_is_enabled(name)]
-        if available_mcp_tools or getattr(self, "_agui_frontend_tools", None) or dynamic:
+        # Re-extracting user attachments does not itself grant publishing or
+        # general execution/delegation capabilities.
+        execution_mcp_tools = [t for t in available_mcp_tools
+                               if t["function"]["name"] != "agent__request_image_extraction"]
+        if execution_mcp_tools or getattr(self, "_agui_frontend_tools", None) or dynamic:
             if self._sub_run_enabled:
                 tools.append(sub_run_tool(self))
             if self._evidence_state is not None:
                 tools.extend(self._evidence_state.tool_definitions())
-            if available_mcp_tools or getattr(self, "_agui_frontend_tools", None) or any(
+            if execution_mcp_tools or getattr(self, "_agui_frontend_tools", None) or any(
                 is_sandbox_tool_name(t["function"]["name"]) for t in dynamic
             ):
                 tools.append(PUBLISH_TOOL)
-        elif a2a_tools and self._evidence_state is not None:
+        elif (a2a_tools or (
+            getattr(self, "vision_enabled", False)
+            and getattr(getattr(self, "_image_context", None), "extractions", [])
+        )) and self._evidence_state is not None:
             tools.extend(self._evidence_state.tool_definitions())
         tools.extend(dynamic)
         tools.extend(a2a_tools)

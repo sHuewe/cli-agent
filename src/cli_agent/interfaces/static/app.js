@@ -79,15 +79,8 @@
     const activeSession = sessionId;
     try {
       if (files.length + selectedImages.length > 4) throw new Error(t("composer.imageLimit"));
-      const previous = aguiMessages.flatMap(message => Array.isArray(message.content)
-        ? message.content.filter(part => part.type === "image" && part.source?.type === "data") : []);
-      // Like the server, count the decoded bytes of each Base64 payload,
-      // excluding its own padding. Do not decode the images again.
-      let bytes = previous.reduce((total, part) => {
-        const unpaddedLength = part.source.value.replace(/=+$/, "").length;
-        return total + Math.floor(unpaddedLength * 3 / 4);
-      }, 0);
-      bytes += selectedImages.reduce((total, part) => total + part.size, 0);
+      // Image budget applies to this message, not the entire conversation.
+      let bytes = selectedImages.reduce((total, part) => total + part.size, 0);
       const attachments = [];
       for (const file of files) {
         if (!["image/png", "image/jpeg"].includes(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
@@ -1018,6 +1011,11 @@
         if (sessionId) setBusy(false);
         return;
       }
+      // The server retains bounded originals separately; never resend old pixels.
+      aguiMessages = aguiMessages.map(message => message.role === "user" &&
+        Array.isArray(message.content) && message.content.some(part => part.type === "image")
+        ? {...message, content: message.content.filter(part => part.type === "text").map(part => part.text).join("\n")}
+        : message);
       const content = msg.images?.length
         ? [{type: "text", text: msg.content}, ...msg.images.map(part => ({
             type: "image", source: {type: "data", mimeType: part.mime_type, value: part.data}
