@@ -53,6 +53,10 @@ class ParityReport:
     migrated_tools: list[str] = field(default_factory=list)
 
 
+def _is_legacy_alias(name: str) -> bool:
+    return name.startswith("os__") or name.startswith("agent__")
+
+
 class InterfaceParity:
     """Checks that public interfaces remain compatible with the native engine.
 
@@ -67,22 +71,33 @@ class InterfaceParity:
       or explicitly marked as migrated
     """
 
-    def __init__(self, contracts: list[InterfaceContract] | None = None) -> None:
+    def __init__(
+        self,
+        contracts: list[InterfaceContract] | None = None,
+        *,
+        effective_tools: set[str] | None = None,
+    ) -> None:
         self.contracts = contracts or _default_contracts()
+        # The effective catalog is the native filesystem names plus any
+        # caller-supplied names (e.g. namespaced MCP tools). Legacy aliases
+        # are never accepted, even if supplied here.
+        base = set(NATIVE_TOOL_CATALOG)
+        extra = effective_tools or set()
+        self._catalog = base | {n for n in extra if not _is_legacy_alias(n)}
 
     def check(self, used_tool_names: list[str]) -> ParityReport:
         """Return a report for the given tool names.
 
-        Names that are not in the native catalog and not explicitly
-        migrated are violations. Legacy ``os__`` / ``agent__`` aliases
-        are always violations.
+        Names that are not in the effective catalog are violations.
+        Legacy ``os__`` / ``agent__`` aliases are always violations,
+        even when the caller supplies them in ``effective_tools``.
         """
         violations: list[str] = []
         migrated: list[str] = []
         for name in used_tool_names:
-            if name.startswith("os__") or name.startswith("agent__"):
+            if _is_legacy_alias(name):
                 violations.append(f"Legacy alias not allowed: {name}")
-            elif name not in NATIVE_TOOL_CATALOG:
+            elif name not in self._catalog:
                 violations.append(f"Unknown tool name: {name}")
             else:
                 migrated.append(name)

@@ -52,3 +52,19 @@ def test_default_contracts_include_approval_and_flow() -> None:
     assert "checkpoint" in flow.invariants
     assert "foreach" in flow.invariants
     assert flow.tool_names_migrated is True
+
+
+def test_effective_tools_include_mcp_names() -> None:
+    """Namespaced MCP tools must be accepted when supplied as effective tools."""
+    parity = InterfaceParity(effective_tools={"mcp__server_read_file"})
+    report = parity.check(["mcp__server_read_file", "read_file"])
+    assert report.passed is True
+    assert "mcp__server_read_file" in report.migrated_tools
+
+
+def test_legacy_alias_rejected_even_in_effective_tools() -> None:
+    """A caller cannot whitelist a legacy alias via effective_tools."""
+    parity = InterfaceParity(effective_tools={"os__read_file"})
+    report = parity.check(["os__read_file"])
+    assert report.passed is False
+    assert any("Legacy alias" in v for v in report.violations)
