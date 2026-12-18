@@ -61,24 +61,26 @@ class AgentFactory:
             System / developer instructions for the agent.
         output_type:
             Optional structured output type (Pydantic model or plain type).
+            Defaults to ``str`` when omitted, matching the native Agent default.
         tools:
-            Optional list of already-registered tools or tool functions.
+            Optional list of tool functions or pre-built Tool objects.
+            Context-free functions are registered as plain tools; functions
+            that accept a RunContext are registered with context.
         deps_type:
             Type of the dependency / run context object.
         """
+        # Preserve the native default of ``str`` when the caller does not
+        # supply an output type. Passing ``None`` raises UserError in the
+        # pinned pydantic-ai version.
+        effective_output_type = output_type if output_type is not None else str
+
         agent: Agent[Any, Any] = Agent(
             self._model,
             instructions=instructions,
-            output_type=output_type,
+            output_type=effective_output_type,
             deps_type=deps_type,
+            tools=tools or (),
         )
-        if tools:
-            for tool in tools:
-                # Support both raw functions and pre-built Tool objects
-                if callable(tool):
-                    agent.tool(tool)
-                else:
-                    agent.add_tool(tool)
         return agent
 
 
