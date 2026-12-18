@@ -12,8 +12,8 @@ from cli_agent.runtime import agent_loop
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.evidence_state import EvidenceState
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME, PLAN_TOOL_NAME
-from cli_agent.state.sub_runs import START_SUB_RUN
-from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
+from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
+from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
 
 
 class Model:
@@ -55,7 +55,7 @@ async def run_internal(calls, *, monkeypatch=None):
     )
     messages = [{"role": "system", "content": "Rules"}]
     output = await agent_loop.run_model_loop(
-        agent, messages=messages, tools=evidence.tool_definitions(),
+        agent, messages=messages, tools=[*evidence.tool_definitions(), sub_run_tool(agent), PUBLISH_TOOL],
         routes={}, enabled_server_names=None, max_tool_calls=10, phase="main",
     )
     return output, agent, messages, events, model

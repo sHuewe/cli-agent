@@ -1,0 +1,219 @@
+"""Native OpenAI-compatible provider with the existing security contract.
+
+The public ModelClient interface is retained for single-request consumers
+(vision, evidence, compression and SDK injection). The underlying wire
+protocol is generated and parsed by Pydantic AI, not by the legacy client.
+"""
+from __future__ import annotations
+
+from typing import Any
+import base64
+import json
+from urllib.parse import urlsplit
+
+import httpx2
+from openai import AsyncOpenAI
+from pydantic_ai.exceptions import ModelHTTPError, ModelAPIError, UnexpectedModelBehavior
+from pydantic_ai.messages import (
+    BinaryContent, ModelRequest, ModelResponse, SystemPromptPart,
+    TextPart, ToolCallPart, ToolReturnPart, UserPromptPart,
+)
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.output import OutputObjectDefinition
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.tools import ToolDefinition
+
+from cli_agent.models.image_input import image_mime
+from cli_agent.models.model import TokenUsage
+from cli_agent.models.model_http import (
+    MAX_MODEL_RESPONSE_BYTES,
+    MAX_MODEL_ERROR_BODY_BYTES,
+    is_retryable_model_http_status,
+    is_retryable_provider_error,
+)
+from cli_agent.models.openai_client import OpenAIClient, OpenAIError
+from cli_agent.security.tls import create_tls_context
+
+
+class _BoundedStream(httpx2.AsyncByteStream):
+    def __init__(self, stream, limit):
+        self.stream, self.limit = stream, limit
+
+    async def __aiter__(self):
+        size = 0
+        async for chunk in self.stream:
+            size += len(chunk)
+            if size > self.limit:
+                raise OpenAIError("Model response exceeded the configured byte limit.", retryable=False)
+            yield chunk
+
+    async def aclose(self):
+        await self.stream.aclose()
+
+
+class _BoundedTransport(httpx2.AsyncHTTPTransport):
+    async def handle_async_request(self, request):
+        response = await super().handle_async_request(request)
+        # Compressed payloads could inflate beyond the raw-stream limit; the
+        # request explicitly asks for identity encoding and fails closed.
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            await response.aclose()
+            raise OpenAIError("Unexpected compressed model response.", retryable=False)
+        limit = MAX_MODEL_RESPONSE_BYTES if response.is_success else MAX_MODEL_ERROR_BODY_BYTES
+        response.stream = _BoundedStream(response.stream, limit)
+        return response
+
+
+async def _check_embedded_provider_error(response: httpx2.Response) -> None:
+    """Classify structured HTTP-200 errors before the SDK parses a completion.
+
+    The transport's bounded stream (and identity-encoding requirement) still
+    applies to aread(). HTTPX caches the bounded bytes for the normal SDK
+    parser; no second network read or additional unbounded buffer is needed.
+    Do not include untrusted provider error text in the exception.
+    """
+    if not response.is_success:
+        return
+    body = await response.aread()
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise OpenAIError("Native model returned invalid JSON.", retryable=False) from exc
+    if not isinstance(payload, dict):
+        raise OpenAIError("Native model returned an invalid JSON object.", retryable=False)
+    if payload.get("error") is not None:
+        raise OpenAIError(
+            "Native model reported an embedded provider error.",
+            retryable=is_retryable_provider_error(payload["error"]),
+        )
+
+
+def _transport_policy_error(exc: BaseException) -> OpenAIError | None:
+    """Recover our explicit classification through SDK transport wrappers."""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, OpenAIError):
+            return cause
+        cause = cause.__cause__
+    return None
+
+
+def native_messages(messages: list[dict[str, Any]]):
+    result = []
+    calls = {}
+    for message in messages:
+        role = message.get("role")
+        content = str(message.get("content") or "")
+        if role == "system":
+            result.append(ModelRequest(parts=[SystemPromptPart(content)]))
+        elif role == "user":
+            images = []
+            for part in message.get("images", []):
+                # SDK attachments are validated at their 4 MiB entrypoint.
+                # The workspace vision tool separately allows up to 8 MB.
+                if (not isinstance(part, dict) or set(part) != {"mime_type", "data"}
+                        or not isinstance(part["data"], str)
+                        or len(part["data"]) > 4 * ((8_000_000 + 2) // 3)):
+                    raise ValueError("Invalid image attachment.")
+                data = base64.b64decode(part["data"], validate=True)
+                mime = part["mime_type"]
+                if mime not in {"image/png", "image/jpeg", "image/webp"} or not 0 < len(data) <= 8_000_000 or image_mime(data) != mime:
+                    raise ValueError("Invalid image attachment.")
+                images.append(BinaryContent(data=data, media_type=mime))
+            prompt = [content, *images] if images else content
+            result.append(ModelRequest(parts=[UserPromptPart(prompt)]))
+        elif role == "assistant":
+            parts = [TextPart(content)] if content else []
+            for call in message.get("tool_calls") or []:
+                f = call["function"]
+                calls[call["id"]] = f["name"]
+                parts.append(ToolCallPart(f["name"], f.get("arguments") or {}, call["id"]))
+            if parts:
+                result.append(ModelResponse(parts=parts))
+        elif role == "tool":
+            call_id = message.get("tool_call_id")
+            if call_id in calls:
+                result.append(ModelRequest(parts=[ToolReturnPart(calls[call_id], content, call_id)]))
+    return result
+
+
+class NativeOpenAIClient(OpenAIClient):
+    """No fallback to the old HTTP chat implementation."""
+
+    async def chat(self, messages, tools, *, think=None, response_schema=None):
+        self._check_context_limit()
+        self.last_usage = None
+        self.last_finish_reason = None
+        expected = urlsplit(self.base_url)
+        explicit_headers = {k.lower(): v for k, v in self.headers.items()}
+
+        async def guard(request):
+            actual = urlsplit(str(request.url))
+            if (actual.scheme, actual.hostname, actual.port) != (expected.scheme, expected.hostname, expected.port):
+                raise PermissionError("Native model attempted an unapproved endpoint.")
+            if actual.path.rstrip("/") != expected.path.rstrip("/") + "/chat/completions":
+                raise PermissionError("Native model attempted an unexpected API path.")
+            # OpenAI SDK may inject ambient organization/project metadata.
+            # Only configured headers/credentials may leave this process.
+            for name in ("authorization", "openai-organization", "openai-project"):
+                if name in explicit_headers:
+                    request.headers[name] = explicit_headers[name]
+                elif name != "authorization" or not self.api_key:
+                    request.headers.pop(name, None)
+            request.headers["accept-encoding"] = "identity"
+
+        transport = _BoundedTransport(
+            verify=create_tls_context(self.base_url, self.tls_trust),
+            trust_env=False, retries=0,
+        )
+        try:
+            async with httpx2.AsyncClient(
+                transport=transport, timeout=self.timeout, follow_redirects=False,
+                trust_env=False,
+                event_hooks={"request": [guard], "response": [_check_embedded_provider_error]},
+                headers=self.headers,
+            ) as http_client:
+                sdk = AsyncOpenAI(
+                    base_url=self.base_url, api_key=self.api_key or "cli-agent-no-key",
+                    max_retries=0, timeout=self.timeout, http_client=http_client,
+                )
+                model = OpenAIChatModel(self.model, provider=OpenAIProvider(openai_client=sdk))
+                params = ModelRequestParameters(
+                    function_tools=[ToolDefinition(
+                        name=t["function"]["name"],
+                        description=t["function"].get("description"),
+                        parameters_json_schema=t["function"]["parameters"],
+                    ) for t in tools],
+                    output_mode="native" if response_schema is not None else "text",
+                    output_object=(OutputObjectDefinition(response_schema, name="agent_response", strict=True)
+                                   if response_schema is not None else None),
+                )
+                response = await model.request(native_messages(messages), None, params)
+        except ModelHTTPError as exc:
+            raise OpenAIError(f"Native model request rejected with HTTP {exc.status_code}.",
+                              retryable=is_retryable_model_http_status(exc.status_code)) from exc
+        except (ModelAPIError, httpx2.HTTPError) as exc:
+            # The OpenAI SDK may wrap an exception from the response hook or
+            # bounded stream as a connection failure. Keep the original
+            # classification rather than making every such failure retryable.
+            policy_error = _transport_policy_error(exc)
+            if policy_error is not None:
+                raise OpenAIError(str(policy_error), retryable=policy_error.retryable) from exc
+            raise OpenAIError("Native model request failed.", retryable=True) from exc
+        except UnexpectedModelBehavior as exc:
+            raise OpenAIError("Native model returned an invalid response.", retryable=False) from exc
+        self.last_usage = TokenUsage(
+            response.usage.input_tokens, response.usage.output_tokens,
+            response.usage.input_tokens + response.usage.output_tokens,
+        )
+        self.usage_history.append(self.last_usage)
+        self.last_finish_reason = response.finish_reason
+        self._check_context_limit()
+        message = {"role": "assistant", "content": "".join(p.content for p in response.parts if isinstance(p, TextPart))}
+        calls = [{"id": p.tool_call_id, "type": "function",
+                  "function": {"name": p.tool_name, "arguments": p.args}}
+                 for p in response.parts if isinstance(p, ToolCallPart)]
+        if calls:
+            message["tool_calls"] = calls
+        return message

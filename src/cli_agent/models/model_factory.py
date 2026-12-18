@@ -8,7 +8,7 @@ from cli_agent.settings.config import ModelConfig
 from cli_agent.models.model import ModelClient
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig, validate_http_url
 from cli_agent.models.ollama import OllamaClient
-from cli_agent.models.openai_client import OpenAIClient
+from cli_agent.native.provider import NativeOpenAIClient
 
 
 def _validate_api_key_env(
@@ -68,7 +68,7 @@ def create_model_client(
                     f"{config.api_key_env!r} is not set or is empty."
                 )
 
-        return OpenAIClient(
+        return NativeOpenAIClient(
             base_url=config.base_url,
             model=config.model,
             api_key=api_key,

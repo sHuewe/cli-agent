@@ -402,7 +402,8 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
             pass
         def do_POST(self):
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "vision answer"},
+            body = json.dumps({"id": "chatcmpl-vision", "object": "chat.completion", "created": 1700000000,
+                               "model": "vision", "choices": [{"index": 0, "message": {"role": "assistant", "content": "vision answer"},
                                              "finish_reason": "stop"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

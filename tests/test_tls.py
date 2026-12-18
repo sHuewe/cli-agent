@@ -268,7 +268,8 @@ async def test_sdk_vision_preserves_effective_tls_snapshot(tmp_path, local_certi
 
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
-            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "vision answer"},
+            body = json.dumps({"id": "chatcmpl-vision", "object": "chat.completion", "created": 1700000000,
+                               "model": "vision", "choices": [{"index": 0, "message": {"role": "assistant", "content": "vision answer"},
                                              "finish_reason": "stop"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

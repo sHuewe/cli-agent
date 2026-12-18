@@ -52,6 +52,10 @@ class AgentFactory:
         output_type: type | None = None,
         tools: list[Any] | None = None,
         deps_type: type = DefaultRunContext,
+        toolsets: list[Any] | None = None,
+        retries: int | None = None,
+        end_strategy: Any = "graceful",
+        max_tool_concurrency: int | None = None,
     ) -> Agent[Any, Any]:
         """Create a new Agent with the given configuration.
 
@@ -80,7 +84,12 @@ class AgentFactory:
             output_type=effective_output_type,
             deps_type=deps_type,
             tools=tools or (),
+            toolsets=toolsets, retries=retries, end_strategy=end_strategy,
+            max_tool_concurrency=max_tool_concurrency,
         )
+        # Product telemetry is explicit and policy-gated; never enable native
+        # auto-instrumentation, even if an embedding application does.
+        agent.instrument = False
         return agent
 
 

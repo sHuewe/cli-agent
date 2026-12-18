@@ -37,7 +37,8 @@ def is_retryable_provider_error(error: Any) -> bool:
         return is_retryable_model_http_status(int(code))
     if code is not None:
         return False
-    return error.get("type") in {
+    error_type = error.get("type")
+    return isinstance(error_type, str) and error_type in {
         "timeout", "timeout_error", "request_timeout", "upstream_timeout",
         "gateway_timeout",
     }

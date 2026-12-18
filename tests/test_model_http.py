@@ -158,6 +158,8 @@ def test_retryable_model_http_status(status, expected):
         ({"code": "context_length_exceeded"}, False),
         ({"message": "request timed out"}, False),
         ({"code": 401}, False),
+        ({"type": ["timeout_error"]}, False),
+        ({"type": {"name": "timeout_error"}}, False),
         ("timed out", False),
         (None, False),
     ],
