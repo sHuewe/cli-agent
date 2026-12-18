@@ -5,10 +5,18 @@ that subsequent migration steps will build upon. Experimental code from
 pydantic-ai-experimental is used only as a reference, not copied.
 
 Sub-PR 03 adds native model providers with secure transport.
+Sub-PR 04 adds policy-aware native toolsets, MCP contract binding and
+approval integration.
 """
 
 from .factory import AgentFactory, DefaultRunContext, RunContext, create_poc_agent
 from .models import create_native_model, create_native_vision_model, create_secure_http_client
+from .toolsets import (
+    ToolPolicy,
+    create_combined_policy_toolset,
+    create_policy_aware_toolset,
+    verify_mcp_contract,
+)
 
 __all__ = [
     "AgentFactory",
@@ -18,4 +26,8 @@ __all__ = [
     "create_native_model",
     "create_native_vision_model",
     "create_secure_http_client",
+    "ToolPolicy",
+    "create_combined_policy_toolset",
+    "create_policy_aware_toolset",
+    "verify_mcp_contract",
 ]
