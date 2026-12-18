@@ -19,6 +19,8 @@ Sub-PR 09 adds native image extraction and evidence validation phases
 with typed outputs, no tool access and no raw-image re-transmission.
 Sub-PR 10 adds native Skills with controlled runtime bindings. Script
 execution remains gated by administrative approval; no host execution.
+Sub-PR 11 adds a native sandbox policy layer: pinned image, offline
+default, admin approval, resource limits and deterministic cleanup.
 """
 
 from .factory import AgentFactory, DefaultRunContext, RunContext, create_poc_agent
@@ -28,6 +30,7 @@ from .main_agent import NativeMainAgent
 from .image_evidence import EvidenceValidation, EvidenceValidationPhase, ImageExtraction, ImageExtractionPhase
 from .knowledge import KnowledgePolicy, KnowledgeRunResult, KnowledgeSelection, NativeKnowledgeAgent, selection_schema
 from .planning import NativePlanningPhase, PhaseBudget, PhaseSequence, PlanningPhaseResult
+from .sandbox import SandboxExecution, SandboxPolicy, create_sandbox_execution
 from .skills import NativeSkills, SkillBinding, SkillSelection
 from .toolsets import (
     ToolPolicy,
@@ -67,4 +70,7 @@ __all__ = [
     "NativeSkills",
     "SkillBinding",
     "SkillSelection",
+    "SandboxExecution",
+    "SandboxPolicy",
+    "create_sandbox_execution",
 ]
