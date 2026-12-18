@@ -17,7 +17,7 @@ from cli_agent.models.image_input import (
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.runtime.debug_trace import traced_chat
 from cli_agent.platform.telemetry import span, set_attribute
-from cli_agent.models.model import log_model_call_diagnostics
+from cli_agent.models.model import RetryingModelClient, log_model_call_diagnostics
 
 logger = logging.getLogger(__name__)
 IMAGE_EXTRACTION_PHASE = "image_extraction"
@@ -179,6 +179,10 @@ def vision_client(agent: Any) -> Any:
         parent_usage = getattr(agent.model_client, "usage_history", None)
         if isinstance(parent_usage, list) and isinstance(getattr(client, "usage_history", None), list):
             client.usage_history = parent_usage
+        # A separate Vision configuration must not bypass the SDK/Flow's
+        # transport retry policy, including when it simply inherits [model].
+        if isinstance(agent.model_client, RetryingModelClient):
+            client = RetryingModelClient(client, agent.model_client._policy)
         agent._image_model_client = client
     return _isolated_sub_run_client(client)
 

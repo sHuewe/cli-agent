@@ -579,3 +579,56 @@ def test_image_archive_evicts_originals_but_preserves_text_sources():
     assert refs[0] not in archive.images
     assert archive.extractions[0]["image_refs"] == refs
     assert ImageContext.from_snapshot(archive.snapshot()).snapshot() == archive.snapshot()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vision_override", [False, True])
+async def test_configured_vision_inherits_parent_retry_policy(tmp_path, monkeypatch, vision_override):
+    from cli_agent.models.model import ModelRequestError, ModelRetryPolicy, RetryingModelClient, TokenUsage
+    from cli_agent.runtime.image_extraction import REQUEST_IMAGE_EXTRACTION, image_reference
+    from cli_agent.state.evidence_validation import validate_operation
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[model]\nmodel="main"\n[vision]\nenabled=true\n'
+                   + ('model="specialized"\n' if vision_override else ""), encoding="utf-8")
+    options = vision_agent_options(load_config(cfg))
+    main = Model()
+    vision = Model()
+    vision.model = options["vision_model_config"].model
+    policy = ModelRetryPolicy(max_attempts=2, initial_delay_seconds=0)
+    parent = RetryingModelClient(main, policy)
+    usage = TokenUsage(10, 5, 15)
+    attempts = {"extraction": 0, "validation": 0}
+
+    async def visual_chat(messages, tools, **kwargs):
+        assert tools == []
+        assert messages[-1]["images"] == normalize_images([image()])
+        phase = "validation" if "evidence" in json.loads(messages[-1]["content"]) else "extraction"
+        attempts[phase] += 1
+        if attempts[phase] % 2:
+            raise ModelRequestError("transient", retryable=True)
+        vision.usage_history.append(usage)
+        if phase == "validation":
+            return {"content": json.dumps({"status": "supported", "reason": "checked image"})}
+        return {"role": "assistant", "content": "The screenshot shows ERROR 42."}
+
+    vision.chat = visual_chat
+    monkeypatch.setattr("cli_agent.runtime.image_extraction.create_model_client", lambda *a, **kw: vision)
+    async with CliAgent(tmp_path, parent, (), evidence_validation_enabled=True, **options) as agent:
+        assert await agent.ask("Read the error", images=[image()]) == "answer"
+        assert attempts == {"extraction": 2, "validation": 0}
+        assert isinstance(agent._image_model_client, RetryingModelClient)
+        assert agent._image_model_client._policy is policy
+        assert parent.usage_history == [usage]
+
+        ref = image_reference(normalize_images([image()])[0])
+        session, name, _ = agent._tool_routes[REQUEST_IMAGE_EXTRACTION]
+        result = await session.call_tool(name, {"image_ref": ref, "question": "Read the label again"})
+        assert not result.isError
+        assert attempts == {"extraction": 4, "validation": 0}
+        args = {"id": "finding", "type": "observation", "statement": "ERROR 42 is visible.",
+                "source_refs": [result.structuredContent["source_ref"]]}
+        assert await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        assert attempts == {"extraction": 4, "validation": 2}
+        assert len(agent._evidence_validation_runs) == 1
+        assert parent.usage_history == [usage, usage, usage]
