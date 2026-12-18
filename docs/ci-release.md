@@ -32,6 +32,15 @@ the approved release's reports alongside its other audit evidence.
 The metrics measure execution coverage, not security assurance. A separate [sandbox integration workflow](../.github/workflows/sandbox-integration.yml)
 covers container integration.
 
+## Engine-independent contract tests
+
+The [runtime contract suite](../tests/contracts/README.md) runs the real
+agent through public interfaces with deterministic model and external-peer
+responses. It is included in the full test matrix and the normal/optimized
+adversarial-security jobs. Use it as the compatibility baseline for
+agent-engine changes; it adds no production dependencies and does not
+replace the existing security, integration or quality evaluation suites.
+
 ## Package build
 
 After the test matrix passes, the Windows job `Build distributions and SBOM`:
