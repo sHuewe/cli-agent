@@ -4,6 +4,11 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ## [Unreleased]
 
+### Added
+
+- Introduce Pydantic AI Core and Harness foundation (pinned to 2.82.0 / 0.82.0) with a slim AgentFactory and RunContext interface plus a proof-of-concept demonstrating structured output, tool calls, streaming, and a local HTTP test provider.
+
+
 Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI and workflow runner into a configurable, model-independent agent harness with embeddable APIs, evidence-based reasoning, isolated execution and reusable workflows. It also establishes a substantially expanded, reproducible security verification baseline.
 
 ### Added
