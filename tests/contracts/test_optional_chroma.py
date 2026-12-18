@@ -1,0 +1,98 @@
+"""Public SDK Knowledge contracts with real persistent Chroma and HTTP embeddings."""
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from .harness import contains, offered
+
+FACT = "VERIFIED-CHROMA-FACT-913"
+QUERY = "Find the recorded contract fact"
+
+
+async def test_real_chroma_selection_and_provenance(contract):
+    chromadb = pytest.importorskip("chromadb")
+    database = contract.root / "chroma"
+    endpoint = contract.provider.url.removesuffix("/v1")
+    collection = chromadb.PersistentClient(path=str(database)).create_collection(
+        "knowledge", embedding_function=None,
+        metadata={
+            "cli_agent_embedding_provider": "ollama",
+            "cli_agent_embedding_model": "contract-embedding",
+            "cli_agent_embedding_endpoint": endpoint,
+        },
+    )
+    collection.add(ids=["contract-record"], embeddings=[[1.0, 0.0]],
+                   documents=[FACT], metadatas=[{"source": "fixture.pdf", "page": 7}])
+    contract.project(extra=f'''
+[knowledge.vector]
+backend = "chroma"
+database = {json.dumps(str(database))}
+collection = "knowledge"
+provider = "ollama"
+model = "contract-embedding"
+base_url = {json.dumps(endpoint)}
+required = true
+''')
+
+    def embed(req):
+        assert req == {"model": "contract-embedding", "input": [QUERY]}
+        return {"embeddings": [[1.0, 0.0]]}
+
+    def select(req):
+        assert "vector__knowledge_search" in offered(req)
+        assert not any(name.startswith("os__") for name in offered(req))
+        assert contains(req, "fixture.pdf")
+        assert contains(req, FACT)
+        messages = "\n".join(str(m.get("content") or "") for m in req["messages"]
+                             if m.get("role") != "system")
+        token = re.search(r"OKFSEL-[A-Za-z0-9_-]+", messages)
+        assert token
+        return json.dumps({"found_content": True, "selected_okf_tokens": [token.group()],
+                           "warnings": [], "coverage": "complete", "covered_aspects": [],
+                           "open_questions": []})
+
+    def main(req):
+        assert contains(req, FACT)
+        assert contains(req, "fixture.pdf")
+        assert "vector__knowledge_search" not in offered(req)
+        return "grounded answer"
+
+    contract.provider.script(embed, select, main)
+    async with contract.builder().with_knowledge_trace(include_content=True).build() as agent:
+        result = await agent.ask(QUERY)
+    assert result.answer == "grounded answer"
+    assert any(hit.content == FACT for hit in result.knowledge_trace.selected)
+    assert any(event.phase == "knowledge" for event in result.events)
+    assert collection.count() == 1
+    unchanged = collection.get(ids=["contract-record"])
+    assert unchanged["documents"] == [FACT]
+    assert unchanged["metadatas"] == [{"source": "fixture.pdf", "page": 7}]
+
+
+@pytest.mark.parametrize("required", [True, False])
+async def test_missing_chroma_never_creates_index_and_respects_required(contract, required):
+    database = contract.root / "missing-chroma"
+    contract.project(extra=f'''
+[knowledge.vector]
+backend = "chroma"
+database = {json.dumps(str(database))}
+required = {str(required).lower()}
+''')
+    if required:
+        with pytest.raises(FileNotFoundError, match="Chroma database directory not found"):
+            async with contract.builder().build() as agent:
+                await agent.ask(QUERY)
+        assert not contract.provider.requests
+    else:
+        def main(req):
+            assert "vector__knowledge_search" not in offered(req)
+            assert not contains(req, FACT)
+            return "without knowledge"
+
+        contract.provider.script(main)
+        async with contract.builder().build() as agent:
+            assert (await agent.ask(QUERY)).answer == "without knowledge"
+    assert not database.exists()

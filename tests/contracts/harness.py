@@ -1,7 +1,7 @@
 """Wire-level test doubles, independent of cli-agent's agent implementation.
 
-Only the OpenAI-compatible provider is replaced. Requests go through a real
-loopback HTTP socket, and MCP servers, runtime, configuration and security
+Only the model and optional embedding providers are replaced. Requests go
+through a real loopback HTTP socket, and MCP servers, runtime, configuration and security
 policy are not mocked. Synthetic responses can deliberately violate the tool
 catalog to exercise authorization at dispatch, not just tool advertisement.
 """
@@ -52,7 +52,7 @@ class ScriptedProvider:
         with self.lock:
             self.pending.extend(replies)
 
-    def respond(self, request: dict, *, ollama: bool = False) -> tuple[int, dict, dict]:
+    def respond(self, request: dict, *, ollama: bool = False, embedding: bool = False) -> tuple[int, dict, dict]:
         with self.lock:
             self.requests.append(request)
             try:
@@ -62,6 +62,10 @@ class ScriptedProvider:
                 if isinstance(reply, tuple):  # explicit HTTP status, headers
                     status, headers = reply
                     return status, headers, {"error": {"message": "synthetic provider failure"}}
+                if embedding:
+                    if not isinstance(reply, dict):
+                        raise ValueError("Expected an embedding response object")
+                    return 200, {}, reply
                 message = ({"role": "assistant", "content": reply}
                            if isinstance(reply, str) else reply)
                 if ollama:
@@ -106,13 +110,15 @@ def serve_provider():
             pass
 
         def do_POST(self):
-            if self.path not in {"/v1/chat/completions", "/api/chat"}:
+            if self.path not in {"/v1/chat/completions", "/api/chat", "/api/embed"}:
                 provider.failures.append(f"Unexpected POST {self.path}")
                 self.send_error(404)
                 return
             try:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                status, headers, payload = provider.respond(request, ollama=self.path == "/api/chat")
+                status, headers, payload = provider.respond(
+                    request, ollama=self.path == "/api/chat", embedding=self.path == "/api/embed",
+                )
                 encoded = json.dumps(payload).encode()
                 self.send_response(status)
                 for name, value in headers.items():
