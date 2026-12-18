@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 import base64
+import json
 from urllib.parse import urlsplit
 
 import httpx2
@@ -25,7 +26,12 @@ from pydantic_ai.tools import ToolDefinition
 
 from cli_agent.models.image_input import image_mime
 from cli_agent.models.model import TokenUsage
-from cli_agent.models.model_http import MAX_MODEL_RESPONSE_BYTES, MAX_MODEL_ERROR_BODY_BYTES, is_retryable_model_http_status
+from cli_agent.models.model_http import (
+    MAX_MODEL_RESPONSE_BYTES,
+    MAX_MODEL_ERROR_BODY_BYTES,
+    is_retryable_model_http_status,
+    is_retryable_provider_error,
+)
 from cli_agent.models.openai_client import OpenAIClient, OpenAIError
 from cli_agent.security.tls import create_tls_context
 
@@ -57,6 +63,40 @@ class _BoundedTransport(httpx2.AsyncHTTPTransport):
         limit = MAX_MODEL_RESPONSE_BYTES if response.is_success else MAX_MODEL_ERROR_BODY_BYTES
         response.stream = _BoundedStream(response.stream, limit)
         return response
+
+
+async def _check_embedded_provider_error(response: httpx2.Response) -> None:
+    """Classify structured HTTP-200 errors before the SDK parses a completion.
+
+    The transport's bounded stream (and identity-encoding requirement) still
+    applies to aread(). HTTPX caches the bounded bytes for the normal SDK
+    parser; no second network read or additional unbounded buffer is needed.
+    Do not include untrusted provider error text in the exception.
+    """
+    if not response.is_success:
+        return
+    body = await response.aread()
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise OpenAIError("Native model returned invalid JSON.", retryable=False) from exc
+    if not isinstance(payload, dict):
+        raise OpenAIError("Native model returned an invalid JSON object.", retryable=False)
+    if payload.get("error") is not None:
+        raise OpenAIError(
+            "Native model reported an embedded provider error.",
+            retryable=is_retryable_provider_error(payload["error"]),
+        )
+
+
+def _transport_policy_error(exc: BaseException) -> OpenAIError | None:
+    """Recover our explicit classification through SDK transport wrappers."""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, OpenAIError):
+            return cause
+        cause = cause.__cause__
+    return None
 
 
 def native_messages(messages: list[dict[str, Any]]):
@@ -130,7 +170,9 @@ class NativeOpenAIClient(OpenAIClient):
         try:
             async with httpx2.AsyncClient(
                 transport=transport, timeout=self.timeout, follow_redirects=False,
-                trust_env=False, event_hooks={"request": [guard]}, headers=self.headers,
+                trust_env=False,
+                event_hooks={"request": [guard], "response": [_check_embedded_provider_error]},
+                headers=self.headers,
             ) as http_client:
                 sdk = AsyncOpenAI(
                     base_url=self.base_url, api_key=self.api_key or "cli-agent-no-key",
@@ -152,6 +194,12 @@ class NativeOpenAIClient(OpenAIClient):
             raise OpenAIError(f"Native model request rejected with HTTP {exc.status_code}.",
                               retryable=is_retryable_model_http_status(exc.status_code)) from exc
         except (ModelAPIError, httpx2.HTTPError) as exc:
+            # The OpenAI SDK may wrap an exception from the response hook or
+            # bounded stream as a connection failure. Keep the original
+            # classification rather than making every such failure retryable.
+            policy_error = _transport_policy_error(exc)
+            if policy_error is not None:
+                raise OpenAIError(str(policy_error), retryable=policy_error.retryable) from exc
             raise OpenAIError("Native model request failed.", retryable=True) from exc
         except UnexpectedModelBehavior as exc:
             raise OpenAIError("Native model returned an invalid response.", retryable=False) from exc
