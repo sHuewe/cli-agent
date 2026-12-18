@@ -6,6 +6,7 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Added
 
+- Native Knowledge agent: `NativeKnowledgeAgent` and `KnowledgeSelection` replace the custom OKF retrieval loop with a native Agent and typed selection output. Root, tool budget, selection-token and required/best-effort rules are preserved; write and shell tools are rejected.
 - Native planning phase: `NativePlanningPhase` and `PhaseSequence` run a read-only planning phase on native Agent runs, preserve plan handoff and cooperative abort, and enforce a simple per-phase turn budget.
 - Workspace-scoped native FileSystem: `WorkspaceFileSystemPolicy` and `create_workspace_filesystem` map none/read/write scope onto the Harness FileSystem with explicit native tool allowlists and sensitive-file denials. No shell and no legacy `os__` aliases.
 - Native Main Agent facade: `NativeMainAgent` maps session lifecycle (history, reset, streaming, cancellation, usage) onto native Pydantic AI Agent runs. Existing CLI/SDK/API contracts are served through this thin layer; the custom main loop is not re-implemented.
