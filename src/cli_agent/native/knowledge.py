@@ -102,15 +102,29 @@ class NativeKnowledgeAgent:
             raise RuntimeError(
                 f"Knowledge tool budget exceeded ({self.policy.max_tool_calls})."
             )
-        self._calls_used += 1
         result = await self._session.run(query, output_type=KnowledgeSelection)
+        # Accumulate actual tool calls from the native usage, not facade turns.
+        usage = getattr(result, "usage", None)
+        tool_calls = int(getattr(usage, "tool_calls", 0) or 0) if usage is not None else 0
+        self._calls_used += tool_calls
+        if self._calls_used > self.policy.max_tool_calls:
+            raise RuntimeError(
+                f"Knowledge tool budget exceeded ({self.policy.max_tool_calls})."
+            )
         selection = getattr(result, "output", None)
         if not isinstance(selection, KnowledgeSelection):
-            # Fallback for test models that return a plain string.
             selection = KnowledgeSelection(
                 found_content=False,
                 reason_code="not_found",
                 warnings=["native selection fallback"],
+            )
+        # Validate against the selection contract before accepting.
+        error = _validate_selection(selection, issued_tokens=self.policy.selection_token)
+        if error:
+            selection = KnowledgeSelection(
+                found_content=False,
+                reason_code="not_found",
+                warnings=[error],
             )
         required_failed = (
             self.policy.required
@@ -126,13 +140,24 @@ class NativeKnowledgeAgent:
 
 
 def _agent_tool_names(agent: Agent[Any, Any]) -> set[str]:
-    """Best-effort extraction of registered tool names."""
+    """Extract tool names from the function toolset and all constructor toolsets.
+
+    Agents may receive tools through ``Agent(..., toolsets=[...])`` as well
+    as through the ``tools=`` argument. Both paths are inspected so that a
+    write tool hidden in a composed toolset cannot bypass the check.
+    """
     names: set[str] = set()
     function_toolset = getattr(agent, "_function_toolset", None)
     if function_toolset is not None:
         tools = getattr(function_toolset, "tools", {})
         if isinstance(tools, dict):
             names.update(tools.keys())
+    for toolset in getattr(agent, "toolsets", ()) or ():
+        raw = getattr(toolset, "tools", None)
+        if isinstance(raw, dict):
+            names.update(raw.keys())
+        elif isinstance(raw, (list, tuple, set)):
+            names.update(str(n) for n in raw)
     return names
 
 
@@ -144,6 +169,29 @@ _FORBIDDEN_TOOLS: frozenset[str] = frozenset({
     "bash",
     "execute",
 })
+
+
+def _validate_selection(
+    selection: KnowledgeSelection,
+    *,
+    issued_tokens: str = "",
+) -> str | None:
+    """Return an error message when the selection violates the contract.
+
+    Mirrors the key rules of ``_validate_knowledge_selection``: a positive
+    selection must contain only tokens that were issued for successfully
+    read concepts, and a negative selection must not contain tokens.
+    """
+    if selection.found_content:
+        if not selection.selected_okf_tokens:
+            return "A selected_okf_tokens selection is missing for found_content: true."
+        allowed = {t for t in issued_tokens.split(",") if t} if issued_tokens else set()
+        unknown = [t for t in selection.selected_okf_tokens if t not in allowed]
+        if unknown:
+            return "These tokens do not belong to any successfully read concept: " + ", ".join(unknown)
+    elif selection.selected_okf_tokens:
+        return "selected_okf_tokens must be empty for found_content: false."
+    return None
 
 
 def selection_schema() -> dict[str, Any]:

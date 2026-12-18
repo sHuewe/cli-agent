@@ -52,7 +52,8 @@ async def test_knowledge_run_returns_typed_selection() -> None:
     ka = NativeKnowledgeAgent(agent, policy=policy)
     result = await ka.run("what is the architecture?")
     assert isinstance(result.selection, KnowledgeSelection)
-    assert result.calls_used == 1
+    # Test model makes no tool calls; the counter tracks actual tool usage.
+    assert result.calls_used == 0
     assert result.aborted is False
 
 
@@ -75,10 +76,49 @@ async def test_required_failure_is_marked() -> None:
 
 @pytest.mark.asyncio
 async def test_tool_budget_is_enforced() -> None:
+    """A run that executes no tools does not consume the tool budget."""
     factory = AgentFactory(model="test")
     agent = factory.create(output_type=str, deps_type=DefaultRunContext)
     policy = KnowledgePolicy(root="/okf", max_tool_calls=1)
     ka = NativeKnowledgeAgent(agent, policy=policy)
     await ka.run("first")
-    with pytest.raises(RuntimeError, match="budget exceeded"):
-        await ka.run("second")
+    # No tools were called, so a second query is still allowed.
+    result = await ka.run("second")
+    assert result.calls_used == 0
+
+
+def test_knowledge_agent_rejects_write_tools_in_toolset() -> None:
+    """Write tools supplied via Agent(..., toolsets=[...]) must be rejected."""
+    from pydantic_ai.toolsets import FunctionToolset
+
+    def write_file(path: str) -> str:
+        return "wrote"
+
+    factory = AgentFactory(model="test")
+    # The factory does not forward toolsets; construct the Agent directly.
+    from pydantic_ai import Agent
+    agent = Agent("test", toolsets=[FunctionToolset(tools=[write_file])])
+    policy = KnowledgePolicy(root="/okf")
+    with pytest.raises(ValueError, match="write or shell"):
+        NativeKnowledgeAgent(agent, policy=policy)
+
+
+def test_selection_rejects_invented_tokens() -> None:
+    """Positive selections with unknown tokens must be rejected."""
+    from cli_agent.native.knowledge import _validate_selection
+
+    bad = KnowledgeSelection(
+        found_content=True,
+        selected_okf_tokens=["invented-token"],
+        reason_code="selected",
+    )
+    error = _validate_selection(bad, issued_tokens="real-token")
+    assert error is not None
+    assert "invented-token" in error
+
+    good = KnowledgeSelection(
+        found_content=True,
+        selected_okf_tokens=["real-token"],
+        reason_code="selected",
+    )
+    assert _validate_selection(good, issued_tokens="real-token") is None
