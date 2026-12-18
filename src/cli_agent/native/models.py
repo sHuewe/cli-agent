@@ -144,9 +144,14 @@ def create_native_model(
         from pydantic_ai.models.openai import OpenAIChatModel
         from pydantic_ai.providers.openai import OpenAIProvider
 
+        # Always pass an explicit key. Passing None lets OpenAIProvider fall back
+        # to the ambient OPENAI_API_KEY environment variable, which would send an
+        # unapproved credential to an allowlisted third-party host. The existing
+        # OpenAIClient never attaches an Authorization header when no key is
+        # configured; we preserve that contract.
         provider = OpenAIProvider(
             base_url=effective_base,
-            api_key=api_key,
+            api_key=api_key or "api-key-not-set",
             http_client=http_client,
         )
         return OpenAIChatModel(config.model, provider=provider)

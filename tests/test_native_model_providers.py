@@ -80,3 +80,34 @@ def test_create_native_model_openai_with_approved_key(monkeypatch: pytest.Monkey
     model = create_native_model(config, network=network, credential_rules=rules)
     assert model is not None
     assert "gpt-4o" in str(getattr(model, "model_name", model))
+
+
+def test_openai_provider_does_not_use_ambient_key_when_no_credential_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: missing api_key_env must not fall back to OPENAI_API_KEY.
+
+    The OpenAI SDK / OpenAIProvider reads OPENAI_API_KEY when api_key=None.
+    We must always supply an explicit (placeholder) key so an ambient secret
+    is never sent to an allowlisted third-party host without admin approval.
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-ambient-secret-must-not-leak")
+    config = ModelConfig(
+        provider="openai",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",  # allowlisted third-party host
+        # deliberately no api_key_env
+    )
+    network = NetworkConfig(model_allowed_hosts=("api.example.com",))
+    model = create_native_model(config, network=network, credential_rules=())
+
+    # The underlying client must not have picked up the ambient key.
+    client = model.provider.client  # type: ignore[attr-defined]
+    # openai.AsyncOpenAI stores the key on the client; inspect the auth header
+    # or the api_key attribute if present.
+    api_key_attr = getattr(client, "api_key", None)
+    assert api_key_attr != "sk-ambient-secret-must-not-leak"
+    # The placeholder we inject must be present instead.
+    assert api_key_attr in ("api-key-not-set", None) or (
+        isinstance(api_key_attr, str) and "ambient" not in api_key_attr
+    )
