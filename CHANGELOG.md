@@ -6,6 +6,7 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Added
 
+- Native SubAgents: `NativeSubAgents` and `SubAgentSpec` provide bounded delegation. Children receive only their own tools and skills; recursive delegation and privilege inheritance are rejected. A2A delegation is limited to approved peers. Evidence is handed off by identifier only.
 - Native sandbox policy: `SandboxPolicy` and `create_sandbox_execution` enforce admin approval, pinned image ID, offline default, safe import/export paths, resource limits and deterministic cleanup. No host fallback and no model-controlled options.
 - Native Skills: `NativeSkills`, `SkillSelection` and `SkillBinding` use the Harness Skills capability for discovery and activation. Selection per config/project/flow/sub-run, resource limits and function-like bindings are preserved. Script execution requires administrative runtime approval; no native host execution is enabled.
 - Native image extraction and evidence validation: `ImageExtractionPhase` and `EvidenceValidationPhase` provide structured, tool-free phases. Raw images are not retained or re-transmitted; the validator receives only source references. Native structured output replaces the custom JSON-parsing/retry engine.
