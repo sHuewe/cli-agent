@@ -64,3 +64,23 @@ async def test_run_stream_yields_events() -> None:
     # Even if the test model produces few events, the stream must complete
     # and history must be updated.
     assert session.usage["requests"] == 1
+
+
+@pytest.mark.asyncio
+async def test_run_stream_structured_output() -> None:
+    """Structured output must stream via stream_output, not stream_text."""
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        text: str
+
+    factory = AgentFactory(model="test")
+    agent = factory.create(output_type=Answer, deps_type=DefaultRunContext)
+    session = NativeMainAgent(agent, session_id="s5")
+
+    chunks = []
+    async for chunk in session.run_stream("structured"):
+        chunks.append(chunk)
+    assert session.usage["requests"] >= 1
+    # History must be updated even for structured streams.
+    assert len(session.history) >= 1

@@ -108,19 +108,34 @@ class NativeMainAgent:
             output_type=output_type,
             cancellation_token=cancellation_token,
         ) as stream:
-            # StreamedRunResult exposes stream_text / stream_output, not itself.
-            async for chunk in stream.stream_text(delta=True):
-                yield chunk
+            # stream_text rejects non-text output. Use stream_output for
+            # structured results and stream_text only for plain text.
+            effective = output_type if output_type is not None else getattr(self._agent, "output_type", str)
+            if effective is not None and effective is not str:
+                async for chunk in stream.stream_output():
+                    yield chunk
+            else:
+                async for chunk in stream.stream_text(delta=True):
+                    yield chunk
             new_messages = getattr(stream, "new_messages", lambda: [])()
             self._history.extend(new_messages)
             self._accumulate_usage(stream)
 
     def _accumulate_usage(self, result: Any) -> None:
-        """Update session counters from a native result or stream."""
-        self._usage["requests"] += 1
-        usage = getattr(result, "usage", None)
-        if usage is None:
+        """Update session counters from a native result or stream.
+
+        Native results expose usage as a property (or, in some versions, a
+        method). We call it when callable and accumulate its counters,
+        including the request count, because tool calls and retries can
+        require multiple model requests per turn.
+        """
+        raw = getattr(result, "usage", None)
+        if raw is None:
             return
-        # pydantic-ai Usage has input_tokens / output_tokens (or similar).
+        # In the pinned version usage is a property returning RunUsage.
+        # Older builds exposed a method; call only when it is a plain function.
+        import types
+        usage = raw() if isinstance(raw, types.MethodType) else raw
+        self._usage["requests"] += int(getattr(usage, "requests", 0) or 0)
         self._usage["input_tokens"] += int(getattr(usage, "input_tokens", 0) or 0)
         self._usage["output_tokens"] += int(getattr(usage, "output_tokens", 0) or 0)
