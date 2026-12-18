@@ -56,3 +56,18 @@ async def test_phase_sequence_records_completion() -> None:
     result = await sequence.run_planning("plan")
     assert result.aborted is False
     assert "planning" in sequence.completed
+
+
+def test_planning_phase_rejects_write_tools() -> None:
+    """Agents with write or shell tools must be rejected at construction."""
+    def write_file(path: str, content: str) -> str:
+        return "wrote"
+
+    factory = AgentFactory(model="test")
+    agent = factory.create(
+        output_type=str,
+        deps_type=DefaultRunContext,
+        tools=[write_file],
+    )
+    with pytest.raises(ValueError, match="read-only agent"):
+        NativePlanningPhase(agent)
