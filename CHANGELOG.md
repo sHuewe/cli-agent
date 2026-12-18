@@ -6,6 +6,7 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Added
 
+- Policy-aware native toolsets, MCP contract binding and approval integration: `ToolPolicy`, `create_policy_aware_toolset` and `verify_mcp_contract` wrap native FilteredToolset / ApprovalRequiredToolset / PrefixedToolset. Allowlists, auto-approvals and MCP contract fingerprints are enforced before execution; legacy tool names are rejected. No compatibility aliases.
 - Introduce Pydantic AI Core and Harness foundation (pinned to 2.82.0 / 0.82.0) with a slim AgentFactory and RunContext interface plus a proof-of-concept demonstrating structured output, tool calls, streaming, and a local HTTP test provider.
 - Native model providers and secure transport: `create_native_model` and `create_native_vision_model` wrap native Pydantic AI Ollama and OpenAI chat models with a policy-enforcing HTTP client (host allowlist, credential binding, TLS, no redirects, no environment proxies). Configuration fields, vision fallback, timeouts and usage remain available for later agent integration.
 
