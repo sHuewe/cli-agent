@@ -217,17 +217,49 @@ async def test_skills_activation_and_resource_access_stay_in_skill_root(contract
         assert (await agent.ask("Use the development skill")).answer == "done"
 
 
-async def test_vision_accepts_new_image_when_enabled(contract):
+@pytest.mark.parametrize("override", [False, True])
+async def test_vision_accepts_new_image_when_enabled(contract, override):
     import base64
 
     image_bytes = b"\x89PNG\r\n\x1a\n" + b"synthetic-image"
-    contract.project(extra='[vision]\nenabled = true\n')
+    image_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode()
+    extracted = "VISUAL-OBSERVATION-481516"
+    contract.project(agent_options="planning_enabled = true",
+                     extra='[vision]\nenabled = true\n' +
+                           ('model = "contract-vision"\n' if override else ""))
 
-    def answer(req):
-        assert contains(req, "data:image/png;base64," + base64.b64encode(image_bytes).decode())
+    def extract(req):
+        assert contains(req, image_url)
+        assert not offered(req)
+        assert req["model"] == ("contract-vision" if override else "contract-model")
+        assert contains(req, "Analyze the image")
+        return extracted
+
+    def planning(req):
+        assert req["model"] == "contract-model"
+        assert not contains(req, image_url)
+        assert contains(req, extracted)
+        assert WRITE not in offered(req)
+        return '{"plan":null}'
+
+    def main(req):
+        assert req["model"] == "contract-model"
+        assert not contains(req, image_url)
+        assert contains(req, extracted)
         return "image answer"
 
-    contract.provider.script(answer)
+    def followup(req):
+        assert not contains(req, image_url)
+        assert contains(req, extracted)
+        return "follow-up answer"
+
+    contract.provider.script(extract, planning, main, planning, followup)
     async with contract.builder().build() as agent:
         result = await agent.ask("Analyze the image", images=[ImageAttachment("image/png", image_bytes)])
-    assert result.answer == "image answer"
+        assert result.answer == "image answer"
+        phases = [e.phase for e in result.events if e.type == "model_started"]
+        assert phases == ["image_extraction", "planning", "main"]
+        next_result = await agent.ask("Follow up")
+        assert next_result.answer == "follow-up answer"
+        assert not any(e.phase == "image_extraction" for e in next_result.events)
+    assert sum(contains(req, image_url) for req in contract.provider.requests) == 1
