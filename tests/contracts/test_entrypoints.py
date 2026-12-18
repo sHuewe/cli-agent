@@ -125,6 +125,11 @@ async def test_agui_real_session_approval_interrupt_and_resume_exactly_once(cont
             assert outcome["type"] == "interrupt"
             interrupt, = outcome["interrupts"]
             assert interrupt["toolCallId"] == tool_call["id"]
+            started, = [e for e in first if e["type"] == "TOOL_CALL_START"]
+            assert started["toolCallId"] == tool_call["id"]
+            assert started["toolCallName"] == "os__write_file"
+            ended, = [e for e in first if e["type"] == "TOOL_CALL_END"]
+            assert ended["toolCallId"] == tool_call["id"]
             assert not path.exists()
             assert len(contract.provider.requests) == 1
 
@@ -144,6 +149,11 @@ async def test_agui_real_session_approval_interrupt_and_resume_exactly_once(cont
             }
             final_events = sse(await client.post("/ag-ui", json=resumed, headers=headers))
             assert final_events[-1]["outcome"] == {"type": "success"}
+            status, = [e for e in final_events if e["type"] == "TOOL_CALL_RESULT"]
+            assert status["toolCallId"] == tool_call["id"]
+            assert status["content"] == ("success" if decision else "denied")
+            assert "API-CONTENT" not in json.dumps(status)
+            assert not any(e["type"] == "TOOL_CALL_START" for e in final_events)
             answer = "".join(e.get("delta", "") for e in final_events if e["type"] == "TEXT_MESSAGE_CONTENT")
             assert answer == "AG-UI completed"
             assert path.exists() is decision

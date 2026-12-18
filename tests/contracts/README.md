@@ -18,6 +18,10 @@ uv run --frozen --extra dev --extra telemetry python -O -m pytest tests/contract
 All contracts are included in the existing full-test and coverage jobs and in
 the normal/optimized adversarial-security job on Linux and Windows. No real
 model, API account, Docker daemon or external network access is required.
+The real Chroma case skips if the optional dependency is absent; the dedicated
+Linux/Windows optional Chroma CI job installs and verifies the locked RAG
+profile, running the Chroma contracts with normal and optimized Python. The
+real Docker integration remains in its dedicated workflow.
 
 ## Boundaries and test design
 
@@ -56,13 +60,17 @@ model, API account, Docker daemon or external network access is required.
 | `test_a2a_security.py` | Admin host allowlist, discovery without credentials, exact credential binding, actual approved/denied delegation, cross-origin card rejection |
 | `test_agent_phases.py` | Session history/reset, phase events and token usage, planning on/off and no planning writes, evidence/validation on/off and evidence persistence, sub-run switch, image input on/off, JSON response and Ollama/data tool integration, skill activation and bounded resources |
 | `test_knowledge_and_delegation.py` | Real OKF retrieval, untrusted navigation reference rejection, knowledge reentry and shared limit, disallowed implicit retrieval, sub-run permission inheritance/no recursive delegation |
-| `test_entrypoints.py` | Real CLI output and minimum admin AI label, workspace project config vs machine policy, Flow tool/path policy and checkpoint resume, authenticated AG-UI approval interruption/resumption and invalid/replayed requests |
+| `test_entrypoints.py` | Real CLI output and minimum admin AI label, workspace project config vs machine policy, Flow tool/path policy and checkpoint resume, authenticated AG-UI approval interruption/resumption, correlated safe tool-status results and invalid/replayed requests |
+| `test_progress_and_vision.py` | SDK approval/status event correlation and redaction, real approved/denied workspace image analysis, selective attachment re-extraction and reset revocation |
+| `test_optional_chroma.py` | Real persistent Chroma with loopback embeddings, verified selection/provenance, no index creation on missing database, required/best-effort configuration |
 
 ## When migrating the engine
 
 Keep the tests and their assertions as the acceptance baseline for the new
-engine. The admin policy, SDK/CLI/Flow/API contracts, tool schemas, phase
-switches and security effects should remain the same. A failed contract is
+engine. The admin policy, SDK/CLI/Flow/API contracts, phase
+switches and security effects should remain the same. Native tool names and
+necessary native argument schemas are the intentional migration exception;
+no legacy-name aliases or unchecked approval transfers. A failed contract is
 a regression candidate, not an instruction to loosen the expected policy.
 
 The model scripts deliberately use the existing model-facing tool names and
@@ -77,8 +85,11 @@ approval decisions or public events just to make a migration pass.
 This baseline now includes the separate, tool-free image-extraction phase.
 The Vision model inherits the main model unless explicitly overridden;
 planning, main and ordinary follow-up requests receive extracted text, not
-raw attachments. Optional real Chroma/RAG, real container sandbox isolation,
-remote TLS infrastructure and browser rendering continue to require their
-existing dedicated tests and integration environments. Neither line coverage
+raw attachments. The baseline also verifies targeted re-extraction and reset
+revocation, actual Chroma retrieval and real container isolation through the
+dedicated CI profiles. Remote TLS infrastructure and browser rendering
+continue to require their existing dedicated tests and environments. Neither line coverage
 nor a passing contract suite alone proves security equivalence. Evaluate
 LLM answer quality separately on representative tasks.
+
+See the [v1.2.0 migration acceptance baseline](../../docs/v1.2.0-migration-baseline.md) for the interface/security inventory, old tool identities and verification record.
