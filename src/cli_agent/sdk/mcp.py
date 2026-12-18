@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import copy
 import json
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from cli_agent.runtime.debug_trace import trace_event, trace_mcp_result
 from cli_agent.security.mcp_limits import (
     MCP_TOOL_CALL_TIMEOUT_SECONDS, await_mcp_operation,
     enforce_mcp_tool_result_limit,
@@ -82,20 +84,34 @@ async def execute_direct_tool(runtime: Any, name: str, supplied: Any) -> DirectM
         key = next(iter(properties))
         args = {key: supplied}
 
+    call_id = uuid.uuid4().hex
+    trace_event(runtime, "tool.requested", phase="sdk.direct", tool=name, call_id=call_id, arguments=args)
     validation_error = validate_mcp_tool_arguments(
         tool_name=name, schema=schema, arguments=args,
     )
     if validation_error is not None:
         raise ValueError(f"Invalid MCP tool arguments: {validation_error}")
     if runtime._requires_approval(server, native_name, exposed_name=name):
-        approved = await runtime._approve_tool_call(name, args)
+        # Keep trace correlation without changing the existing approval callback
+        # protocol or exposing data to normal events.
+        previous_id = getattr(runtime, "_debug_approval_call_id", None)
+        runtime._debug_approval_call_id = call_id
+        try:
+            approved = await runtime._approve_tool_call(name, args)
+        finally:
+            runtime._debug_approval_call_id = previous_id
         if not approved:
             raise PermissionError(f"Tool invocation denied: {name}")
-    result = await await_mcp_operation(
-        session.call_tool(native_name, args),
-        timeout_seconds=getattr(runtime, "mcp_tool_timeout", MCP_TOOL_CALL_TIMEOUT_SECONDS),
-        operation=f"MCP-Tool {name!r}",
-    )
+    try:
+        result = await await_mcp_operation(
+            session.call_tool(native_name, args),
+            timeout_seconds=getattr(runtime, "mcp_tool_timeout", MCP_TOOL_CALL_TIMEOUT_SECONDS),
+            operation=f"MCP-Tool {name!r}",
+        )
+    except BaseException as exc:
+        trace_event(runtime, "tool.error", phase="sdk.direct", tool=name, call_id=call_id, error_type=type(exc).__name__)
+        raise
+    trace_mcp_result(runtime, result, phase="sdk.direct", tool=name, call_id=call_id)
     text = enforce_mcp_tool_result_limit(_result_text(result))
     structured = getattr(result, "structuredContent", None)
     if structured is not None:

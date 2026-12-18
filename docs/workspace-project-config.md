@@ -88,6 +88,10 @@ conversation behavior are unchanged. Only enable editing for trusted UI
 users; this intentionally allows them to change the agent's base instructions,
 not its actual tool permissions.
 
+## Local debug trace
+
+`[logging].debug_trace = true` in project.toml requests content recording for this workspace. The project may also set it to false to override the global setting. It never grants the capability: the machine-wide `[logging].allow_debug_trace = true` is required. See [Debug Trace](debug-trace.md).
+
 ## Optional agent capabilities
 
 ```toml

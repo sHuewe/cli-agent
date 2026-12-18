@@ -107,6 +107,8 @@ def initialize_security_audit(owner: object, policy: object) -> None:
 
 
 def record_security_event(owner: object, event: str, outcome: str, *, identifier: str | None = None) -> None:
+    from cli_agent.runtime.debug_trace import trace_event
+    trace_event(owner, "security.event", action=event, outcome=outcome, identifier=identifier)
     audit = getattr(owner, "_security_audit", None)
     if isinstance(audit, SecurityAudit):
         audit.emit(event, outcome, identifier=identifier)

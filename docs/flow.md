@@ -334,7 +334,7 @@ Stable IDs may be configured via `iteration_id`, derived from each item. They en
 
 A complete introductory example is at [examples/flow-basic](../examples/flow-basic/README.md). From that directory, run `cli-agent-flow validate flow.toml` followed by `cli-agent-flow run flow.toml`; the current directory becomes the workspace.
 
-With `dump_llm_context=true`, context dumps use the flow step ID as filename prefix. `foreach` adds a reserved separator and iteration number, e.g. `process.foreach-1_main_system_prompt.json`. Long IDs are shortened deterministically with a hash to keep filenames within safe bounds.
+With `dump_llm_context=true` and administrative `[logging].allow_debug_trace=true`, context dumps use the flow step ID as filename prefix. `foreach` adds a reserved separator and iteration number, e.g. `process.foreach-1_main_system_prompt.json`. Long IDs are shortened deterministically with a hash to keep filenames within safe bounds. Alternatively enable `[logging].debug_trace=true` in config.toml or project.toml with the same admin grant to record one JSONL trace per executed agent/step under `.cli-agent/traces/`. See [Debug Trace](debug-trace.md).
 
 ## Security model
 

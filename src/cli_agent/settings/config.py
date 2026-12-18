@@ -189,10 +189,7 @@ class LoggingConfig:
     enabled: bool = True
     level: str = "INFO"
     file: Path = application_directory() / "cli-agent.log"
-    log_prompts: bool = False
-    log_tool_calls: bool = False
-    log_model_messages: bool = False
-    log_tool_results: bool = False
+    debug_trace: bool = False
     max_bytes: int = 5_000_000
     backup_count: int = 3
 
@@ -496,14 +493,16 @@ def _logging_file(values: dict[str, Any], defaults: LoggingConfig) -> Path:
 
 def _logging_config(values: dict[str, Any]) -> LoggingConfig:
     defaults = LoggingConfig()
+    # Accept obsolete false values from previously generated configs, but never
+    # silently broaden a selective content logging request to a full trace.
+    for key in ("log_prompts", "log_tool_calls", "log_model_messages", "log_tool_results"):
+        if _bool_value(values, key, False, section="[logging]"):
+            raise ValueError(f"[logging].{key} was removed; use logging.debug_trace with an administrative grant.")
     return LoggingConfig(
         enabled=_bool_value(values, "enabled", defaults.enabled, section="[logging]"),
         level=str(values.get("level", defaults.level)).upper(),
         file=_logging_file(values, defaults),
-        log_prompts=_bool_value(values, "log_prompts", defaults.log_prompts, section="[logging]"),
-        log_tool_calls=_bool_value(values, "log_tool_calls", defaults.log_tool_calls, section="[logging]"),
-        log_model_messages=_bool_value(values, "log_model_messages", defaults.log_model_messages, section="[logging]"),
-        log_tool_results=_bool_value(values, "log_tool_results", defaults.log_tool_results, section="[logging]"),
+        debug_trace=_bool_value(values, "debug_trace", defaults.debug_trace, section="[logging]"),
         max_bytes=int(values.get("max_bytes", defaults.max_bytes)),
         backup_count=int(values.get("backup_count", defaults.backup_count)),
     )

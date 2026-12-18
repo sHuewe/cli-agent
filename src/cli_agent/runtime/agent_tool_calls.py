@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event, trace_mcp_result
+
 from cli_agent.security.audit import record_security_event
 
 import copy
@@ -140,6 +142,7 @@ async def process_tool_calls(
         function = tool_call.get("function", {})
         exposed_name = function.get("name")
         arguments = function.get("arguments") or {}
+        trace_event(agent, "tool.requested", phase=phase, tool=exposed_name, call_id=tool_call.get("id"), arguments=arguments)
         if not isinstance(arguments, dict):
             try:
                 arguments = json.loads(arguments)
@@ -201,6 +204,7 @@ async def process_tool_calls(
                     source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
                     if source_ref:
                         result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+            trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
             record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
             if callback is not None:
@@ -265,6 +269,7 @@ async def process_tool_calls(
                 result = ("Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
                           if is_sandbox_tool_name(exposed_name) else
                           "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
+            trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
             record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
             if callback is not None:
@@ -413,12 +418,7 @@ async def process_tool_calls(
                 transient_rejections.append(
                     (assistant_message, tool_call, tool_message)
                 )
-                if agent.logging_config.log_tool_calls:
-                    logger.info(
-                        "knowledge_tool_call_duplicate name=%s arguments=%s",
-                        exposed_name,
-                        json.dumps(arguments, ensure_ascii=False),
-                    )
+                trace_event(agent, "tool.duplicate", phase=phase, tool=exposed_name, call_id=tool_call.get("id"))
                 continue
 
             requested_path = _normalize_knowledge_path(
@@ -444,9 +444,8 @@ async def process_tool_calls(
                     (assistant_message, tool_call, tool_message)
                 )
                 logger.info(
-                    "knowledge_tool_call_undiscovered name=%s path=%s",
+                    "knowledge_tool_call_undiscovered name=%s",
                     exposed_name,
-                    requested_path,
                 )
                 continue
 
@@ -460,13 +459,7 @@ async def process_tool_calls(
                 "tool_started",
                 {"call_id": event_id, "tool": exposed_name},
             )
-        if agent.logging_config.log_tool_calls:
-            logger.info(
-                "tool_call phase=%s name=%s arguments=%s",
-                phase,
-                exposed_name,
-                json.dumps(arguments, ensure_ascii=False),
-            )
+        trace_event(agent, "tool.dispatched", phase=phase, tool=exposed_name, call_id=event_id)
         record_security_event(agent, "tool_dispatch", "started", identifier=exposed_name)
         try:
             with span("mcp.call", phase=phase, server=server_config.name,
@@ -479,6 +472,7 @@ async def process_tool_calls(
                 if getattr(result, "isError", False):
                     mark_error(mcp_span, "mcp_result_error")
         except BaseException as exc:
+            trace_event(agent, "tool.error", phase=phase, tool=exposed_name, call_id=event_id, error_type=type(exc).__name__)
             record_security_event(agent, "tool_result", "error", identifier=exposed_name)
             # Always balance TOOL_CALL_START, including timeout and cancellation.
             if event_callback is not None:
@@ -493,6 +487,7 @@ async def process_tool_calls(
                 )
             raise
 
+        trace_mcp_result(agent, result, phase=phase, tool=exposed_name, call_id=event_id)
         record_security_event(agent, "tool_result", "error" if getattr(result, "isError", False) else "success", identifier=exposed_name)
         if event_callback is not None:
             finished_payload = {
@@ -571,9 +566,8 @@ async def process_tool_calls(
                 if knowledge_selection_token is not None:
                     knowledge_document_path = str(document["path"])
                     logger.info(
-                        "knowledge_concept_registered selection_token=%s path=%s",
+                        "knowledge_concept_registered selection_token=%s",
                         knowledge_selection_token,
-                        knowledge_document_path,
                     )
                     if (
                         max_concept_reads is not None
@@ -715,13 +709,7 @@ async def process_tool_calls(
             len(result_text),
             compressed,
         )
-        if agent.logging_config.log_tool_results:
-            logger.info(
-                "tool_result_content phase=%s name=%s content=%s",
-                phase,
-                exposed_name,
-                result_text,
-            )
+        trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result_text, is_error=is_error)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "content": result_text,

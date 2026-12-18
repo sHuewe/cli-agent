@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event, traced_chat
+
 from cli_agent.models.image_input import ImageAttachment, normalize_images, user_message, validate_history_images
 
 import copy
@@ -153,6 +155,7 @@ class ConversationMixin:
                 indent=2,
             )
 
+        trace_event(self, "history.reset")
         self.history.clear()
         self._agui_pending_original_images = []
         reset_knowledge_reentry_context(self)
@@ -181,6 +184,7 @@ class ConversationMixin:
 
         raw_user_message = user_message(prompt, normalize_images(images))
         validate_history_images([*self.history, raw_user_message], enabled=getattr(self, "vision_enabled", False))
+        trace_event(self, "user.message", message=raw_user_message, history=self.history)
         command = re.fullmatch(r"(enable|disable)\s+(\S+)", prompt.strip()) if not images else None
         if command:
             action, server_name = command.groups()
@@ -211,9 +215,6 @@ class ConversationMixin:
         artifacts = getattr(self, "_result_artifacts", None)
         if artifacts is not None:
             artifacts.cleanup()
-
-        if self.logging_config.log_prompts:
-            logger.info("user_prompt=%s", prompt)
 
         getattr(self, "_sub_runs", []).clear()
         clear_knowledge_contexts(self)
@@ -326,6 +327,7 @@ class ConversationMixin:
             ]
         )
         self._dump_context(working_messages, phase="main")
+        trace_event(self, "turn.completed", answer=answer)
         return answer
 
     async def _ensure_json_response(
@@ -432,6 +434,7 @@ class ConversationMixin:
                     result["content"] = annotate_source_result(
                         result["content"], source_ref=source_ref, tool_name=name,
                     )
+        trace_event(self, "frontend.results", results=results)
         messages.extend(results)
         tools = self._model_tools()
         if getattr(self, "_agui_frontend_tools", None):
@@ -466,6 +469,7 @@ class ConversationMixin:
             {"role": "assistant", "content": answer},
         ])
         self._dump_context(messages, phase="main")
+        trace_event(self, "turn.completed", answer=answer)
         return answer
 
     def sub_run_snapshots(self) -> list[dict[str, Any]]:
@@ -754,10 +758,10 @@ class ConversationMixin:
                 knowledge_stage(self, "initial_search")
                 try:
                     initial_search = await self._vector_session.search(prompt)
-                except Exception:
+                except Exception as exc:
                     if vector_required or not active_okf:
                         raise
-                    logger.warning("optional_vector_search_failed_fallback_to_okf", exc_info=True)
+                    logger.warning("optional_vector_search_failed_fallback_to_okf error_type=%s", type(exc).__name__)
                     active_vector = False
                 else:
                     trace_observe(
@@ -1196,7 +1200,8 @@ class ConversationMixin:
         message: str,
     ) -> dict[str, Any]:
         """Append a transient error for an invalid model-requested tool call."""
-        logger.warning("tool_call_rejected name=%s reason=%s", tool_name, message)
+        logger.warning("tool_call_rejected")
+        trace_event(self, "tool.rejected", tool=tool_name, call_id=tool_call.get("id"), reason=message)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "content": f"FEHLER: {message}",
@@ -1294,7 +1299,7 @@ class ConversationMixin:
             },
         ]
 
-        message = await self.model_client.chat(
+        message = await traced_chat(self, "compression",
             compression_messages,
             [],
         )

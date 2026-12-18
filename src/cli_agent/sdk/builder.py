@@ -32,7 +32,7 @@ def _host_list(values: Any, key: str) -> tuple[str, ...]:
 
 def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminConfig:
     allowed = {"model_allowed_hosts", "mcp_allowed_hosts", "web_allowed_hosts",
-               "model_credentials", "trusted_servers", "web_providers", "telemetry_enabled",
+               "model_credentials", "trusted_servers", "web_providers", "telemetry_enabled", "allow_debug_trace",
                "a2a_allowed_hosts", "a2a_credentials"}
     unknown = set(overrides) - allowed
     if unknown:
@@ -42,6 +42,11 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         for k, v in overrides.items() if k.endswith("_allowed_hosts")
     }
     result = replace(policy, network=replace(policy.network, **net))
+    if "allow_debug_trace" in overrides:
+        enabled = overrides["allow_debug_trace"]
+        if type(enabled) is not bool:
+            raise ValueError("allow_debug_trace must be a boolean.")
+        result = replace(result, allow_debug_trace=enabled)
     if "telemetry_enabled" in overrides:
         enabled = overrides["telemetry_enabled"]
         if type(enabled) is not bool:

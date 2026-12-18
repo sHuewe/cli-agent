@@ -56,7 +56,7 @@ trust model.
   [sandbox](docs/sandbox.md), [OKF](docs/mcp-okf.md) and
   [vector retrieval](docs/knowledge-vector.md)
 - [Security and limitations](docs/security.md), [deployment](docs/deployment.md)
-  and [local optional telemetry](docs/telemetry.md)
+  and [local optional telemetry](docs/telemetry.md); [local debug trace](docs/debug-trace.md)
 
 ## Requirements and installation
 

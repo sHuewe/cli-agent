@@ -138,6 +138,7 @@ class AdminConfig:
     mcp: McpPolicy = McpPolicy()
     sandbox: SandboxConfig = SandboxConfig()
     telemetry_enabled: bool = False
+    allow_debug_trace: bool = False
     security_audit_enabled: bool = False
     security_audit_revision: str = "unspecified"
     security_audit_remote: RemoteAuditConfig = RemoteAuditConfig()
@@ -409,6 +410,12 @@ def _trusted_server(values: dict[str, Any], index: int) -> TrustedMcpServer:
     )
 
 
+def _parse_logging_policy(values: Any) -> bool:
+    if not isinstance(values, dict) or set(values) - {"allow_debug_trace"}:
+        raise ValueError("[logging] in admin_config.toml must contain only allow_debug_trace.")
+    return _bool_value(values, "allow_debug_trace", False, section="Admin logging")
+
+
 def _parse_telemetry_policy(values: Any) -> bool:
     """Only an explicit Boolean grant in administrative policy enables tracing."""
     if not isinstance(values, dict):
@@ -519,6 +526,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         mcp=McpPolicy(trusted_servers=trusted_servers),
         sandbox=parse_sandbox_config(values.get("sandbox", {})),
         telemetry_enabled=_parse_telemetry_policy(values.get("telemetry", {})),
+        allow_debug_trace=_parse_logging_policy(values.get("logging", {})),
         security_audit_enabled=audit_enabled,
         security_audit_revision=audit_revision,
         security_audit_remote=audit_remote,

@@ -186,6 +186,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cli-agent-api", description="Local-only Agent API")
     parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--debug-trace", action="store_true", help="Record sensitive local session traces (requires admin grant).")
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     parser.add_argument("--model", default=None)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -248,6 +249,8 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
         workspace_access=args.os_access, workspace=workspace,
     )
     configure_logging(config.logging)
+    from cli_agent.settings.debug_policy import effective_trace_logging
+    logging_config = effective_trace_logging(config.logging, admin, requested=getattr(args, "debug_trace", False))
     from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
     telemetry_config = effective_telemetry(config.telemetry, admin)
     configure_telemetry(telemetry_config)
@@ -266,7 +269,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
         agent = ContextFileCliAgent(
             workspace, model_client, config.mcp_servers,
             **vision_agent_options(config),
-            logging_config=config.logging,
+            logging_config=logging_config,
             agent_timezone=config.agent.timezone,
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
             planning_enabled=config.agent.planning_enabled,

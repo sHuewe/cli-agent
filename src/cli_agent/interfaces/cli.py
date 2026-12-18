@@ -37,6 +37,7 @@ from cli_agent.platform.execution import (
     resolve_excluded_paths,
 )
 from cli_agent.platform.logging_setup import configure_logging, process_log_file
+from cli_agent.settings.debug_policy import effective_debug_config
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.models.prompt_template import PromptTemplate, parse_variable_assignments
@@ -213,6 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Fixed localhost Web UI port (default: automatically selected). Requires --with-web-ui.")
     parser.add_argument("--skill", action="append", default=[], metavar="NAME", help="Activate a configured Agent Skill; repeat for multiple skills.")
     parser.add_argument("--debug", action="store_true", help="Show a complete traceback when an error occurs")
+    parser.add_argument("--debug-trace", action="store_true", help="Record a sensitive local session trace (requires admin grant).")
     return parser
 
 
@@ -584,6 +586,7 @@ async def run(args: argparse.Namespace) -> None:
         else load_config(args.config)
     )
     admin_config: AdminConfig = load_admin_config()
+    config = effective_debug_config(config, admin_config, requested=getattr(args, "debug_trace", False))
     config = apply_model_cli_override(config, model=args.model)
     from cli_agent.settings.project_config import read_project_system_prompt
     project_system_prompt = read_project_system_prompt(
@@ -708,6 +711,8 @@ async def run(args: argparse.Namespace) -> None:
     )
     if config.logging.enabled:
         print(_status_text(f"Logdatei: {process_log_file(config.logging.file)}"))
+    if getattr(config.logging, "debug_trace", False):
+        print(_status_text("WARNING: Debug trace enabled. Sensitive contents are recorded under .cli-agent/traces/."))
     if config.okf:
         print(_status_text(f"OKF-Repository: {config.okf.repository}"))
     for file_context in file_contexts:
@@ -760,6 +765,7 @@ async def run(args: argparse.Namespace) -> None:
             OneShotRunOptions(
                 workspace=workspace,
                 prompt=one_shot_prompt,
+                debug_trace=getattr(args, "debug_trace", False),
                 config_file=args.config,
                 model=args.model,
                 workspace_access=args.os_access,

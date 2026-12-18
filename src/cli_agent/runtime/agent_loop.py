@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event, traced_chat
+
 import copy
 import json
 import logging
@@ -350,7 +352,7 @@ async def run_model_loop(
                         agent, chat_messages, chat_tools, response_schema=KNOWLEDGE_SELECTION_SCHEMA,
                     )
                     try:
-                        message = await agent.model_client.chat(
+                        message = await traced_chat(agent, phase,
                             messages=chat_messages, tools=chat_tools,
                             response_schema=KNOWLEDGE_SELECTION_SCHEMA,
                         )
@@ -362,11 +364,11 @@ async def run_model_loop(
                         structured_selection_rejected = True
                         logger.warning("knowledge_structured_selection_unavailable http_status=%s", status)
                         start_knowledge_model_request(agent, chat_messages, chat_tools)
-                        message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
+                        message = await traced_chat(agent, phase, messages=chat_messages, tools=chat_tools)
                 else:
                     if phase == "knowledge":
                         start_knowledge_model_request(agent, chat_messages, chat_tools)
-                    message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
+                    message = await traced_chat(agent, phase, messages=chat_messages, tools=chat_tools)
                 if phase == "knowledge":
                     finish_knowledge_model_request(agent, response=message)
                 usage = getattr(agent.model_client, "last_usage", None)
@@ -404,12 +406,6 @@ async def run_model_loop(
         agent._dump_context(messages, phase=phase)
         if phase == "knowledge":
             agent._dump_value("knowledge_last_model_message.json", message)
-        if agent.logging_config.log_model_messages:
-            logger.info(
-                "model_message phase=%s message=%s",
-                phase,
-                json.dumps(message, ensure_ascii=False),
-            )
 
         tool_calls = message.get("tool_calls") or []
         if phase in {"main", "sub"}:
@@ -816,6 +812,7 @@ async def run_model_loop(
                 )
             status = "success"
             debug_args = (internal_call.get("function") or {}).get("arguments")
+            trace_event(agent, "tool.requested", phase=phase, tool=tool_name, call_id=event_id, arguments=debug_args)
             recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
             if recorder is not None:
                 recorder(event_id, debug_args)
@@ -891,6 +888,7 @@ async def run_model_loop(
                     )
                 logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
             finally:
+                trace_event(agent, "tool.result", phase=phase, tool=tool_name, call_id=event_id, result=result_text, status=status)
                 if evidence.debug_enabled:
                     evidence.record_debug_update(
                         call_id=event_id, arguments=debug_args,
@@ -915,6 +913,7 @@ async def run_model_loop(
             calls += 1
             state.tool_calls = calls
             event_id = sub_call["id"]
+            trace_event(agent, "tool.requested", phase=phase, tool=START_SUB_RUN, call_id=event_id, arguments=sub_call["function"].get("arguments"))
             callback = getattr(agent, "event_callback", None)
             if callback is not None:
                 await callback("tool_started", {"call_id": event_id, "tool": START_SUB_RUN})
@@ -930,6 +929,7 @@ async def run_model_loop(
             except (ValueError, RuntimeError, TypeError) as exc:
                 status = "error"
                 result_text = json.dumps({"status": "failed", "error": str(exc)[:1200]}, ensure_ascii=False)
+            trace_event(agent, "tool.result", phase=phase, tool=START_SUB_RUN, call_id=event_id, result=result_text, status=status)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result_text})
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": START_SUB_RUN, "status": status})
@@ -937,6 +937,7 @@ async def run_model_loop(
             calls += 1
             state.tool_calls = calls
             event_id = publish_call["id"]
+            trace_event(agent, "tool.requested", phase=phase, tool=PUBLISH_TOOL_NAME, call_id=event_id, arguments=publish_call["function"].get("arguments"))
             event_callback = getattr(agent, "event_callback", None)
             if event_callback is not None:
                 await event_callback("tool_started", {"call_id": event_id, "tool": PUBLISH_TOOL_NAME})
@@ -962,6 +963,7 @@ async def run_model_loop(
             except (ValueError, RuntimeError, OSError) as exc:
                 status = "error"
                 result_text = "Could not publish download: " + str(exc)[:500]
+            trace_event(agent, "tool.result", phase=phase, tool=PUBLISH_TOOL_NAME, call_id=event_id, result=result_text, status=status)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result_text})
             if event_callback is not None:
                 await event_callback("tool_finished", {

@@ -247,6 +247,8 @@ class KnowledgeTraceCollector:
 
 def trace_observe(agent: Any, action: str, **data: Any) -> None:
     """Never let optional instrumentation alter Knowledge search or answers."""
+    from cli_agent.runtime.debug_trace import trace_event
+    trace_event(agent, "knowledge." + action, **data)
     collector = getattr(agent, "_sdk_knowledge_trace_collector", None)
     if collector is None:
         return
