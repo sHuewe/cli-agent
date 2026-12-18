@@ -13,7 +13,7 @@ import os
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
+import httpx2
 
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig, validate_http_url
 from cli_agent.security.tls import TlsTrustRule, create_tls_context
@@ -27,15 +27,17 @@ def create_secure_http_client(
     timeout: float,
     tls_trust: tuple[TlsTrustRule, ...] = (),
     headers: dict[str, str] | None = None,
-) -> httpx.AsyncClient:
-    """Return an httpx client that enforces cli-agent network policy.
+) -> httpx2.AsyncClient:
+    """Return an httpx2 client that enforces cli-agent network policy.
 
     - No environment proxies (trust_env=False)
     - No redirects (follow_redirects=False)
     - Host-scoped TLS context (never disables verification)
     - Explicit timeout
+
+    Uses httpx2 to avoid the pydantic-ai deprecation of legacy httpx.AsyncClient.
     """
-    return httpx.AsyncClient(
+    return httpx2.AsyncClient(
         base_url=base_url.rstrip("/"),
         timeout=timeout,
         follow_redirects=False,
