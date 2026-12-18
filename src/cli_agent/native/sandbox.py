@@ -36,9 +36,13 @@ class SandboxPolicy:
             raise ValueError(
                 "Sandbox execution requires administrative runtime approval."
             )
-        if not self.image_id or self.image_id.startswith("latest"):
+        # Match the hardened backend: only a complete sha256 digest is accepted.
+        # Floating tags (python:latest, python:3.12) and truncated digests are rejected.
+        import re
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", self.image_id or ""):
             raise ValueError(
-                "Sandbox image must be a pinned image ID, not a floating tag."
+                "Sandbox image must be a complete pinned sha256 image ID "
+                "(sha256:<64 hex chars>), not a floating tag or truncated digest."
             )
         if self.memory_mb < 1 or self.timeout_seconds < 1 or self.pids < 1:
             raise ValueError("Resource limits must be positive.")

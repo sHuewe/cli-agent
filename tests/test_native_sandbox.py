@@ -12,30 +12,41 @@ from cli_agent.native.sandbox import (
 
 def test_policy_requires_admin_approval() -> None:
     with pytest.raises(ValueError, match="administrative runtime approval"):
-        SandboxPolicy(runtime_name="python", image_id="sha256:abc", admin_approved=False)
+        SandboxPolicy(runtime_name="python", image_id="sha256:" + "a" * 64, admin_approved=False)
 
 
 def test_policy_rejects_floating_image_tag() -> None:
-    with pytest.raises(ValueError, match="pinned image ID"):
-        SandboxPolicy(
-            runtime_name="python",
-            image_id="latest",
-            admin_approved=True,
-        )
+    for bad in ("latest", "python:latest", "python:3.12", "sha256:abc", "sha256:" + "a" * 63):
+        with pytest.raises(ValueError, match="pinned sha256 image ID"):
+            SandboxPolicy(
+                runtime_name="python",
+                image_id=bad,
+                admin_approved=True,
+            )
+
+
+def test_policy_accepts_complete_sha256_id() -> None:
+    policy = SandboxPolicy(
+        runtime_name="python",
+        image_id="sha256:" + "a" * 64,
+        admin_approved=True,
+    )
+    assert policy.image_id.startswith("sha256:")
+    assert len(policy.image_id) == 7 + 64
 
 
 def test_policy_rejects_absolute_or_parent_paths() -> None:
     with pytest.raises(ValueError, match="safe relative path"):
         SandboxPolicy(
             runtime_name="python",
-            image_id="sha256:abc",
+            image_id="sha256:" + "a" * 64,
             admin_approved=True,
             allowed_imports=("/etc/passwd",),
         )
     with pytest.raises(ValueError, match="safe relative path"):
         SandboxPolicy(
             runtime_name="python",
-            image_id="sha256:abc",
+            image_id="sha256:" + "a" * 64,
             admin_approved=True,
             allowed_exports=("../escape",),
         )
@@ -44,7 +55,7 @@ def test_policy_rejects_absolute_or_parent_paths() -> None:
 def test_execution_is_offline_by_default_and_cleans_up() -> None:
     policy = SandboxPolicy(
         runtime_name="python",
-        image_id="sha256:abc123",
+        image_id="sha256:" + "b" * 64,
         admin_approved=True,
     )
     assert policy.offline is True
@@ -58,7 +69,7 @@ def test_no_host_fallback() -> None:
     """The execution object must not expose a host-execution path."""
     policy = SandboxPolicy(
         runtime_name="python",
-        image_id="sha256:abc123",
+        image_id="sha256:" + "b" * 64,
         admin_approved=True,
     )
     execution = create_sandbox_execution(policy)
@@ -70,7 +81,7 @@ def test_resource_limits_must_be_positive() -> None:
     with pytest.raises(ValueError, match="positive"):
         SandboxPolicy(
             runtime_name="python",
-            image_id="sha256:abc",
+            image_id="sha256:" + "a" * 64,
             admin_approved=True,
             memory_mb=0,
         )
