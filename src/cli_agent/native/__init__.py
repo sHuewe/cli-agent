@@ -11,12 +11,15 @@ Sub-PR 05 adds a thin NativeMainAgent facade for session lifecycle
 (history, reset, streaming, cancellation, usage).
 Sub-PR 06 adds a workspace-scoped native FileSystem (Harness) with
 explicit tool allowlists and sensitive-file denials.
+Sub-PR 07 adds a native planning phase with read-only toolset, plan
+handoff, abort and simple phase budgets.
 """
 
 from .factory import AgentFactory, DefaultRunContext, RunContext, create_poc_agent
 from .models import create_native_model, create_native_vision_model, create_secure_http_client
 from .filesystem import WorkspaceFileSystemPolicy, create_workspace_filesystem
 from .main_agent import NativeMainAgent
+from .planning import NativePlanningPhase, PhaseBudget, PhaseSequence, PlanningPhaseResult
 from .toolsets import (
     ToolPolicy,
     create_combined_policy_toolset,
@@ -39,4 +42,8 @@ __all__ = [
     "NativeMainAgent",
     "WorkspaceFileSystemPolicy",
     "create_workspace_filesystem",
+    "NativePlanningPhase",
+    "PhaseBudget",
+    "PhaseSequence",
+    "PlanningPhaseResult",
 ]

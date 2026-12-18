@@ -6,6 +6,7 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Added
 
+- Native planning phase: `NativePlanningPhase` and `PhaseSequence` run a read-only planning phase on native Agent runs, preserve plan handoff and cooperative abort, and enforce a simple per-phase turn budget.
 - Workspace-scoped native FileSystem: `WorkspaceFileSystemPolicy` and `create_workspace_filesystem` map none/read/write scope onto the Harness FileSystem with explicit native tool allowlists and sensitive-file denials. No shell and no legacy `os__` aliases.
 - Native Main Agent facade: `NativeMainAgent` maps session lifecycle (history, reset, streaming, cancellation, usage) onto native Pydantic AI Agent runs. Existing CLI/SDK/API contracts are served through this thin layer; the custom main loop is not re-implemented.
 - Policy-aware native toolsets, MCP contract binding and approval integration: `ToolPolicy`, `create_policy_aware_toolset` and `verify_mcp_contract` wrap native FilteredToolset / ApprovalRequiredToolset / PrefixedToolset. Allowlists, auto-approvals and MCP contract fingerprints are enforced before execution; legacy tool names are rejected. No compatibility aliases.
