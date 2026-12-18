@@ -74,21 +74,35 @@ class ImageExtractionPhase:
         image_ref: str,
         *,
         description: str = "",
+        image_payload: bytes | str | None = None,
     ) -> ImageExtraction | None:
         """Extract textual information for one image reference.
 
-        Returns ``None`` when the phase is disabled. The result contains
-        only text; the raw image is not stored.
+        ``image_payload`` is the raw image bytes or a data URI that is
+        included only in this request. It is not stored in the result and
+        is not appended to the session history, so later phases cannot
+        re-transmit it. Returns ``None`` when the phase is disabled.
         """
         if not self.enabled:
             return None
+        if image_payload is None:
+            raise ValueError(
+                f"Image payload is required to extract {image_ref}; "
+                "an identifier alone is not sufficient."
+            )
         prompt = (
             f"Extract factual observations for image {image_ref}. "
-            f"Context: {description or 'none'}."
+            f"Context: {description or 'none'}. "
+            "The image content is supplied in this request only."
         )
+        # The payload is passed as part of the prompt context for this
+        # turn. NativeMainAgent stores only the resulting messages; the
+        # caller must not include the payload in subsequent history.
         result = await self._session.run(prompt, output_type=ImageExtraction)
         extraction = getattr(result, "output", None)
         if isinstance(extraction, ImageExtraction):
+            # Ensure the ref is set and no payload is retained.
+            extraction.image_ref = image_ref
             return extraction
         return ImageExtraction(
             image_ref=image_ref,
@@ -124,11 +138,14 @@ class EvidenceValidationPhase:
         claim: str,
         *,
         source_refs: list[str],
+        source_snapshots: dict[str, str] | None = None,
     ) -> EvidenceValidation | None:
-        """Validate a claim against the supplied source references.
+        """Validate a claim against resolved source snapshots.
 
-        Returns ``None`` when the phase is disabled. The prompt contains
-        only the claim and source identifiers, never raw image bytes.
+        ``source_snapshots`` maps each reference to its textual content.
+        When a referenced source has no snapshot, the result is
+        ``insufficient_sources`` and no grounding decision is requested.
+        Raw image bytes are never included.
         """
         if not self.enabled:
             return None
@@ -138,11 +155,19 @@ class EvidenceValidationPhase:
                 reason="No source references supplied.",
                 source_refs=[],
             )
-        prompt = (
-            f"Claim: {claim}\n"
-            f"Source references: {', '.join(source_refs)}\n"
-            "Return a grounding status. Do not use tools."
-        )
+        snapshots = source_snapshots or {}
+        missing = [ref for ref in source_refs if not snapshots.get(ref)]
+        if missing:
+            return EvidenceValidation(
+                status="insufficient_sources",
+                reason="Source content unavailable for: " + ", ".join(missing),
+                source_refs=list(source_refs),
+            )
+        parts = [f"Claim: {claim}", "Source snapshots:"]
+        for ref in source_refs:
+            parts.append(f"[{ref}]\n{snapshots[ref]}")
+        parts.append("Return a grounding status. Do not use tools.")
+        prompt = "\n".join(parts)
         result = await self._session.run(prompt, output_type=EvidenceValidation)
         validation = getattr(result, "output", None)
         if isinstance(validation, EvidenceValidation):

@@ -42,15 +42,27 @@ def test_validator_rejects_tools() -> None:
 
 
 @pytest.mark.asyncio
+async def test_image_extraction_requires_payload() -> None:
+    factory = AgentFactory(model="test")
+    agent = factory.create(output_type=str, deps_type=DefaultRunContext)
+    phase = ImageExtractionPhase(agent, enabled=True)
+    with pytest.raises(ValueError, match="payload is required"):
+        await phase.run("IMG-abc", description="screenshot")
+
+
+@pytest.mark.asyncio
 async def test_image_extraction_returns_text_only() -> None:
     factory = AgentFactory(model="test")
     agent = factory.create(output_type=str, deps_type=DefaultRunContext)
     phase = ImageExtractionPhase(agent, enabled=True)
-    result = await phase.run("IMG-abc", description="screenshot")
+    result = await phase.run(
+        "IMG-abc",
+        description="screenshot",
+        image_payload=b"fake-image-bytes",
+    )
     assert isinstance(result, ImageExtraction)
-    # The test model may not echo the ref; the contract is text-only output.
-    assert isinstance(result.image_ref, str)
-    # Raw bytes are not retained.
+    assert result.image_ref == "IMG-abc"
+    # Raw bytes are not retained on the result.
     assert not hasattr(result, "image_bytes")
 
 
@@ -81,15 +93,30 @@ async def test_validator_disabled_returns_none() -> None:
 
 
 @pytest.mark.asyncio
+async def test_validator_insufficient_when_snapshot_missing() -> None:
+    factory = AgentFactory(model="test")
+    agent = factory.create(output_type=str, deps_type=DefaultRunContext)
+    phase = EvidenceValidationPhase(agent, enabled=True)
+    result = await phase.run(
+        "claim",
+        source_refs=["src-1"],
+        source_snapshots={},
+    )
+    assert result is not None
+    assert result.status == "insufficient_sources"
+    assert "unavailable" in result.reason
+
+
+@pytest.mark.asyncio
 async def test_validator_prompt_contains_no_raw_image() -> None:
     """The validator prompt must not contain image bytes or data URIs."""
     factory = AgentFactory(model="test")
     agent = factory.create(output_type=str, deps_type=DefaultRunContext)
     phase = EvidenceValidationPhase(agent, enabled=True)
-    # We only check the contract: source refs are identifiers, not payloads.
     result = await phase.run(
         "claim",
-        source_refs=["src-1", "IMG-abc"],
+        source_refs=["src-1"],
+        source_snapshots={"src-1": "The document says the sky is blue."},
     )
     assert result is not None
     assert "data:" not in result.reason
