@@ -11,10 +11,10 @@ id = "build"
 prompt_file = "prompt.md"
 workspace_access = "write"
 response_format = "json"
-approve_tools = ["os__write_file", "os__make_directory"]
+approve_tools = ["write_file", "create_directory"]
 
 [steps.tool_policy]
-allowed_tools = ["os__read_file", "os__write_file", "os__make_directory"]
+allowed_tools = ["read_document", "write_file", "create_directory"]
 write_paths = ["${input.okf_root}/${input.concept.path}"]
 mkdir_paths = ["${input.okf_root}/doctrines/${input.source.slug}/folder-name"]
 ```

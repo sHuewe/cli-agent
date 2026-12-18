@@ -143,6 +143,13 @@ def test_start_server_rejects_duplicate_connection(tmp_path: Path) -> None:
     asyncio.run(exercise())
 
 
+
+def _initialized_mcp():
+    from mcp.types import InitializeResult, ServerCapabilities, Implementation
+    return InitializeResult(protocolVersion="2024-11-05", capabilities=ServerCapabilities(),
+                            serverInfo=Implementation(name="test", version="1"))
+
+
 def test_connect_server_times_out_during_initialize(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -150,7 +157,7 @@ def test_connect_server_times_out_during_initialize(
     class SlowSession:
         async def initialize(self):
             await asyncio.sleep(1)
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(_parameters, *, errlog):
@@ -508,7 +515,7 @@ def test_external_stdio_receives_core_owned_workspace_access_environment(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -590,7 +597,7 @@ def test_external_stdio_receives_core_owned_workspace_directory_environment(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -646,7 +653,7 @@ def test_external_stdio_omits_workspace_directory_without_workspace_access(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):

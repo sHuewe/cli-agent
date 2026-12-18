@@ -186,7 +186,7 @@ async def test_shared_runtime_receives_operator_options_and_approvals(tmp_path, 
                      "--with-os-write", "--with-data", "--with-mcp", "approved",
                      "--skill", "pdf", "--exclude-path", "private",
                      "--add-web-context", "https://docs.example",
-                     "--add-file-context", "README.md", "--approve-tool", "os__write_file",
+                     "--add-file-context", "README.md", "--approve-tool", "write_file",
                      "--host", "0.0.0.0", "--public-url", URL + "/a2a")
     policy = SimpleNamespace(security_audit_enabled=False)
     monkeypatch.setattr(a2a, "load_admin_config", lambda: policy)
@@ -206,7 +206,7 @@ async def test_shared_runtime_receives_operator_options_and_approvals(tmp_path, 
     assert one.excluded_paths == (Path("private"),)
     assert one.context_files == (Path("README.md"),)
     assert one.add_web_context == ("https://docs.example",)
-    assert await one.approval_callback("os__write_file", {}) is True
+    assert await one.approval_callback("write_file", {}) is True
     assert await one.approval_callback("other", {}) is False
     assert run.await_args.kwargs["dependencies"].load_admin_config() is policy
 

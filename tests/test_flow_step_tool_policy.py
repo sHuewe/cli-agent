@@ -23,21 +23,21 @@ def _flow(tmp_path, policy, *, access="write"):
 def test_allowed_tools_and_write_targets_are_parsed(tmp_path):
     flow = _flow(tmp_path, '''
 [steps.tool_policy]
-allowed_tools = ["os__read_file", "os__write_file", "os__make_directory"]
+allowed_tools = ["read_document", "write_file", "create_directory"]
 write_paths = ["out/concept.md"]
 mkdir_paths = ["out"]
 ''')
     assert flow.steps[0].tool_policy == {
-        "allowed_tools": ["os__read_file", "os__write_file", "os__make_directory"],
+        "allowed_tools": ["read_document", "write_file", "create_directory"],
         "write_paths": ["out/concept.md"], "mkdir_paths": ["out"],
     }
 
 
 @pytest.mark.parametrize("policy", [
-    '[steps.tool_policy]\nallowed_tools = ["os__write_file"]\n',
-    '[steps.tool_policy]\nallowed_tools = ["os__write_file"]\nwrite_paths = [123]\n',
-    '[steps.tool_policy]\nallowed_tools = ["os__write_file", "os__write_file"]\nwrite_paths = ["out/concept.md"]\n',
-    '[steps.tool_policy]\nallowed_tools = ["os__write_file"]\nwrite_paths = ["out/concept.md"]\nunknown = true\n',
+    '[steps.tool_policy]\nallowed_tools = ["write_file"]\n',
+    '[steps.tool_policy]\nallowed_tools = ["write_file"]\nwrite_paths = [123]\n',
+    '[steps.tool_policy]\nallowed_tools = ["write_file", "write_file"]\nwrite_paths = ["out/concept.md"]\n',
+    '[steps.tool_policy]\nallowed_tools = ["write_file"]\nwrite_paths = ["out/concept.md"]\nunknown = true\n',
 ])
 def test_rejects_invalid_policy(tmp_path, policy):
     with pytest.raises(ValueError):
@@ -48,7 +48,7 @@ def test_rejects_write_path_when_step_is_read_only(tmp_path):
     with pytest.raises(ValueError, match="workspace_access=write"):
         _flow(tmp_path, '''
 [steps.tool_policy]
-allowed_tools = ["os__write_file"]
+allowed_tools = ["write_file"]
 write_paths = ["out.md"]
 ''', access="read")
 

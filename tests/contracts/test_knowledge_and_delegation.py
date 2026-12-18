@@ -98,7 +98,7 @@ async def test_knowledge_allowlist_disables_implicit_retrieval(contract):
 
 async def test_sub_run_cannot_regain_forbidden_tool_or_delegate_again(contract):
     start = "agent__start_sub_run"
-    write = "os__write_file"
+    write = "write_file"
 
     def delegate(req):
         assert start in offered(req)

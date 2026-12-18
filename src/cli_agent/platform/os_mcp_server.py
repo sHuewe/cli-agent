@@ -12,6 +12,7 @@ from cli_agent.security.mcp_path_policy import read_path_policy
 from cli_agent.settings.config import AppConfig, McpServerConfig, default_config_file, load_config
 from cli_agent.platform.logging_setup import configure_logging
 from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceError
+from cli_agent.native.workspace import SecureFileSystem
 from cli_agent.platform.vision_analysis import (
     VisionConfig,
     analyze_image as analyze_workspace_image, analyze_image_with_model,
@@ -38,8 +39,10 @@ Only write, move or delete a file when the user requested a file change.
         instructions=instructions,
     )
 
+    filesystem = SecureFileSystem(workspace)
+
     @mcp.tool()
-    def list_files(path: str) -> str:
+    async def list_directory(path: str = ".") -> str:
         """
         List files and directories directly below a workspace-relative path.
 
@@ -47,10 +50,19 @@ Only write, move or delete a file when the user requested a file change.
             path: Directory relative to the project workspace. Use "." for
                 the workspace root. Absolute paths and ".." are forbidden.
         """
-        return workspace.list_files(path)
+        return await filesystem.list_directory(path)
 
     @mcp.tool()
-    def read_file(
+    async def read_file(path: str, offset: int = 1, limit: int | None = None) -> str:
+        """Read bounded UTF-8 text with native line numbers (offset is 1-based).
+
+        Use read_document for PDFs, Latin-1 text or ranges of large files.
+        Binary media and protected paths are never returned by this tool.
+        """
+        return await filesystem.read_file(path, offset, limit)
+
+    @mcp.tool()
+    def read_document(
         path: str,
         start_line: int | None = None,
         end_line: int | None = None,
@@ -108,7 +120,7 @@ Only write, move or delete a file when the user requested a file change.
         return workspace.search_text(path, text, max_results)
 
     @mcp.tool()
-    def find_files(path: str, pattern: str, max_results: int = 100) -> str:
+    def find_workspace_files(path: str, pattern: str, max_results: int = 100) -> str:
         """
         Find files recursively below a workspace-relative path using a glob pattern.
 
@@ -124,7 +136,7 @@ Only write, move or delete a file when the user requested a file change.
         return workspace.find_files(path, pattern, max_results)
 
     @mcp.tool()
-    def file_info(path: str) -> str:
+    def workspace_file_info(path: str) -> str:
         """
         Return safe metadata for one workspace-relative file or directory.
 
@@ -168,7 +180,7 @@ Only write, move or delete a file when the user requested a file change.
     if mcp_config.allow_write_files():
 
         @mcp.tool()
-        def write_file(path: str, content: str) -> str:
+        async def write_file(path: str, content: str) -> str:
             """
             Create a UTF-8 text file, or overwrite while preserving existing UTF-8/Latin-1 encoding.
 
@@ -181,7 +193,7 @@ Only write, move or delete a file when the user requested a file change.
                     and ".." are forbidden.
                 content: Complete new text content of the file.
             """
-            return workspace.write_file(path, content)
+            return await filesystem.write_file(path, content)
 
         @mcp.tool()
         def delete_file(path: str) -> str:
@@ -195,7 +207,7 @@ Only write, move or delete a file when the user requested a file change.
             return workspace.delete_file(path)
 
         @mcp.tool()
-        def make_directory(path: str) -> str:
+        async def create_directory(path: str) -> str:
             """
             Create a directory within the project workspace.
 
@@ -203,7 +215,7 @@ Only write, move or delete a file when the user requested a file change.
                 path: Directory relative to the project workspace. Absolute paths
                     and ".." are forbidden.
             """
-            return workspace.make_directory(path)
+            return await filesystem.create_directory(path)
 
         @mcp.tool()
         def copy_file(path_src: str, path_dst: str) -> str:

@@ -719,7 +719,7 @@ id = "one"
 config = "config.toml"
 prompt_file = "prompt.md"
 workspace_access = "write"
-approve_tools = ["os__write_file", "os__make_directory"]
+approve_tools = ["write_file", "create_directory"]
 """.strip(),
         encoding="utf-8",
     )
@@ -727,8 +727,8 @@ approve_tools = ["os__write_file", "os__make_directory"]
     definition = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
 
     assert definition.steps[0].approve_tools == (
-        "os__write_file",
-        "os__make_directory",
+        "write_file",
+        "create_directory",
     )
 
 
@@ -737,7 +737,7 @@ def test_flow_rejects_dynamic_or_duplicate_approve_tools(tmp_path: Path) -> None
     _write_config(tmp_path / "config.toml")
 
     for value, message in (
-        ('["os__write_file", "os__write_file"]', "doppelten"),
+        ('["write_file", "write_file"]', "doppelten"),
         ('["${item.tool}"]', "parameterized"),
     ):
         (tmp_path / "flow.toml").write_text(
@@ -771,7 +771,7 @@ id = "one"
 config = "config.toml"
 prompt_file = "prompt.md"
 workspace_access = "write"
-approve_tools = ["os__write_file"]
+approve_tools = ["write_file"]
 """.strip(),
         encoding="utf-8",
     )
@@ -799,9 +799,9 @@ approve_tools = ["os__write_file"]
     )
 
     callback = captured["callback"]
-    assert asyncio.run(callback("os__write_file", {"path": "a.txt"})) is True
-    assert asyncio.run(callback("os__delete_file", {"path": "a.txt"})) is False
-    assert fallback_calls == [("os__delete_file", {"path": "a.txt"})]
+    assert asyncio.run(callback("write_file", {"path": "a.txt"})) is True
+    assert asyncio.run(callback("delete_file", {"path": "a.txt"})) is False
+    assert fallback_calls == [("delete_file", {"path": "a.txt"})]
 
 def test_flow_rejects_workspace_override_in_step(tmp_path: Path) -> None:
     (tmp_path / "prompt.md").write_text("test", encoding="utf-8")

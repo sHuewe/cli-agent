@@ -239,7 +239,7 @@ applicable admin policy permits their endpoints and credentials.
 from cli_agent.sdk import AgentBuilder
 
 async def approve(name, arguments):
-    return name == "os__analyze_image"
+    return name == "analyze_image"
 
 agent = (
     AgentBuilder()
@@ -249,7 +249,7 @@ agent = (
         workspace=".",
         workspace_access="read",
         tool_allowlist=(
-            "os__analyze_image",
+            "analyze_image",
             "vector__knowledge_search",
             "knowledge_reentry__request_additional_knowledge",
             "agent__update_plan",
@@ -696,12 +696,12 @@ These calls are serialized on the same worker that owns the MCP sessions:
 
 ```python
 async with agent:
-    result = await agent.mcp.call_tool("os__read_file", "Datei.txt")
+    result = await agent.mcp.call_tool("read_document", "Datei.txt")
     print(result.text)
 
     # Explicit named arguments are also supported.
-    result = await agent.mcp.call_tool("os__read_file", {"path": "Datei.txt"})
-    # Or: await agent.mcp.call_tool("os__read_file", path="Datei.txt")
+    result = await agent.mcp.call_tool("read_document", {"path": "Datei.txt"})
+    # Or: await agent.mcp.call_tool("read_document", path="Datei.txt")
 ```
 
 A positional value is accepted **only if the registered schema defines
@@ -857,4 +857,4 @@ image = ImageAttachment("image/png", Path("screenshot.png").read_bytes())
 result = await agent.ask("What does this error mean?", images=[image])
 ```
 
-The caller supplies image bytes explicitly; no workspace tool or separate approval is needed for this user input. PNG/JPEG, four images per message, 4 MiB per image and 8 MiB per message are supported. New attachments run a tool-free `image_extraction` phase before Planning and Main. The resulting text is retained as a reference source, not a verified evidence. Original images are kept separately in a bounded 8 MiB session archive and sent only for initial extraction, targeted re-extraction (up to three per turn), or validation of image-linked evidence. Reset clears both. With `vision.enabled = false`, attachments are rejected and `os__analyze_image` and `agent__request_image_extraction` are unavailable. The Vision model inherits the effective main configuration unless overridden; the main model can be text-only. See [OS MCP Vision](mcp-os.md#optional-image-analysis-vision).
+The caller supplies image bytes explicitly; no workspace tool or separate approval is needed for this user input. PNG/JPEG, four images per message, 4 MiB per image and 8 MiB per message are supported. New attachments run a tool-free `image_extraction` phase before Planning and Main. The resulting text is retained as a reference source, not a verified evidence. Original images are kept separately in a bounded 8 MiB session archive and sent only for initial extraction, targeted re-extraction (up to three per turn), or validation of image-linked evidence. Reset clears both. With `vision.enabled = false`, attachments are rejected and `analyze_image` and `agent__request_image_extraction` are unavailable. The Vision model inherits the effective main configuration unless overridden; the main model can be text-only. See [OS MCP Vision](mcp-os.md#optional-image-analysis-vision).

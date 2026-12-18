@@ -77,14 +77,14 @@ def _patch_runtime(monkeypatch: pytest.MonkeyPatch, captured: dict) -> None:
 
 def test_approve_tool_call_fails_closed_without_tty(monkeypatch) -> None:
     monkeypatch.setattr(cli_module.sys, "stdin", SimpleNamespace(isatty=lambda: False))
-    assert asyncio.run(cli_module.approve_tool_call("os__write_file", {"path": "a.txt"})) is False
+    assert asyncio.run(cli_module.approve_tool_call("write_file", {"path": "a.txt"})) is False
 
 
 def test_approve_tool_call_supports_session_approval(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli_module.sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(builtins, "input", lambda _prompt: "s")
 
-    result = asyncio.run(cli_module.approve_tool_call("os__write_file", {"path": "a.txt"}))
+    result = asyncio.run(cli_module.approve_tool_call("write_file", {"path": "a.txt"}))
 
     assert result == "session"
     assert "Explicit approval required" in capsys.readouterr().out

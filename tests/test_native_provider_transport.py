@@ -10,7 +10,8 @@ from cli_agent.settings.config import ModelConfig
 
 
 @pytest.mark.asyncio
-async def test_native_openai_does_not_send_ambient_credentials_or_use_proxy(monkeypatch):
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
+async def test_native_provider_does_not_send_ambient_credentials_or_use_proxy(monkeypatch, provider):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -42,7 +43,7 @@ async def test_native_openai_does_not_send_ambient_credentials_or_use_proxy(monk
         monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
         monkeypatch.setenv("NO_PROXY", "")
         client = create_model_client(ModelConfig(
-            provider="openai", model="contract",
+            provider=provider, model="contract",
             base_url=f"http://127.0.0.1:{server.server_address[1]}/v1"))
         result = await client.chat([{"role": "user", "content": "test"}], [])
         assert result["content"] == "done"

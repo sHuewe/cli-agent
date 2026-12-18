@@ -335,9 +335,9 @@ def test_built_in_os_approval_depends_on_write_capability(tmp_path: Path) -> Non
     agent = make_agent(tmp_path)
     read_only = McpServerConfig(name="os", built_in=True)
     writable = McpServerConfig(name="os", built_in=True, config={"allow_write_files": True})
-    assert agent._requires_approval(read_only, "read_file", "os__read_file") is False
-    assert agent._requires_approval(read_only, "write_file", "os__write_file") is False
-    assert agent._requires_approval(writable, "write_file", "os__write_file") is True
+    assert agent._requires_approval(read_only, "read_file", "read_document") is False
+    assert agent._requires_approval(read_only, "write_file", "write_file") is False
+    assert agent._requires_approval(writable, "write_file", "write_file") is True
 
 
 def test_built_in_data_analysis_never_requires_write_approval(tmp_path: Path) -> None:
@@ -381,7 +381,7 @@ def test_admin_auto_approval_cannot_bypass_built_in_write_approval(tmp_path: Pat
     )
     agent = make_agent(tmp_path, mcp_policy=policy)
     writable = McpServerConfig(name="os", command="unused", built_in=True, config={"allow_write_files": True})
-    assert agent._requires_approval(writable, "write_file", "os__write_file") is True
+    assert agent._requires_approval(writable, "write_file", "write_file") is True
 
 
 def test_external_stdio_server_is_blocked_without_admin_profile(tmp_path: Path) -> None:
@@ -1097,14 +1097,14 @@ def test_system_prompt_with_os_tool_includes_workspace_rule(
 ) -> None:
     agent = make_agent(tmp_path)
     agent._server_tools = {
-        "os": [{"function": {"name": "os__read_file"}}],
+        "os": [{"function": {"name": "read_document"}}],
     }
     agent._active_servers = {"os"}
 
     prompt = agent._build_system_prompt()
 
     assert "Use the provided MCP tools" in prompt
-    assert "os__read_file" in prompt
+    assert "read_document" in prompt
     assert "project workspace" in prompt
     assert "workspace tools" in prompt
     assert "never use absolute" in prompt

@@ -97,7 +97,7 @@ class PlanningHarness:
         tools = [
             _tool(REENTRY, {"question": {"type": "string"}}),
             _tool("agent__activate_skill", {"name": {"type": "string"}}),
-            _tool("os__write_file"), _tool("agent__execute_code"),
+            _tool("write_file"), _tool("agent__execute_code"),
             _tool("agent__add_evidence"), _tool(PLAN_TOOL_NAME),
         ]
         if self._skills.active:
@@ -181,7 +181,7 @@ def test_adaptive_planning_handoff_preserves_sources_and_reuses_plan_state():
 
 def test_planning_reserves_reentry_and_never_executes_unoffered_tools():
     agent = PlanningHarness([
-        _call("os__write_file", {}),
+        _call("write_file", {}),
         _call(REENTRY, {"question": "First"}),
         _call(REENTRY, {"question": "Should not run"}),
         _answer(PLAN),

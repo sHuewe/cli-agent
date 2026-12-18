@@ -15,12 +15,13 @@ import uuid
 from typing import Any
 
 from pydantic import TypeAdapter
-from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai import ModelRetry, RunContext, DeferredToolRequests, DeferredToolResults
+from pydantic_ai.capabilities import HandleDeferredToolCalls
 from cli_agent.native.factory import AgentFactory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
+from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, ExternalToolset
 from pydantic_ai.usage import RequestUsage, UsageLimits
 
 from cli_agent.context.agent_knowledge import (
@@ -130,6 +131,30 @@ class ProductToolset(AbstractToolset):
         return await self.phase.execute(ctx.tool_call_id, name)
 
 
+
+class DeferredProductToolset(ExternalToolset):
+    """Offer the live policy catalog as native external tools.
+
+    Effects (including interactive approvals) are resolved through the native
+    deferred-call hook, not from an arbitrary individual tool callback.
+    """
+
+    def __init__(self, phase):
+        super().__init__([], id="cli-agent-policy-effects")
+        self.phase = phase
+
+    async def get_tools(self, ctx: RunContext):
+        self.phase.offered = self.phase.get_tools()
+        self.tool_defs = [
+            ToolDefinition(
+                name=f["name"], description=f.get("description"),
+                parameters_json_schema=copy.deepcopy(f.get("parameters") or {}),
+            )
+            for entry in self.phase.offered for f in [entry["function"]]
+        ]
+        return await super().get_tools(ctx)
+
+
 class ProductPhase:
     def __init__(self, agent, *, messages, tools, routes, enabled_server_names,
                  max_tool_calls, phase, knowledge_state, max_concept_reads,
@@ -237,7 +262,10 @@ class ProductPhase:
         if phase == "main":
             await maybe_cleanup_evidences(agent)
             if messages and messages[0].get("role") == "system" and hasattr(agent, "_skill_prompt_section"):
-                section = agent._skill_prompt_section()
+                from cli_agent.native.skill_snapshots import render_active_skills
+                manager = getattr(agent, "_skills", None)
+                rendered = await render_active_skills(getattr(manager, "active", {}))
+                section = agent._skill_prompt_section(rendered_skills=rendered)
                 base = messages[0].setdefault("_meta", {}).setdefault("skill_base_prompt", messages[0]["content"])
                 messages[0]["content"] = base + ("\n\n" + section if section else "")
         evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
@@ -388,6 +416,24 @@ class ProductPhase:
                         self.results[m["tool_call_id"]] = m.get("content", "")
             return self.results.get(call_id, "Tool did not return a result.")
 
+    async def resolve_deferred(self, ctx: RunContext, requests: DeferredToolRequests) -> DeferredToolResults:
+        # All authorization, including arguments and per-call approval, remains
+        # at the effect boundary. Match native IDs and names against the exact
+        # batch captured from the provider, before any effect is attempted.
+        expected = {c["id"]: c["function"]["name"] for c in self.accepted}
+        rejected = set(self.results)
+        if requests.approvals:
+            raise RuntimeError("Unexpected native approval kind in product effect batch.")
+        pending = {c.tool_call_id: c.tool_name for c in requests.calls}
+        if (len(pending) != len(requests.calls)
+                or set(expected) - set(pending)
+                or any(expected.get(i) != n and i not in rejected for i, n in pending.items())):
+            raise RuntimeError("Deferred tool requests do not match the authorized response batch.")
+        results = {}
+        for call in requests.calls:
+            results[call.tool_call_id] = await self.execute(call.tool_call_id, call.tool_name)
+        return requests.build_results(calls=results)
+
     def fallback(self, selection, reason):
         result = _fallback_knowledge_selection(selection, self.knowledge_state, reason=reason)
         self.agent._dump_value("knowledge_selection_fallback.json", result)
@@ -424,7 +470,8 @@ class ProductPhase:
 
     async def run(self):
         native = AgentFactory(ProjectedModel(self)).create(
-            instructions="", deps_type=object, toolsets=[ProductToolset(self)],
+            instructions="", deps_type=object, toolsets=[DeferredProductToolset(self)],
+            capabilities=[HandleDeferredToolCalls(self.resolve_deferred)],
             retries=max(3, MAX_KNOWLEDGE_SELECTION_RETRIES + 1),
             end_strategy="exhaustive", max_tool_concurrency=1,
         )

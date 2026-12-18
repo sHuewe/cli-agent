@@ -436,7 +436,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self,
         available_tool_names: list[str],
     ) -> bool:
-        if any(name.startswith("os__") for name in available_tool_names):
+        if any(name in available_tool_names for name in (
+                t["function"]["name"] for t in self._server_tools.get("os", ()))):
             return True
 
         servers_with_active_tools = {
@@ -707,13 +708,13 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                                        code_skills=manager.generated_code_skills()))
         return [t for t in tools if self._tool_is_enabled(t["function"]["name"])]
 
-    def _skill_prompt_section(self) -> str:
+    def _skill_prompt_section(self, *, rendered_skills=None) -> str:
         manager = getattr(self, "_skills", None)
         offered = {t["function"]["name"] for t in self._skill_tools()}
         section = manager.prompt_section(
             can_activate=self._tool_is_enabled(ACTIVATE_SKILL),
             can_execute_scripts=any(is_skill_binding_name(n) for n in offered),
-            source_state=getattr(self, "_evidence_state", None),
+            source_state=getattr(self, "_evidence_state", None), rendered_skills=rendered_skills,
         ) if manager else ""
         if manager:
             guidance = manager.execution_prompt(offered)

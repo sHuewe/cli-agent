@@ -24,5 +24,5 @@ def test_built_in_move_file_requires_approval_when_os_write_is_enabled(tmp_path:
     )
     read_only = McpServerConfig(name="os", built_in=True)
 
-    assert agent._requires_approval(writable, "move_file", "os__move_file") is True
-    assert agent._requires_approval(read_only, "move_file", "os__move_file") is False
+    assert agent._requires_approval(writable, "move_file", "move_file") is True
+    assert agent._requires_approval(read_only, "move_file", "move_file") is False

@@ -88,7 +88,7 @@ enabled = true
 revision = "contract-regression"
 ''')
     contract.provider.script(
-        calls(call("os__write_file", {"path": "denied.txt", "content": body})),
+        calls(call("write_file", {"path": "denied.txt", "content": body})),
         secret_answer,
     )
     async with contract.builder(workspace_access="write", dump_llm_context=True).build() as agent:

@@ -9,7 +9,9 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 - Introduce pinned Pydantic AI Core and Harness foundation.
 - Run the product Main, Planning and Knowledge phases through the native Agent graph; replace the generic legacy model/tool iteration while retaining the existing secure tool execution and trusted source backends.
 - Use native OpenAI-compatible provider requests with bounded transport, credential isolation and existing policy, timeout and usage contracts.
-- Add native runtime and provider wire-level evidence. Remaining native capability prototypes, tool-name migration and release gates are not production-complete; see [integration notes](docs/v1.2.0-native-integration.md).
+- Add native runtime and provider wire-level evidence. Use native deferred tool execution, external MCP lifecycle, protected Harness FileSystem operations, snapshot-backed Harness Skills and separate tool-free image/evidence agents.
+- Add native Ollama support for explicitly configured /v1 endpoints; preserve the /api/chat context semantics.
+- Migrate built-in OS tool names without compatibility aliases; see the [migration guide](docs/v1.2.0-migration-guide.md). Remove disconnected capability prototypes. Remaining equivalence and release gates are documented in the [integration notes](docs/v1.2.0-native-integration.md).
 
 
 Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI and workflow runner into a configurable, model-independent agent harness with embeddable APIs, evidence-based reasoning, isolated execution and reusable workflows. It also establishes a substantially expanded, reproducible security verification baseline.

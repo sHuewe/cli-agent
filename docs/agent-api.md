@@ -16,7 +16,7 @@ For explicitly trusted automation, selected tools may be preapproved
 process-wide:
 
 ```powershell
-cli-agent-api --with-os-write --approve-tool os__write_file --approve-tool external__search
+cli-agent-api --with-os-write --approve-tool write_file --approve-tool external__search
 ```
 
 `--approve-tool` may occur repeatedly; each entry matches an **exact exposed

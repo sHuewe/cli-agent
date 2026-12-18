@@ -427,10 +427,10 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
             ).with_approval_callback(approve)
             async with builder.build() as agent:
                 tools = {tool.name: tool for tool in await agent.list_tools()}
-                assert ("os__analyze_image" in tools) is enabled
+                assert ("analyze_image" in tools) is enabled
                 if enabled:
-                    assert tools["os__analyze_image"].approval_required
-                    result = await agent.mcp.call_tool("os__analyze_image", path="picture.png", question="Question")
+                    assert tools["analyze_image"].approval_required
+                    result = await agent.mcp.call_tool("analyze_image", path="picture.png", question="Question")
                     assert not result.is_error
         assert len(requests) == 1
         assert requests[0]["model"] == "specialized"
@@ -470,7 +470,7 @@ async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypat
         builder.with_admin_config(path=path)
     async with builder.build() as agent:
         # Registration initializes the adapter but makes no external request.
-        assert "os__analyze_image" in {tool.name for tool in await agent.list_tools()}
+        assert "analyze_image" in {tool.name for tool in await agent.list_tools()}
 
 
 @pytest.mark.parametrize("allowed_hosts,allowed_credentials,error", [

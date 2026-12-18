@@ -446,7 +446,7 @@ class WebUiApprovalBroker:
         self, tool_name: str, arguments: dict[str, object],
     ) -> tuple[dict[str, object], tuple[Path, bytes | None] | None]:
         # Do not give external MCP tools access to the local workspace.
-        if tool_name != "os__write_file" or self._workspace is None:
+        if tool_name != "write_file" or self._workspace is None:
             return {}, None
         path = arguments.get("path")
         content = arguments.get("content")
@@ -530,7 +530,7 @@ class WebUiApprovalBroker:
         )
         preview, snapshot = self._write_preview(tool_name, arguments)
         blocked = (
-            tool_name == "os__write_file"
+            tool_name == "write_file"
             and self._workspace is not None
             and snapshot is None
         )

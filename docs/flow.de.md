@@ -115,7 +115,7 @@ foreach = "steps.discover.output.items"
 output = "result/${item.id}.md"
 overwrite_output = true
 workspace_access = "write"
-approve_tools = ["os__write_file", "os__make_directory"]
+approve_tools = ["write_file", "create_directory"]
 
 [steps.vars]
 id = "${item.id}"
@@ -682,7 +682,7 @@ und ungültige Modellantworten werden nicht automatisch erneut versucht.
 
 `approve_tools` entspricht semantisch dem wiederholbaren CLI-Schalter
 `--approve-tool`: Die Liste enthält exakte exponierte Toolnamen, z. B.
-`os__write_file`. Diese Tools sind für alle Iterationen genau dieses Schritts
+`write_file`. Diese Tools sind für alle Iterationen genau dieses Schritts
 vorab freigegeben. Andere Tools verwenden weiterhin die normale interaktive
 Freigabe bzw. werden ohne TTY abgelehnt. Die Liste aktiviert keine Tools oder
 MCP-Server und kann weder Admin-Policy noch Workspace-/Netzwerkgrenzen umgehen.

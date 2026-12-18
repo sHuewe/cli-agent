@@ -343,7 +343,7 @@ Solange der neue Block nicht administrativ übernommen wurde, greift die bestehe
 Für vertrauenswürdige Automatisierung kann ein exakter exponierter Toolname mit `--approve-tool` für genau diesen Prozesslauf vorab freigegeben werden:
 
 ```powershell
-cli-agent --with-os-write --approve-tool os__write_file "Schreibe test.txt mit dem Inhalt Hallo"
+cli-agent --with-os-write --approve-tool write_file "Schreibe test.txt mit dem Inhalt Hallo"
 ```
 
 Mehrere Tools werden jeweils explizit angegeben:
@@ -601,7 +601,7 @@ foreach = "steps.discover.output.items"
 output = "result/${item.id}.md"
 overwrite_output = true
 workspace_access = "write"
-approve_tools = ["os__write_file"]
+approve_tools = ["write_file"]
 
 [steps.vars]
 id = "${item.id}"
