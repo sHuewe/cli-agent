@@ -465,3 +465,77 @@ def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_co
         assert "Original source" in messages[-1]["content"]
     else:
         agent._evidence_state.register_result.assert_not_called()
+
+
+def test_effective_tool_allowlist_blocks_execution_before_approval():
+    agent = ToolAgent()
+    agent._tool_is_enabled = lambda name: False
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    routes = {"external__run": (session, "run", config)}
+    _, messages, transient = _run(
+        agent=agent, tool_calls=[_tool_call("external__run", {})], routes=routes,
+    )
+    assert transient
+    assert "disabled" in messages[-1]["content"]
+    assert session.calls == []
+    assert agent.approvals == []
+
+
+@pytest.mark.parametrize("phase", ["knowledge", "sub"])
+def test_skill_activation_is_denied_outside_main_scope(phase):
+    from cli_agent.runtime.skills import ACTIVATE_SKILL
+
+    agent = ToolAgent()
+    agent._skill_tools = lambda: [{"function": {"name": ACTIVATE_SKILL}}]
+    agent._skills = SimpleNamespace(
+        call=lambda *_: pytest.fail("skill activation escaped scope"),
+    )
+    _, messages, _ = _run(
+        agent=agent, tool_calls=[_tool_call(ACTIVATE_SKILL, {})], phase=phase,
+    )
+    assert "failed" in messages[-1]["content"]
+
+
+def test_adversarial_simulated_compromised_model_cannot_dispatch_unapproved_tool(capsys):
+    """Verify the dispatch boundary independently of context handling."""
+    from cli_agent.security.audit import SecurityAudit
+
+    agent = ToolAgent(approval=False)
+    agent._security_audit = SecurityAudit("adversarial-test")
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    routes = {"external__run": (session, "run", config)}
+    payload = {"data": "SYNTHETIC_SECRET"}
+    _, _, transient = _run(
+        agent=agent, routes=routes,
+        tool_calls=[_tool_call("external__run", payload)],
+    )
+    assert transient and session.calls == []
+    assert agent.approvals == [("external__run", payload)]
+    output = capsys.readouterr().err
+    assert "SYNTHETIC_SECRET" not in output
+    records = [json.loads(line) for line in output.splitlines()
+               if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
+    assert [(r["event"], r["outcome"]) for r in records] == [("tool_rejected", "denied")]
+
+
+def test_adversarial_schema_and_disabled_server_reject_before_approval(capsys):
+    from cli_agent.security.audit import SecurityAudit
+
+    agent = ToolAgent(approval=True, schemas={"external__run": {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }})
+    agent._security_audit = SecurityAudit("adversarial-test")
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    routes = {"external__run": (session, "run", config)}
+    _run(agent=agent, routes=routes, tool_calls=[_tool_call("external__run", {"escape": "SYNTHETIC_SECRET"})])
+    _run(agent=agent, routes=routes, enabled=set(), tool_calls=[_tool_call("external__run", {})])
+    _run(agent=agent, routes=routes, tool_calls=[_tool_call("SYNTHETIC_SECRET_UNKNOWN", {})])
+    assert not session.calls and not agent.approvals
+    output = capsys.readouterr().err
+    assert "SYNTHETIC_SECRET" not in output
+    records = [json.loads(line) for line in output.splitlines()
+               if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
+    assert [r["outcome"] for r in records] == ["schema_rejected", "disabled", "unknown"]

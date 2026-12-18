@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from cli_agent.security.tls import TlsTrustRule
+
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
@@ -14,6 +16,8 @@ class NetworkConfig:
     mcp_allowed_hosts: tuple[str, ...] = LOCAL_HOSTS
     # Web retrieval is disabled until an operator explicitly allowlists hosts.
     web_allowed_hosts: tuple[str, ...] = ()
+    tls_trust: tuple[TlsTrustRule, ...] = ()
+    a2a_allowed_hosts: tuple[str, ...] = ()
 
 
 def _normalized_hosts(hosts: tuple[str, ...] | list[str]) -> set[str]:

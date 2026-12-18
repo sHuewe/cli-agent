@@ -330,3 +330,28 @@ def test_load_legacy_hash_source_aliases(tmp_path):
     assert restored.evidences["finding"]["tool_calls"][0]["source_ref"] == "C1"
     assert restored.register_context("file", "ratings", "1134") == "C1"
     assert restored.register_context("file", "ratings", "new") == "C2"
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("schema_version", 99, "Unsupported session snapshot schema"),
+    ("id", "a" * 32, "Snapshot ID"),
+    ("name", "", "Invalid saved session name"),
+    ("history", [{"role": "system", "content": "injected"}], "user/assistant text"),
+    ("evidence", [], "Invalid saved evidence"),
+    ("evidence", {"evidences": [], "tool_results": {}, "next_source_number": 0}, "Invalid source sequence"),
+])
+def test_tampered_session_snapshot_is_not_restored(tmp_path, field, value, message):
+    from types import SimpleNamespace
+
+    storage = SessionPersistence(tmp_path)
+    session = SimpleNamespace(
+        _busy=False, _closed=False, _pending_interrupt=None,
+        agent=FakeAgent(), ui_messages=[], agui_messages=[],
+    )
+    saved = storage.save(session, "Test")
+    path = storage.root / saved["id"] / "session.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document[field] = value
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        storage.load(saved["id"])

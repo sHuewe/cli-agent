@@ -4,6 +4,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import ssl
+
 import httpx
 import pytest
 
@@ -213,7 +215,12 @@ def test_openai_chat_builds_request_headers_tools_and_normalizes_response(monkey
     )
 
     instance = FakeAsyncClient.instances[0]
-    assert instance.kwargs == {
+    tls_context = instance.kwargs["verify"]
+    assert isinstance(tls_context, ssl.SSLContext)
+    assert tls_context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert tls_context.verify_mode == ssl.CERT_REQUIRED
+    assert tls_context.check_hostname
+    assert {key: value for key, value in instance.kwargs.items() if key != "verify"} == {
         "timeout": 120.0,
         "follow_redirects": False,
         "trust_env": False,
@@ -373,7 +380,12 @@ def test_ollama_chat_builds_secure_request_and_tracks_usage(monkeypatch) -> None
     )
 
     instance = FakeAsyncClient.instances[0]
-    assert instance.kwargs == {
+    tls_context = instance.kwargs["verify"]
+    assert isinstance(tls_context, ssl.SSLContext)
+    assert tls_context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert tls_context.verify_mode == ssl.CERT_REQUIRED
+    assert tls_context.check_hostname
+    assert {key: value for key, value in instance.kwargs.items() if key != "verify"} == {
         "timeout": 9.0,
         "follow_redirects": False,
         "trust_env": False,

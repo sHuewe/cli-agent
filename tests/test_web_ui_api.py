@@ -329,9 +329,8 @@ def test_browser_buttons_submit_structured_commands():
     assert 'promptText = msg.command +' not in dispatch
 
 
-def test_browser_agui_transcript_compaction_with_real_javascript():
+def test_browser_agui_transcript_compaction_with_real_javascript(tmp_path):
     """Drive the embedded JS compactor, not a Python reimplementation."""
-    import json
     import shutil
     import subprocess
 
@@ -392,15 +391,20 @@ def test_browser_agui_transcript_compaction_with_real_javascript():
       throw new Error("Latest tool result was removed");
     console.log("ok");
     """
-    # Pipe JavaScript through UTF-8 stdin rather than a long Windows command
-    # line. Node's argument decoding/startup may be slow or unreliable there.
-    result = subprocess.run(
-        [node, "-"], input=_browser_translation_shim() + script,
-        capture_output=True, text=True, encoding="utf-8", timeout=120,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ok"
+    # Execute a UTF-8 file rather than passing a long command line or using
+    # stdin. Use files for output too: Windows subprocess.communicate() can
+    # time out waiting for pipe reader threads even after Node has exited.
+    source = tmp_path / "transcript-compaction.cjs"
+    stdout_path = tmp_path / "node-stdout.txt"
+    stderr_path = tmp_path / "node-stderr.txt"
+    source.write_text(_browser_translation_shim() + script, encoding="utf-8")
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        result = subprocess.run(
+            [node, str(source)], stdin=subprocess.DEVNULL,
+            stdout=stdout, stderr=stderr, timeout=120, check=False,
+        )
+    assert result.returncode == 0, stderr_path.read_text(encoding="utf-8", errors="replace")
+    assert stdout_path.read_text(encoding="utf-8").strip() == "ok"
 
 
 def test_browser_agui_messages_are_trimmed_before_post_and_restored_after_rejection():
@@ -442,7 +446,7 @@ def test_cancelled_exit_confirmation_keeps_composer_interactive():
     )[0]
     assert '["exit", "quit"].includes(content.toLowerCase())' in form
     assert form.index('void deleteUnusedSession(sessionId)') < form.index(
-        'addMessage("user", content)'
+        'addMessage("user", content, null, images)'
     )
     assert form.index('void deleteUnusedSession(sessionId)') < form.index(
         'setBusy(true)'
@@ -464,13 +468,13 @@ def test_paused_approval_sessions_are_actionable_in_sessions_dialog():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("os_access", ["read", "write"])
-@pytest.mark.parametrize("telemetry_enabled", [False, True])
+@pytest.mark.parametrize(("telemetry_enabled", "telemetry_granted"), [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("evidence_enabled, sub_runs_enabled", [(True, True), (True, False), (False, True), (False, False)])
 @pytest.mark.parametrize("skills_mode", ["legacy", "enabled"])
 @pytest.mark.parametrize("evidence_validation_enabled", [False, True])
 async def test_cli_embedded_ui_startup_configuration_and_cleanup(
-    monkeypatch, tmp_path, os_access, telemetry_enabled, evidence_enabled, sub_runs_enabled, skills_mode,
-    evidence_validation_enabled,
+    monkeypatch, tmp_path, os_access, telemetry_enabled, telemetry_granted, evidence_enabled, sub_runs_enabled, skills_mode,
+    evidence_validation_enabled, capsys,
 ):
     """Exercise the real --with-web-ui startup path without a networked LLM."""
     import sys
@@ -498,6 +502,14 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     model_calls = []
     preapprovals = []
     server_configs = []
+    # Exercise fixed-port startup in one subset of the existing matrix and
+    # preserve the automatic-port path in the other subset.
+    requested_port = None
+    if os_access == "write":
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            requested_port = probe.getsockname()[1]
     server_stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
 
@@ -543,6 +555,8 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
         async def serve(self, *, sockets):
             assert len(sockets) == 1
             assert sockets[0].getsockname()[0] == "127.0.0.1"
+            if requested_port is not None:
+                assert sockets[0].getsockname()[1] == requested_port
             self.started = True
             await asyncio.wait_for(server_stopped.wait(), timeout=3)
 
@@ -575,7 +589,7 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
         config=tmp_path / "cli-agent.toml",
         os_access=os_access, approve_tool=("safe__read",),
         debug=True, add_web_context=("https://example.org",),
-        response_format="json",
+        response_format="json", web_ui_port=requested_port,
     )
     from cli_agent.settings.config import AgentConfig, TelemetryConfig
     cfg = SimpleNamespace(
@@ -595,6 +609,24 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     admin = SimpleNamespace(
         network=object(), model_credentials=(),
         web=SimpleNamespace(providers=()), mcp=object(),
+        telemetry_enabled=telemetry_granted,
+    )
+    # Cover both audit policy states independently of telemetry, using the
+    # existing startup matrix rather than multiplying all its dimensions.
+    import json
+    from cli_agent.security import audit as audit_module
+    from cli_agent.security.audit_remote import RemoteAuditConfig
+
+    audit_enabled = os_access == "read"
+    remote = RemoteAuditConfig(enabled=True, endpoint="https://collector.example/v1/logs")
+    admin.security_audit_enabled = audit_enabled
+    admin.security_audit_revision = "browser-test"
+    admin.security_audit_remote = remote
+    remote_records = []
+    remote_configs = []
+    monkeypatch.setattr(
+        audit_module, "remote_audit_sink",
+        lambda cfg: remote_configs.append(cfg) or SimpleNamespace(emit=remote_records.append),
     )
     await web_ui_api.run_web_ui_via_api(
         args=args, config=cfg, admin_config=admin,
@@ -607,6 +639,17 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     assert isinstance(services[0].options["session_storage"], SessionPersistence)
     assert services[0].options["session_storage"].workspace == tmp_path.resolve()
     assert len(created) == 1
+    if audit_enabled:
+        assert remote_configs == [remote]
+        assert isinstance(created[0]._security_audit, audit_module.SecurityAudit)
+        audit_module.record_security_event(created[0], "tool_dispatch", "started")
+        records = [json.loads(line) for line in remote_records]
+        assert [record["event"] for record in records] == ["policy_active", "tool_dispatch"]
+        assert all(record["policy_revision"] == "browser-test" for record in records)
+        assert capsys.readouterr().err == "".join(remote_records)
+    else:
+        assert not hasattr(created[0], "_security_audit")
+        assert remote_configs == remote_records == []
     assert created[0].args[1] is fake_model
     assert created[0].kwargs["workspace_access"] == os_access
     assert created[0].kwargs["response_format"] == "json"
@@ -620,8 +663,9 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     else:
         assert "skills" not in created[0].kwargs
         assert "initial_skills" not in created[0].kwargs
-    assert created[0].telemetry_config == cfg.telemetry
-    assert telemetry_started == [cfg.telemetry]
+    assert created[0].telemetry_config.enabled is (telemetry_enabled and telemetry_granted)
+    assert telemetry_started == [created[0].telemetry_config]
+    assert cfg.telemetry.enabled is telemetry_enabled
     assert created[0].event_callback == preapprovals[0][1].__self__.on_agent_event
     assert preapprovals[0][0] == ("safe__read",)
     assert model_calls
@@ -630,6 +674,10 @@ async def test_cli_embedded_ui_startup_configuration_and_cleanup(
     assert "#token=" in opened[0]
     assert server_configs[0][1]["host"] == "127.0.0.1"
     assert server_configs[0][1]["proxy_headers"] is False
+    if requested_port is not None:
+        assert server_configs[0][1]["port"] == requested_port
+        assert server_configs[0][0]["origin"] == f"http://127.0.0.1:{requested_port}"
+        assert opened[0].startswith(f"http://127.0.0.1:{requested_port}/#token=")
 
 
 def test_api_backed_browser_javascript_syntax():
@@ -1200,3 +1248,104 @@ async def test_favicon_svg_and_project_icon_browser_assets():
         assert svg.status_code == 200
         assert b"project-icon" not in svg.content
     await service.shutdown()
+
+
+def test_web_ui_socket_rejects_an_active_listener():
+    import socket
+
+    from cli_agent.interfaces.web_ui_api import _bind_web_ui_socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as first:
+        _bind_web_ui_socket(first, "127.0.0.1", 0)
+        port = first.getsockname()[1]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as second:
+            with pytest.raises(OSError):
+                _bind_web_ui_socket(second, "127.0.0.1", port)
+
+
+def test_web_ui_socket_reuses_port_after_active_close():
+    import os
+    import socket
+
+    from cli_agent.interfaces.web_ui_api import _bind_web_ui_socket
+
+    if os.name != "posix":
+        pytest.skip("POSIX TCP TIME_WAIT / SO_REUSEADDR semantics")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as first:
+        _bind_web_ui_socket(first, "127.0.0.1", 0)
+        port = first.getsockname()[1]
+        first.settimeout(3)
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as browser:
+            conn, _ = first.accept()
+            with conn:
+                conn.shutdown(socket.SHUT_WR)
+                assert browser.recv(1) == b""
+                browser.shutdown(socket.SHUT_WR)
+                conn.settimeout(3)
+                assert conn.recv(1) == b""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as restarted:
+        _bind_web_ui_socket(restarted, "127.0.0.1", port)
+        assert restarted.getsockname() == ("127.0.0.1", port)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_ui_system_prompt_override_is_project_opt_in_and_session_local(enabled):
+    from cli_agent.settings.config import UiConfig
+
+    def factory(session):
+        agent = BrowserAgent(session)
+        agent.base_system_prompt = "Project default"
+        return agent
+
+    service = AgentApiService(factory)
+    first = await service.create()
+    second = await service.create()
+    registry = BrowserSessionRegistry(service, first.id)
+    registry.register(second.id)
+    first_lease = registry.claim(first.id)
+    second_lease = registry.claim(second.id)
+    ui = {"token": "browser-secret", "origin": "http://127.0.0.1:9191",
+          "registry": registry, "session_id": first.id, "info": {},
+          "ui_config": UiConfig(allow_system_prompt_override=enabled)}
+    headers = {**browser_headers(), "Origin": ui["origin"], "X-Cli-Agent-Lease": first_lease}
+    other = {**headers, "X-Cli-Agent-Lease": second_lease}
+    first_url = f"/ui/sessions/{first.id}/system-prompt"
+    second_url = f"/ui/sessions/{second.id}/system-prompt"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service, ui=ui)),
+                                     base_url=ui["origin"]) as client:
+            index = await client.get("/")
+            assert ('id="edit-system-prompt"' in index.text) is enabled
+            # Disabled routes cannot disclose or modify even an owned session.
+            if not enabled:
+                assert (await client.get(first_url, headers=headers)).status_code == 403
+                assert (await client.patch(first_url, headers=headers, json={"prompt": "new"})).status_code == 403
+                return
+            assert (await client.get(first_url, headers=other)).status_code == 403
+            assert (await client.patch(first_url, headers=other, json={"prompt": "new"})).status_code == 403
+            assert (await client.get(first_url, headers={"Authorization": "Bearer " + service.token})).status_code == 403
+            assert (await client.get(first_url, headers=headers)).json() == {"prompt": "Project default", "overridden": False}
+            assert (await client.patch(first_url, headers=headers, json={"prompt": "Session A"})).json() == {"prompt": "Session A", "overridden": True}
+            assert first.agent.base_system_prompt == "Session A"
+            assert (await client.get(second_url, headers=other)).json() == {"prompt": "Project default", "overridden": False}
+            assert (await client.patch(second_url, headers=other, json={"prompt": "Session B"})).status_code == 200
+            first.ui_messages.append({"role": "user", "content": "old history"})
+            assert (await client.post(f"/sessions/{first.id}/reset", headers=headers)).status_code == 200
+            assert first.ui_messages == [] and first.agent.base_system_prompt == "Session A"
+            first.ui_messages.append({"role": "user", "content": "keep me"})
+            for invalid in ("", "  ", 42, "a" * (256 * 1024 + 1), "\x00"):
+                assert (await client.patch(first_url, headers=headers, json={"prompt": invalid})).status_code == 400
+            first._busy = True
+            try:
+                assert (await client.patch(first_url, headers=headers, json={"prompt": None})).status_code == 409
+            finally:
+                first._busy = False
+            assert (await client.patch(first_url, headers=headers, json={"prompt": None})).json() == {"prompt": "Project default", "overridden": False}
+            assert first.ui_messages == [{"role": "user", "content": "keep me"}]
+            assert second.agent.base_system_prompt == "Session B"
+            third = await service.create()
+            assert third.agent.base_system_prompt == "Project default"
+            assert third.system_prompt_snapshot()["overridden"] is False
+    finally:
+        await service.shutdown()

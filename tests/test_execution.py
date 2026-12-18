@@ -930,3 +930,37 @@ def test_write_os_mcp_retains_all_checkpoint_guards(
     )
     server = config.mcp_servers[0]
     assert server.literal_args.count("--mutation-protected-path") == 600
+
+
+@pytest.mark.parametrize("grant", [False, True])
+@pytest.mark.parametrize("requested", [False, True])
+def test_prepare_agent_applies_telemetry_policy_before_export(
+    tmp_path, monkeypatch, grant, requested,
+):
+    from dataclasses import replace
+    from cli_agent.platform import telemetry
+    from cli_agent.platform.execution import prepare_agent
+    from cli_agent.settings.config import TelemetryConfig
+
+    config = replace(_config(), telemetry=TelemetryConfig(enabled=requested))
+    initialized = []
+    monkeypatch.setattr(telemetry, "_tracer_for", initialized.append)
+
+    class FakeAgent:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    deps = ExecutionDependencies(
+        load_config=lambda _: config,
+        load_admin_config=lambda: AdminConfig(telemetry_enabled=grant),
+        configure_logging=lambda _: None,
+        create_model_client=lambda *_args, **_kwargs: object(),
+        agent_type=FakeAgent,
+    )
+    prepared = prepare_agent(
+        OneShotRunOptions(workspace=tmp_path, prompt="test"), dependencies=deps,
+    )
+    assert prepared.config.telemetry.enabled is (grant and requested)
+    assert prepared.agent.telemetry_config.enabled is (grant and requested)
+    assert bool(initialized) is (grant and requested)
+    assert config.telemetry.enabled is requested

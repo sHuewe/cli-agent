@@ -1,0 +1,28 @@
+"""Check that the audit report distinguishes line and branch rates."""
+from pathlib import Path
+import runpy
+
+import pytest
+
+
+def test_security_report_does_not_use_combined_percentage():
+    script = Path(__file__).resolve().parents[1] / "scripts/security_coverage_report.py"
+    render = runpy.run_path(str(script))["render_report"]
+    stats = {
+        "covered_lines": 9, "num_statements": 10, "missing_lines": 1,
+        "covered_branches": 2, "num_branches": 4, "missing_branches": 2,
+    }
+    report = {
+        "meta": {"branch_coverage": True}, "totals": stats,
+        "files": {
+            "src/cli_agent/security/tls.py": {"summary": stats},
+            "src/cli_agent/data/data_core.py": {"summary": stats},
+        },
+    }
+    result = render(report)
+    assert "| Entire measured package | 90.00% | 50.00% | 1 | 2 |" in result
+    assert "| security/tls.py | 90.00% | 50.00% | 1 | 2 |" in result
+    assert "data_core" not in result
+    report["meta"]["branch_coverage"] = False
+    with pytest.raises(ValueError, match="branch coverage"):
+        render(report)

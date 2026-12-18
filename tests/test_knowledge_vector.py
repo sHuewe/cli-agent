@@ -116,7 +116,18 @@ async def test_embedding_provider_contracts(monkeypatch, provider):
             seen.append((url, kwargs["json"]))
             return Response()
 
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    def secure_client(**kwargs):
+        import ssl
+
+        context = kwargs["verify"]
+        assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        return Client()
+
+    monkeypatch.setattr(httpx, "AsyncClient", secure_client)
     config = VectorKnowledgeConfig(
         provider=provider, model="embed", base_url=(
             "http://localhost:11434/v1" if provider == "openai"

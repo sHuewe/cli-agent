@@ -6,6 +6,30 @@
 model_allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 mcp_allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 web_allowed_hosts = []
+a2a_allowed_hosts = []
+
+# Optional host-specific CA trust for model/embedding, HTTP MCP, web and A2A clients.
+# The exact host must also occur in at least one of the allowlists above.
+# Use an absolute path to an administrator-controlled PEM CA bundle; mount it
+# read-only in a container. Do not put CA files in a user-writable workspace.
+# Default: extend certifi. false: trust only the specified CA bundle for this host.
+# [[network.tls_trust]]
+# host = "demo-mcp"
+# ca_file = "/etc/cli-agent/certs/internal-ca.pem"
+# include_default_cas = false
+
+# A2A discovery only needs a2a_allowed_hosts. HTTP is limited to literal loopback.
+# Optional credentials are bound to an exact agent name and RPC URL.
+# [[a2a.credentials]]
+# name = "authmanager"
+# url = "https://authmanager-agent.intern:8443/a2a"
+# [a2a.credentials.from_env.authentication]
+# bearer = "AUTHMANAGER_A2A_TOKEN"
+
+# Capability grant only; users must separately opt in to local tracing.
+# Missing or false denies export even when user/project telemetry is enabled.
+[telemetry]
+enabled = false
 
 # Authenticated web providers are configured exclusively in this machine-wide
 # policy. The secret itself is never stored here: token_env names the process
@@ -128,3 +152,29 @@ web_allowed_hosts = []
 # python = "/usr/local/bin/python"
 # javascript = "/usr/bin/node"
 # bash = "/bin/bash"
+
+# Privileged diagnostic recording to workspace/.cli-agent/traces/.
+# Also gates legacy dump_llm_context. Never grants automatic trace activation.
+[logging]
+allow_debug_trace = false
+
+# Metadata-only security audit stream (independent of telemetry/logging).
+# Collect stderr in a protected enterprise sink; local output is not tamper-proof.
+# revision is a non-secret deployment policy identifier, not a content hash.
+[security_audit]
+enabled = true
+revision = "default"
+#
+# Optional independent remote export; requires security_audit.enabled = true.
+# [security_audit.remote]
+# enabled = true
+# protocol = "otlp-http" # OTLP/HTTP JSON encoding
+# endpoint = "https://collector.example.org:4318/v1/logs"
+# timeout_seconds = 3
+# ca_file = "/etc/cli-agent/collector-ca.pem" # optional, absolute path
+# token_env = "SECURITY_LOG_TOKEN" # optional, raw bearer token from environment
+
+# Optional mandatory minimum for explicit model output labeling.
+# User/CLI/Flow choices cannot reduce this minimum. Default: inline.
+[output]
+minimum_ai_label = "inline" # none | sidecar | inline

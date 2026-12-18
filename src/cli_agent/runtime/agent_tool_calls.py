@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event, trace_mcp_result
+
+from cli_agent.security.audit import record_security_event
+
 import copy
 import json
 import logging
@@ -20,8 +24,8 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES, SandboxInputError
+from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL, UnknownSkillError
+from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name, SandboxInputError
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.evidence_tools import annotate_source_result
@@ -138,10 +142,12 @@ async def process_tool_calls(
         function = tool_call.get("function", {})
         exposed_name = function.get("name")
         arguments = function.get("arguments") or {}
+        trace_event(agent, "tool.requested", phase=phase, tool=exposed_name, call_id=tool_call.get("id"), arguments=arguments)
         if not isinstance(arguments, dict):
             try:
                 arguments = json.loads(arguments)
             except (TypeError, json.JSONDecodeError):
+                record_security_event(agent, "tool_rejected", "invalid_arguments")
                 tool_message = agent._append_tool_error(
                     messages,
                     tool_call,
@@ -153,6 +159,7 @@ async def process_tool_calls(
                 )
                 continue
             if not isinstance(arguments, dict):
+                record_security_event(agent, "tool_rejected", "invalid_arguments")
                 tool_message = agent._append_tool_error(
                     messages,
                     tool_call,
@@ -171,6 +178,7 @@ async def process_tool_calls(
             and hasattr(agent, "_tool_is_enabled")
             and not agent._tool_is_enabled(exposed_name)
         ):
+            record_security_event(agent, "tool_rejected", "disabled")
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -182,7 +190,28 @@ async def process_tool_calls(
             transient_rejections.append((assistant_message, tool_call, tool_message))
             continue
 
-        if isinstance(exposed_name, str) and exposed_name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES:
+        if isinstance(exposed_name, str) and exposed_name.startswith("a2a__"):
+            from cli_agent.runtime.a2a_client import dispatch_a2a
+            callback = getattr(agent, "event_callback", None)
+            event_id = str(tool_call.get("id") or uuid.uuid4().hex)
+            # Match the existing approval/AG-UI lifecycle for native tools.
+            if callback is not None:
+                await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
+            status, result = await dispatch_a2a(agent, exposed_name, arguments, event_id, phase=phase)
+            if status == "success":
+                evidence = getattr(agent, "_evidence_state", None)
+                if evidence is not None:
+                    source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
+                    if source_ref:
+                        result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+            trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
+            record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
+            messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
+            if callback is not None:
+                await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
+            continue
+
+        if isinstance(exposed_name, str) and (exposed_name in SKILL_TOOL_NAMES or is_sandbox_tool_name(exposed_name)):
             callback = getattr(agent, "event_callback", None)
             event_id = tool_call["id"]
             if callback is not None:
@@ -196,8 +225,13 @@ async def process_tool_calls(
                     t["function"]["name"] for t in agent._skill_tools()
                 }:
                     raise ValueError("Skill tool is not available in this phase.")
-                if exposed_name in SANDBOX_TOOL_NAMES:
-                    result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
+                if is_sandbox_tool_name(exposed_name):
+                    approval_context = getattr(agent, "_agui_approval_call_id", None)
+                    agent._agui_approval_call_id = event_id
+                    try:
+                        result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
+                    finally:
+                        agent._agui_approval_call_id = approval_context
                     metadata = json.loads(result)
                     artifacts = metadata["artifacts"]
                     for item in artifacts:
@@ -221,6 +255,9 @@ async def process_tool_calls(
                         source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
                         if source_ref:
                             result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+            except UnknownSkillError as exc:
+                status = "error"
+                result = str(exc)
             except SandboxInputError as exc:
                 # Only explicit adapter validation errors carry fixed public
                 # guidance. Never forward arbitrary runtime/filesystem errors.
@@ -230,8 +267,10 @@ async def process_tool_calls(
                 # Do not expose host paths from filesystem errors.
                 status = "error"
                 result = ("Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
-                          if exposed_name in SANDBOX_TOOL_NAMES else
+                          if is_sandbox_tool_name(exposed_name) else
                           "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
+            trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
+            record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
@@ -239,6 +278,7 @@ async def process_tool_calls(
 
         route = routes.get(exposed_name)
         if route is None:
+            record_security_event(agent, "tool_rejected", "unknown")
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -254,6 +294,7 @@ async def process_tool_calls(
             enabled_server_names is not None
             and server_config.name not in enabled_server_names
         ):
+            record_security_event(agent, "tool_rejected", "disabled", identifier=exposed_name)
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -297,6 +338,7 @@ async def process_tool_calls(
             arguments=arguments,
         )
         if validation_error is not None:
+            record_security_event(agent, "tool_rejected", "schema_rejected", identifier=exposed_name)
             tool_message = agent._append_tool_error(
                 messages,
                 tool_call,
@@ -328,6 +370,7 @@ async def process_tool_calls(
             finally:
                 agent._agui_approval_call_id = approval_context
             if not approved:
+                record_security_event(agent, "tool_rejected", "denied", identifier=exposed_name)
                 # An AG-UI interrupt advertised this model-provided call ID
                 # before the decision. Even when denied, its tool lifecycle
                 # must have a correlated outcome in the resumed run.
@@ -375,12 +418,7 @@ async def process_tool_calls(
                 transient_rejections.append(
                     (assistant_message, tool_call, tool_message)
                 )
-                if agent.logging_config.log_tool_calls:
-                    logger.info(
-                        "knowledge_tool_call_duplicate name=%s arguments=%s",
-                        exposed_name,
-                        json.dumps(arguments, ensure_ascii=False),
-                    )
+                trace_event(agent, "tool.duplicate", phase=phase, tool=exposed_name, call_id=tool_call.get("id"))
                 continue
 
             requested_path = _normalize_knowledge_path(
@@ -406,9 +444,8 @@ async def process_tool_calls(
                     (assistant_message, tool_call, tool_message)
                 )
                 logger.info(
-                    "knowledge_tool_call_undiscovered name=%s path=%s",
+                    "knowledge_tool_call_undiscovered name=%s",
                     exposed_name,
-                    requested_path,
                 )
                 continue
 
@@ -422,13 +459,8 @@ async def process_tool_calls(
                 "tool_started",
                 {"call_id": event_id, "tool": exposed_name},
             )
-        if agent.logging_config.log_tool_calls:
-            logger.info(
-                "tool_call phase=%s name=%s arguments=%s",
-                phase,
-                exposed_name,
-                json.dumps(arguments, ensure_ascii=False),
-            )
+        trace_event(agent, "tool.dispatched", phase=phase, tool=exposed_name, call_id=event_id)
+        record_security_event(agent, "tool_dispatch", "started", identifier=exposed_name)
         try:
             with span("mcp.call", phase=phase, server=server_config.name,
                       tool=str(exposed_name)) as mcp_span:
@@ -440,6 +472,8 @@ async def process_tool_calls(
                 if getattr(result, "isError", False):
                     mark_error(mcp_span, "mcp_result_error")
         except BaseException as exc:
+            trace_event(agent, "tool.error", phase=phase, tool=exposed_name, call_id=event_id, error_type=type(exc).__name__)
+            record_security_event(agent, "tool_result", "error", identifier=exposed_name)
             # Always balance TOOL_CALL_START, including timeout and cancellation.
             if event_callback is not None:
                 await event_callback(
@@ -453,6 +487,8 @@ async def process_tool_calls(
                 )
             raise
 
+        trace_mcp_result(agent, result, phase=phase, tool=exposed_name, call_id=event_id)
+        record_security_event(agent, "tool_result", "error" if getattr(result, "isError", False) else "success", identifier=exposed_name)
         if event_callback is not None:
             finished_payload = {
                 "call_id": event_id, "tool": exposed_name,
@@ -530,9 +566,8 @@ async def process_tool_calls(
                 if knowledge_selection_token is not None:
                     knowledge_document_path = str(document["path"])
                     logger.info(
-                        "knowledge_concept_registered selection_token=%s path=%s",
+                        "knowledge_concept_registered selection_token=%s",
                         knowledge_selection_token,
-                        knowledge_document_path,
                     )
                     if (
                         max_concept_reads is not None
@@ -674,13 +709,7 @@ async def process_tool_calls(
             len(result_text),
             compressed,
         )
-        if agent.logging_config.log_tool_results:
-            logger.info(
-                "tool_result_content phase=%s name=%s content=%s",
-                phase,
-                exposed_name,
-                result_text,
-            )
+        trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result_text, is_error=is_error)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "content": result_text,

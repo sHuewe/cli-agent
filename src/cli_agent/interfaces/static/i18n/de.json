@@ -1,4 +1,15 @@
 {
+  "systemPrompt.open": "Systemprompt",
+  "systemPrompt.description": "Änderungen gelten nur für diese Session. Konfigurationsdateien und Verlauf bleiben unverändert.",
+  "systemPrompt.overridden": "Session-Override aktiv",
+  "systemPrompt.default": "Projektstandard",
+  "systemPrompt.reset": "Auf Standard zurücksetzen",
+  "systemPrompt.apply": "Übernehmen",
+  "auth.title": "Access-Token erforderlich",
+  "auth.description": "Gib das Access-Token ein, das cli-agent in der Konsole ausgibt.",
+  "auth.label": "Access-Token",
+  "auth.rejected": "Zugriff abgelehnt. Prüfe das Token und die lokale URL.",
+  "auth.connect": "Verbinden",
   "language.label": "Sprache",
   "connection.establishing": "Verbindung wird hergestellt …",
   "session.new": "Neue Session in neuem Tab",
@@ -116,5 +127,11 @@
   "saved.save": "Speichern",
   "saved.load": "Laden",
   "saved.delete": "Löschen",
-  "saved.confirmDelete": "Gespeicherte Session endgültig löschen?"
+  "saved.confirmDelete": "Gespeicherte Session endgültig löschen?",
+  "composer.attachImages": "Bilder anhängen",
+  "composer.attachedImage": "Angehängtes Bild",
+  "composer.removeImage": "Entfernen",
+  "composer.imageLimit": "Pro Nachricht sind bis zu vier Bilder erlaubt.",
+  "composer.imageFormat": "Nur PNG und JPEG bis 4 MiB werden unterstützt.",
+  "composer.imageHistoryLimit": "Der Bildkontext überschreitet 8 MiB. Setze den Verlauf zurück oder starte eine neue Sitzung."
 }

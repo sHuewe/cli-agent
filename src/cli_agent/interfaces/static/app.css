@@ -454,3 +454,32 @@ pre, .state-content {
   button { transition: none; }
 }
 
+
+/* Browser token entry is a modal, independent of chat and session dialogs. */
+#browser-token-dialog { width: min(440px, calc(100vw - 32px)); }
+#browser-token-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  position: static;
+  background: transparent;
+  gap: 12px;
+}
+#browser-token-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  font: inherit;
+  color: var(--ui-text, CanvasText);
+  background: var(--ui-panel, Canvas);
+  border: 1px solid var(--ui-border, GrayText);
+  border-radius: 8px;
+}
+#browser-token-error { margin: 0; }
+#browser-token-submit { justify-self: end; }
+
+/* User-selected images, never model-provided URLs. */
+#image-attachments:not([hidden]) { grid-column: 1 / -1; grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+#image-previews { display: flex; flex-wrap: wrap; gap: .5rem; }
+.image-preview { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; }
+.chat-attachment { display: block; max-width: min(240px, 100%); max-height: 180px; object-fit: contain; margin-top: .35rem; border-radius: .4rem; }
+.image-preview .chat-attachment { max-width: 100px; max-height: 80px; }

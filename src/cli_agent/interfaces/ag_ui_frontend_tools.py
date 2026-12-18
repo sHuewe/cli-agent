@@ -12,6 +12,7 @@ from typing import Any
 
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
+from cli_agent.settings.skill_bindings import is_skill_binding_name
 
 MAX_FRONTEND_TOOLS = 32
 MAX_TOOL_DEFINITION_BYTES = 64 * 1024
@@ -53,7 +54,7 @@ def normalize_frontend_tools(
             or not all(c.isalnum() or c in "_-" for c in name)
         ):
             raise ValueError("Invalid frontend tool name.")
-        if name in normalized or name in server_names or name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES:
+        if name in normalized or name in server_names or name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(name) or name.startswith("a2a__"):
             raise ValueError("Duplicate or MCP-colliding tool name.")
         description = item["description"]
         if len(description) > 4096:
@@ -149,7 +150,7 @@ def history_for_model(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Lossless text/function-call history for the existing LLM adapter.
 
     Untrusted system/developer messages are NOT promoted into cli-agent's
-    system prompt. Rich content parts unsupported by the model are ignored.
+    system prompt. Inline user images are preserved; other rich parts are ignored.
     """
     history: list[dict[str, Any]] = []
     for message in messages:
@@ -162,7 +163,9 @@ def history_for_model(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     if isinstance(part, dict) and part.get("type") == "text"
                     and isinstance(part.get("text"), str)
                 )
-            history.append({"role": "user", "content": content})
+            from cli_agent.interfaces.ag_ui_protocol import message_images
+            from cli_agent.models.image_input import user_message, normalize_images
+            history.append(user_message(content, normalize_images(message_images(message))))
         elif role == "assistant":
             value: dict[str, Any] = {"role": "assistant", "content": message.get("content") or ""}
             calls = message.get("toolCalls")

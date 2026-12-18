@@ -740,3 +740,65 @@ def test_run_project_config_startup_path_is_sanitized(
     output = capsys.readouterr().out
     assert "Projekt-Konfiguration:" in output
     assert " (geladen)" in output
+
+
+@pytest.mark.parametrize("grant", [False, True])
+def test_interactive_cli_telemetry_requires_admin_grant(tmp_path, monkeypatch, grant):
+    from cli_agent.platform import telemetry
+    from cli_agent.settings.config import TelemetryConfig
+
+    config = AppConfig(telemetry=TelemetryConfig(enabled=True))
+    policy = AdminConfig(telemetry_enabled=grant)
+    initialized = []
+    observed = []
+
+    class FakeAgent:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            observed.append(self.telemetry_config)
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(cli_module, "load_config", lambda _path: config)
+    monkeypatch.setattr(cli_module, "load_admin_config", lambda: policy)
+    monkeypatch.setattr(cli_module, "configure_logging", lambda _config: None)
+    monkeypatch.setattr(cli_module, "create_model_client", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(cli_module, "WebContextCliAgent", FakeAgent)
+    monkeypatch.setattr(telemetry, "_tracer_for", initialized.append)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "exit")
+    args = SimpleNamespace(
+        config=None, model=None, os_access=None, approve_tool=[],
+        add_web_context=[], debug=False, workspace=tmp_path, prompt=[],
+    )
+    asyncio.run(cli_module.run(args))
+    assert len(observed) == 1
+    assert observed[0].enabled is grant
+    assert bool(initialized) is grant
+    assert config.telemetry.enabled is True
+
+
+@pytest.mark.parametrize("port", [1, 8765, 65535])
+def test_web_ui_fixed_port_parses(port):
+    args = build_parser().parse_args(["--with-web-ui", "--web-ui-port", str(port)])
+    assert args.web_ui_port == port
+
+
+def test_web_ui_port_defaults_to_automatic():
+    assert build_parser().parse_args(["--with-web-ui"]).web_ui_port is None
+
+
+@pytest.mark.parametrize("port", ["0", "-1", "65536", "abc", "1.5"])
+def test_web_ui_invalid_port_rejected(port):
+    with pytest.raises(SystemExit) as exc_info:
+        build_parser().parse_args(["--with-web-ui", "--web-ui-port", port])
+    assert exc_info.value.code == 2
+
+
+def test_web_ui_port_requires_web_ui():
+    args = build_parser().parse_args(["--web-ui-port", "8765"])
+    with pytest.raises(ValueError, match="--web-ui-port requires --with-web-ui"):
+        asyncio.run(cli_module.run(args))

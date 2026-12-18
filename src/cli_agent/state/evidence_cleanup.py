@@ -5,6 +5,8 @@ the delta; the cleanup answer never enters the coordinator's conversation.
 """
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import traced_chat
+
 import asyncio
 import copy
 import json
@@ -290,7 +292,7 @@ async def maybe_cleanup_evidences(agent: Any) -> None:
             MAX_RESPONSE_FORMAT_REPAIRS, _normalize_json_response,
         )
         for attempt in range(MAX_RESPONSE_FORMAT_REPAIRS + 1):
-            response = await agent.model_client.chat(
+            response = await traced_chat(agent, "cleanup",
                 messages=request_messages, tools=[],
             )
             raw = response.get("content") if isinstance(response, dict) else None

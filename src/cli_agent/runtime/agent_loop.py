@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event, traced_chat
+
 import copy
 import json
 import logging
@@ -22,12 +24,13 @@ from cli_agent.runtime.knowledge_diagnostics import (
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
+from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES, is_sandbox_tool_name
+from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, execute_sub_run, sub_run_tool
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.evidence_state import EvidenceError
-from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError
+from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError, EvidenceValidationRejected
 from cli_agent.state.evidence_cleanup import maybe_cleanup_evidences, note_plan_update, note_tool_calls
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
 from cli_agent.models.model import ModelRequestError, log_model_call_diagnostics
@@ -237,7 +240,7 @@ async def run_model_loop(
                 })
         offered_tools = tools
         if phase in {"main", "sub"}:
-            offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES]
+            offered_tools = [t for t in tools if t["function"]["name"] not in SKILL_TOOL_NAMES and not is_sandbox_tool_name(t["function"]["name"])]
             if phase in {"main", "sub"} and hasattr(agent, "_skill_tools"):
                 dynamic = agent._skill_tools()
                 # Sub-runs use the immutable explicitly delegated skill scope.
@@ -246,7 +249,7 @@ async def run_model_loop(
                     dynamic = [t for t in dynamic if t["function"]["name"] in allowed]
                 offered_tools.extend(dynamic)
                 # A skill may have been activated only in the preceding call.
-                if (phase == "main" and any(t["function"]["name"] in SANDBOX_TOOL_NAMES for t in dynamic)
+                if (phase == "main" and any(is_sandbox_tool_name(t["function"]["name"]) for t in dynamic)
                         and agent._tool_is_enabled(PUBLISH_TOOL_NAME)
                         and not any(t["function"]["name"] == PUBLISH_TOOL_NAME for t in offered_tools)):
                     from cli_agent.platform.artifact_publication import PUBLISH_TOOL
@@ -349,7 +352,7 @@ async def run_model_loop(
                         agent, chat_messages, chat_tools, response_schema=KNOWLEDGE_SELECTION_SCHEMA,
                     )
                     try:
-                        message = await agent.model_client.chat(
+                        message = await traced_chat(agent, phase,
                             messages=chat_messages, tools=chat_tools,
                             response_schema=KNOWLEDGE_SELECTION_SCHEMA,
                         )
@@ -361,11 +364,11 @@ async def run_model_loop(
                         structured_selection_rejected = True
                         logger.warning("knowledge_structured_selection_unavailable http_status=%s", status)
                         start_knowledge_model_request(agent, chat_messages, chat_tools)
-                        message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
+                        message = await traced_chat(agent, phase, messages=chat_messages, tools=chat_tools)
                 else:
                     if phase == "knowledge":
                         start_knowledge_model_request(agent, chat_messages, chat_tools)
-                    message = await agent.model_client.chat(messages=chat_messages, tools=chat_tools)
+                    message = await traced_chat(agent, phase, messages=chat_messages, tools=chat_tools)
                 if phase == "knowledge":
                     finish_knowledge_model_request(agent, response=message)
                 usage = getattr(agent.model_client, "last_usage", None)
@@ -403,12 +406,6 @@ async def run_model_loop(
         agent._dump_context(messages, phase=phase)
         if phase == "knowledge":
             agent._dump_value("knowledge_last_model_message.json", message)
-        if agent.logging_config.log_model_messages:
-            logger.info(
-                "model_message phase=%s message=%s",
-                phase,
-                json.dumps(message, ensure_ascii=False),
-            )
 
         tool_calls = message.get("tool_calls") or []
         if phase in {"main", "sub"}:
@@ -661,7 +658,8 @@ async def run_model_loop(
         if tool_calls and phase in {"main", "sub"}:
             # Internal calls bypass the MCP router. Enforce project capability
             # flags even for hallucinated or stale tool calls.
-            disabled = set(SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES) - {t["function"]["name"] for t in offered_tools}
+            offered_names = {t["function"]["name"] for t in offered_tools}
+            disabled = set(SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES) - offered_names
             if not getattr(agent, "_evidence_enabled", True):
                 disabled.update({PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME,
                                  UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, START_SUB_RUN})
@@ -670,7 +668,7 @@ async def run_model_loop(
             retained = []
             for tool_call in tool_calls:
                 name = (tool_call.get("function") or {}).get("name")
-                if isinstance(name, str) and name in disabled:
+                if isinstance(name, str) and (name in disabled or (is_skill_binding_name(name) and name not in offered_names)):
                     calls += 1
                     state.tool_calls = calls
                     if calls > max_tool_calls:
@@ -814,6 +812,7 @@ async def run_model_loop(
                 )
             status = "success"
             debug_args = (internal_call.get("function") or {}).get("arguments")
+            trace_event(agent, "tool.requested", phase=phase, tool=tool_name, call_id=event_id, arguments=debug_args)
             recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
             if recorder is not None:
                 recorder(event_id, debug_args)
@@ -854,9 +853,26 @@ async def run_model_loop(
                         "Do not save again unless a correction is needed."
                     )
                 if checked:
+                    evidence.note_evidence_validation_result(args["id"], None)
                     result_text += " Evidence validation: supported."
                 logger.info("evidence_state_updated entries=%d hidden=%d",
                             len(evidence.evidences), len(evidence.compacted))
+            except EvidenceValidationRejected as exc:
+                status = "error"
+                debug_error = f"{type(exc).__name__}: {exc}"
+                evidence.note_evidence_validation_result(args["id"], event_id)
+                result_text = json.dumps({
+                    "status": "rejected",
+                    "validation_status": exc.status,
+                    "evidence_id": args["id"],
+                    "reason": exc.reason,
+                    "retry_instruction": (
+                        f"Evidence update NOT applied. To correct this finding, retry {tool_name} "
+                        "with exactly the same id (evidence_id) and corrected statement or "
+                        "source_refs. Use a new id only for a different finding."
+                    ),
+                }, ensure_ascii=False)
+                logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
             except (EvidenceError, EvidenceInputError, TypeError, ValueError, json.JSONDecodeError) as exc:
                 status = "error"
                 debug_error = f"{type(exc).__name__}: {exc}"
@@ -872,6 +888,7 @@ async def run_model_loop(
                     )
                 logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
             finally:
+                trace_event(agent, "tool.result", phase=phase, tool=tool_name, call_id=event_id, result=result_text, status=status)
                 if evidence.debug_enabled:
                     evidence.record_debug_update(
                         call_id=event_id, arguments=debug_args,
@@ -896,6 +913,7 @@ async def run_model_loop(
             calls += 1
             state.tool_calls = calls
             event_id = sub_call["id"]
+            trace_event(agent, "tool.requested", phase=phase, tool=START_SUB_RUN, call_id=event_id, arguments=sub_call["function"].get("arguments"))
             callback = getattr(agent, "event_callback", None)
             if callback is not None:
                 await callback("tool_started", {"call_id": event_id, "tool": START_SUB_RUN})
@@ -911,6 +929,7 @@ async def run_model_loop(
             except (ValueError, RuntimeError, TypeError) as exc:
                 status = "error"
                 result_text = json.dumps({"status": "failed", "error": str(exc)[:1200]}, ensure_ascii=False)
+            trace_event(agent, "tool.result", phase=phase, tool=START_SUB_RUN, call_id=event_id, result=result_text, status=status)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result_text})
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": START_SUB_RUN, "status": status})
@@ -918,6 +937,7 @@ async def run_model_loop(
             calls += 1
             state.tool_calls = calls
             event_id = publish_call["id"]
+            trace_event(agent, "tool.requested", phase=phase, tool=PUBLISH_TOOL_NAME, call_id=event_id, arguments=publish_call["function"].get("arguments"))
             event_callback = getattr(agent, "event_callback", None)
             if event_callback is not None:
                 await event_callback("tool_started", {"call_id": event_id, "tool": PUBLISH_TOOL_NAME})
@@ -943,6 +963,7 @@ async def run_model_loop(
             except (ValueError, RuntimeError, OSError) as exc:
                 status = "error"
                 result_text = "Could not publish download: " + str(exc)[:500]
+            trace_event(agent, "tool.result", phase=phase, tool=PUBLISH_TOOL_NAME, call_id=event_id, result=result_text, status=status)
             messages.append({"role": "tool", "tool_call_id": event_id, "content": result_text})
             if event_callback is not None:
                 await event_callback("tool_finished", {

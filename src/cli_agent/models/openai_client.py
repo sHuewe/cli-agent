@@ -21,6 +21,7 @@ from cli_agent.models.model_http import (
     is_retryable_provider_error,
 )
 from cli_agent.security.network_policy import LOCAL_HOSTS, validate_http_url
+from cli_agent.security.tls import TlsTrustRule, create_tls_context
 
 
 MAX_HTTP_ERROR_DETAIL_CHARS = 4_000
@@ -78,6 +79,10 @@ class OpenAIClient:
 
         for message in messages:
             result = dict(message)
+            images = result.pop("images", None)
+            if images:
+                from cli_agent.models.image_input import openai_image_content
+                result["content"] = openai_image_content(result.get("content", ""), images)
 
             result.pop("thinking", None)
             result.pop("tool_name", None)
@@ -171,12 +176,14 @@ class OpenAIClient:
         headers: dict[str, str] | None = None,
         context_length: int | None = None,
         allowed_hosts: tuple[str, ...] = LOCAL_HOSTS,
+        tls_trust: tuple[TlsTrustRule, ...] = (),
     ) -> None:
         self.base_url = validate_http_url(
             base_url,
             allowed_hosts=allowed_hosts,
             purpose="OpenAI-Modell",
         ).rstrip("/")
+        self.tls_trust = tls_trust
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
@@ -259,6 +266,7 @@ class OpenAIClient:
                 timeout=self.timeout,
                 follow_redirects=False,
                 trust_env=False,
+                verify=create_tls_context(self.base_url, self.tls_trust),
             ) as client:
                 async with client.stream(
                     "POST",
@@ -278,6 +286,9 @@ class OpenAIClient:
                         )
                         if truncated and detail:
                             detail += "... [HTTP error response truncated]"
+                        if any(message.get("images") for message in messages):
+                            # Some providers echo the request body on validation errors.
+                            detail = "Image request rejected; verify that the configured model supports images."
                         suffix = f": {detail}" if detail else ""
                         status = response.status_code
                         retryable = is_retryable_model_http_status(status)

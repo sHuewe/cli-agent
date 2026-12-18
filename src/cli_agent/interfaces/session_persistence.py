@@ -22,7 +22,11 @@ from cli_agent.security.filesystem_security import (
 from cli_agent.state.evidence_state import EvidenceState
 
 SCHEMA_VERSION = 1
-MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+# Three transcripts may each retain 8 MiB of decoded images. Their Base64
+# representations consume just over 32 MiB combined (including padding).
+# Preserve the previous 32 MiB headroom for dialogue/evidence and allow
+# another MiB for image representation overhead.
+MAX_SNAPSHOT_BYTES = 65 * 1024 * 1024
 MAX_SAVED_SESSIONS = 200
 MAX_NAME_LENGTH = 120
 _SNAPSHOT_ID = re.compile(r"[a-f0-9]{32}\Z")
@@ -39,14 +43,29 @@ def _remove_artifact_paths(value: Any) -> Any:
     return value
 
 
-def _conversation(messages: Any, *, allow_ids: bool = False) -> list[dict[str, str]]:
+def _conversation(messages: Any, *, allow_ids: bool = False) -> list[dict[str, Any]]:
     if not isinstance(messages, list) or len(messages) > 500:
         raise ValueError("Invalid snapshot conversation.")
-    clean: list[dict[str, str]] = []
+    clean: list[dict[str, Any]] = []
     for message in messages:
         if not isinstance(message, dict):
             raise ValueError("Invalid snapshot message.")
         role, content = message.get("role"), message.get("content")
+        if allow_ids and role == "user" and isinstance(content, list):
+            from cli_agent.interfaces.ag_ui_protocol import _message_text, message_images
+            text = _message_text(message)
+            if len(text) > 100_000:
+                raise ValueError("Snapshot message is too large.")
+            images = message_images(message)
+            parts = [{"type": "text", "text": text}]
+            for attachment in images:
+                part = attachment.to_message_part()
+                parts.append({"type": "image", "source": {"type": "data", "value": part["data"], "mimeType": part["mime_type"]}})
+            entry = {"role": "user", "content": parts if images else text}
+            if isinstance(message.get("id"), str):
+                entry["id"] = message["id"][:128]
+            clean.append(entry)
+            continue
         if allow_ids and (role not in {"user", "assistant"} or not isinstance(content, str)):
             continue  # AG-UI may include tool messages; only persist dialogue text.
         if role not in {"user", "assistant"} or not isinstance(content, str):
@@ -54,9 +73,17 @@ def _conversation(messages: Any, *, allow_ids: bool = False) -> list[dict[str, s
         if len(content) > 100_000:
             raise ValueError("Snapshot message is too large.")
         entry = {"role": role, "content": content}
+        if message.get("images"):
+            entry["images"] = message["images"]
         if allow_ids and isinstance(message.get("id"), str):
             entry["id"] = message["id"][:128]
         clean.append(entry)
+    from cli_agent.models.image_input import validate_history_images
+    if allow_ids:
+        from cli_agent.interfaces.ag_ui_frontend_tools import history_for_model
+        validate_history_images(history_for_model(clean), enabled=True)
+    else:
+        validate_history_images(clean, enabled=True)
     return clean
 
 
@@ -242,7 +269,7 @@ class SessionPersistence:
         }
         raw = json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(raw) > MAX_SNAPSHOT_BYTES:
-            raise ValueError("Session snapshot exceeds 32 MiB.")
+            raise ValueError(f"Session snapshot exceeds {MAX_SNAPSHOT_BYTES // (1024 * 1024)} MiB.")
         path = self._file(snapshot_id, create=True)
         if path.exists() or path.is_symlink():
             if path_entry_is_symlink_or_reparse(path) or regular_file_has_multiple_links(path):

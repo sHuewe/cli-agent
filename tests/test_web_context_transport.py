@@ -38,6 +38,15 @@ class _Handler(BaseHTTPRequestHandler):
                 Content_Type="text/plain; charset=utf-8",
             )
             return
+        if self.path == "/cookie-start":
+            self._send(302, Location="/cookie-final", Set_Cookie="session=demo; Path=/")
+            return
+        if self.path == "/cookie-final":
+            if self.headers.get("Cookie") != "session=demo":
+                self._send(403, b"missing session", Content_Type="text/plain")
+                return
+            self._send(200, b"session accepted", Content_Type="text/plain")
+            return
         if self.path.startswith("/redirect/"):
             number = int(self.path.rsplit("/", 1)[1])
             self._send(302, Location=f"/redirect/{number + 1}")
@@ -79,6 +88,30 @@ def test_fetch_web_context_follows_real_local_redirect() -> None:
     assert context.final_url == f"{base_url}/final"
     assert context.content == "transport test content"
     assert context.truncated is False
+
+
+def test_fetch_web_context_preserves_redirect_cookies_only_within_fetch() -> None:
+    import httpx
+
+    with _http_server() as base_url:
+        context = asyncio.run(
+            fetch_web_context(
+                f"{base_url}/cookie-start",
+                allowed_hosts=("127.0.0.1",),
+            )
+        )
+        assert context.final_url == f"{base_url}/cookie-final"
+        assert context.content == "session accepted"
+
+        # Independent fetches must not inherit the previous session cookie.
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            asyncio.run(
+                fetch_web_context(
+                    f"{base_url}/cookie-final",
+                    allowed_hosts=("127.0.0.1",),
+                )
+            )
+        assert exc_info.value.response.status_code == 403
 
 
 def test_fetch_web_context_revalidates_redirect_target() -> None:
@@ -135,3 +168,52 @@ def test_fetch_web_context_enforces_streaming_response_limit(
                     allowed_hosts=("127.0.0.1",),
                 )
             )
+
+
+@pytest.mark.parametrize(("status", "headers", "body", "error"), [
+    (302, {"location": "https://outside.example/steal"}, b"", "redirect"),
+    (200, {"content-type": "text/html"}, b"<html/>", "JSON-Inhalt"),
+    (200, {"content-type": "application/json"}, b"{invalid", "invalid JSON"),
+    (200, {"content-type": "application/json"}, b"[]", "JSON object"),
+    (200, {"content-type": "application/json"}, b'{"ok":true}', None),
+])
+def test_confluence_transport_checks_response_and_never_forwards_pat(
+    monkeypatch, status, headers, body, error,
+):
+    import ssl
+    import httpx
+    from cli_agent.settings.admin_config import WebProviderConfig
+
+    requests = []
+    real_client = httpx.AsyncClient
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(status, headers=headers, content=body)
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        context = kwargs["verify"]
+        assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname
+        return real_client(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(web_context_module.httpx, "AsyncClient", client)
+    provider = WebProviderConfig("confluence", "https://docs.example/wiki", "TEST_PAT")
+
+    async def call():
+        return await web_context_module._confluence_get_json(
+            "https://docs.example/wiki/rest/api/content/1",
+            provider=provider, allowed_hosts=("docs.example",), token="synthetic-pat",
+        )
+
+    if error:
+        with pytest.raises(ValueError, match=error):
+            asyncio.run(call())
+    else:
+        assert asyncio.run(call()) == {"ok": True}
+    assert len(requests) == 1
+    assert requests[0].url.host == "docs.example"
+    assert requests[0].headers["authorization"] == "Bearer synthetic-pat"

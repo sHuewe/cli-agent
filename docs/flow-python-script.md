@@ -22,7 +22,7 @@ path = "state/previous-step.json"
 
 The interpreter is optional: the default is the interpreter running cli-agent (`sys.executable`).
 The interpreter path may be absolute or workspace-relative, allowing independent virtual environments.
-Linux venv executable symlinks are supported. The script path must be workspace-relative,
+Linux venv executable symlinks are supported. The script path must be relative to the fixed flow root (the workspace by default),
 refer to a regular file, and contain no symlink or junction components.
 
 The script receives one UTF-8 JSON envelope on **stdin**:

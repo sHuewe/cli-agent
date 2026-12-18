@@ -1,5 +1,10 @@
 # Python SDK (experimental)
 
+The SDK embeds the runtime in a trusted host application; programmatic policy,
+callbacks and registered Python tools form part of that application's trust
+boundary. For deployment review, see [data-flow.md](data-flow.md) and
+[security.md](security.md).
+
 The SDK is part of the regular `cli-agent` package, not a separate distribution.
 The CLI programs `cli-agent`, `cli-agent-api`, and `cli-agent-flow` still
 load the mandatory system-wide admin policy. SDK policy selection never changes
@@ -132,6 +137,8 @@ Exactly these six keys are accepted:
 | `model_credentials` | `list[ModelCredentialRule] \| tuple[ModelCredentialRule, ...]` | Whitelisted credential environment-variable names per model provider/host |
 | `trusted_servers` | `list[TrustedMcpServer] \| tuple[TrustedMcpServer, ...]` | Trusted MCP server definitions |
 | `web_providers` | `list[WebProviderConfig] \| tuple[WebProviderConfig, ...]` | Administrator-defined web provider connections |
+| `telemetry_enabled` | `bool` | Permit local OpenTelemetry export (default `false`); project opt-in is still required |
+| `allow_debug_trace` | `bool` | Permit sensitive local debug traces and context dumps (default `false`); project opt-in is still required |
 
 The dataclasses `ModelCredentialRule`, `TrustedMcpServer` and
 `WebProviderConfig` come from `cli_agent.settings.admin_config`.
@@ -139,6 +146,12 @@ Host lists contain **hostnames only** (for example `"openrouter.ai"`), not
 URLs, schemes or paths. For external model API credentials, a matching
 `ModelCredentialRule(provider="openai", host="...", allowed_api_key_envs=(...))`
 is required in addition to `model_allowed_hosts`.
+
+Local tracing requires a grant from the selected SDK admin policy and an
+explicit `[telemetry].enabled = true` in the loaded project configuration.
+See [telemetry.md](telemetry.md) for the two-layer contract. The SDK's
+trusted application may choose its policy; it is not a mandatory machine-wide
+security boundary.
 
 ### `with_project_config(**overrides)`
 
@@ -161,8 +174,8 @@ correspond to `ModelConfig` in `cli_agent.settings.config`.
 | `mcp_servers` | `list[McpServerConfig] \| tuple[McpServerConfig, ...]` | Project MCP definitions |
 | `okf` | `OkfConfig \| None` | Optional OKF knowledge configuration |
 | `knowledge_vector` | `VectorKnowledgeConfig \| None` | Optional vector knowledge configuration |
-| `logging` | `LoggingConfig` | Project logging configuration |
-| `dump_llm_context` | `bool` | Enable local context diagnostics; default `False` |
+| `logging` | `LoggingConfig` | Project logging configuration; `debug_trace=True` requests a local trace if granted by the SDK admin policy |
+| `dump_llm_context` | `bool` | Request legacy local context dumps; default `False`, requires the same administrative grant |
 | `max_pdf_pages` | `int` | Maximum PDF pages; default `100` |
 
 These additional keys are accepted by `with_project_config`, but are
@@ -720,7 +733,7 @@ files, upsert chunks, or delete records. Your separate ingestion scripts
 Install the optional `rag` extra (this does not change the default core dependencies):
 
 ```bash
-pip install 'cli-agent[rag]'
+pip install 'shuewe-cli-agent[rag]'
 ```
 
 For the full CLI installation from a source checkout, including Web UI and ChromaDB, use `pipx install '.[web,rag]'`.
@@ -828,3 +841,20 @@ This new SDK replaces the earlier standalone SQLite file-indexer API:
 and `preview` are no longer available through `cli_agent.sdk`.
 The existing internal OKF vector retrieval subsystem and its CLI remain
 separate and unchanged.
+
+
+### Image input
+
+Use a multimodal main model and enable Vision in TOML, or set
+`vision={"enabled": True}` in `AgentBuilder.with_project_config(...)`.
+For a running SDK agent:
+
+```python
+from pathlib import Path
+from cli_agent.sdk import ImageAttachment
+
+image = ImageAttachment("image/png", Path("screenshot.png").read_bytes())
+result = await agent.ask("What does this error mean?", images=[image])
+```
+
+The caller supplies image bytes explicitly; no workspace tool or separate approval is needed for this user input. PNG/JPEG, four images per message, 4 MiB per image and 8 MiB per conversation are supported. The same image remains in history until reset. With `vision.enabled = false`, attachments are rejected and the built-in `os__analyze_image` tool is not exposed. The optional Vision model override is only for workspace image analysis. See [OS MCP Vision](mcp-os.md#optional-image-analysis-vision).

@@ -10,7 +10,8 @@ import argparse
 import io
 import logging
 import os
-import subprocess
+# Process isolation bounds untrusted PDF parsing; fixed module, no shell.
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -205,7 +206,9 @@ def read_pdf_text(
             data = stream.read(MAX_PDF_BYTES + 1)
         if len(data) > MAX_PDF_BYTES:
             raise PdfTextError(f"PDF exceeds the read limit of {MAX_PDF_BYTES} Bytes.")
-        result = subprocess.run(
+        # Fixed Python module, numeric page limits, PDF bytes via stdin;
+        # reduced environment with PYTHONSAFEPATH, no shell, bounded timeout.
+        result = subprocess.run(  # nosec B603
             [
                 sys.executable, "-m", "cli_agent.context.pdf_text",
                 "--max-pages", str(page_limit),

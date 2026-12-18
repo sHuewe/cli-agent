@@ -887,3 +887,26 @@ def test_compact_ancestor_with_noncompact_validated_descendant(tmp_path, monkeyp
     # Noncompact child artifacts retain the existing preservation semantics.
     assert (tmp_path / "state/first-discover.json").exists()
     assert (tmp_path / "state/first-assemble.json").exists()
+
+
+def test_compact_marker_rejects_oversized_file(tmp_path, monkeypatch):
+    from cli_agent.workflows import flow_compact_checkpoints as checkpoints
+
+    marker = tmp_path / "marker.json"
+    marker.write_bytes(b"0123456789")
+    monkeypatch.setattr(checkpoints, "MAX_MARKER_BYTES", 5)
+    with pytest.raises(ValueError, match="size"):
+        checkpoints._read_marker(marker)
+
+
+def test_checkpoint_identity_rejects_unsupported_input_types():
+    from cli_agent.workflows.flow_compact_checkpoints import _typed_identity_value
+
+    with pytest.raises(ValueError, match="Nonfinite"):
+        _typed_identity_value(float("inf"))
+    with pytest.raises(TypeError, match="keys"):
+        _typed_identity_value({1: "not a JSON key"})
+    with pytest.raises(TypeError, match="Unsupported"):
+        _typed_identity_value(object())
+    assert _typed_identity_value(1) != _typed_identity_value("1")
+    assert _typed_identity_value(True) != _typed_identity_value(1)

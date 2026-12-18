@@ -157,8 +157,10 @@ def read_bounded_regular_file(
         not isinstance(relative, str)
         or not relative
         or Path(relative).is_absolute()
-        or PureWindowsPath(relative).is_absolute()
-        or PureWindowsPath(relative).drive
+        # Windows drive-relative and root-relative paths are not necessarily
+        # absolute, but joining them can still escape the configured root.
+        or PureWindowsPath(relative).anchor
+        or not Path(relative).parts
         or any(part in {".", "..", ""} for part in Path(relative).parts)
         or max_bytes < 1
     ):

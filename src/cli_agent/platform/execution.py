@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.settings.config import vision_agent_options
+
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 import logging
@@ -21,7 +23,8 @@ from cli_agent.context.file_context import (
     prepare_file_options,
 )
 from cli_agent.platform.logging_setup import configure_logging
-from cli_agent.platform.telemetry import configure_telemetry
+from cli_agent.settings.debug_policy import effective_debug_config
+from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
 from cli_agent.models.model import ModelRetryPolicy, RetryingModelClient
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.platform.workspace_access import normalize_workspace_access, workspace_access_allows
@@ -103,6 +106,9 @@ class OneShotRunOptions:
     skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
+    ai_label: str | None = None
+    ai_label_position: str | None = None
+    debug_trace: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,6 +146,9 @@ class ConversationRunOptions:
     skill_resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     answer_validator: Callable[[str], Awaitable[str | None]] | None = field(default=None, repr=False)
     validation_retries: int = 0
+    ai_label: str | None = None
+    ai_label_position: str | None = None
+    debug_trace: bool = False
 
 
 @dataclass(frozen=True)
@@ -608,6 +617,35 @@ def prepare_agent(
                 config, okf=replace(config.okf, repository=str(workspace / repository)),
             )
     config = apply_model_override(config, model=options.model)
+    if options.prepared_file_contexts or options.prepared_output_target is not None:
+        if options.context_files or options.output is not None:
+            raise ValueError(
+                "Prepared file options must not be provided together with "
+                "context_files/output."
+            )
+        file_contexts = options.prepared_file_contexts
+        output_target = options.prepared_output_target
+    else:
+        file_contexts, _, output_target = prepare_file_options(
+            workspace,
+            context_files=options.context_files,
+            prompt_file=None,
+            output=options.output,
+            overwrite_output=options.overwrite_output,
+        )
+
+    if output_target is not None:
+        from cli_agent.settings.output_labels import effective_mode, effective_position
+        mode = effective_mode(getattr(config, "output_ai_label", "none"),
+                              getattr(policy, "minimum_output_ai_label", "none"), options.ai_label)
+        position = effective_position(getattr(config, "output_ai_label_position", "end"), options.ai_label_position)
+        output_target.configure_ai_label(workspace, mode=mode, model=config.model.model,
+            position=position,
+            provider=config.model.provider, response_format=response_format,
+            protected_paths=(*options.mutation_protected_paths, *(item.source_path for item in file_contexts)))
+        if output_target.label_protected_paths:
+            options = replace(options, mutation_protected_paths=tuple(dict.fromkeys(
+                (*options.mutation_protected_paths, *output_target.label_protected_paths))))
     config = apply_workspace_access_override(
         config,
         workspace_access=options.workspace_access,
@@ -661,24 +699,10 @@ def prepare_agent(
             servers.append(server)
         config = replace(config, mcp_servers=tuple(servers))
 
-    if options.prepared_file_contexts or options.prepared_output_target is not None:
-        if options.context_files or options.output is not None:
-            raise ValueError(
-                "Prepared file options must not be provided together with "
-                "context_files/output."
-            )
-        file_contexts = options.prepared_file_contexts
-        output_target = options.prepared_output_target
-    else:
-        file_contexts, _, output_target = prepare_file_options(
-            workspace,
-            context_files=options.context_files,
-            prompt_file=None,
-            output=options.output,
-            overwrite_output=options.overwrite_output,
-        )
 
     deps.configure_logging(config.logging)
+    config = effective_debug_config(config, policy, requested=options.debug_trace)
+    config = replace(config, telemetry=effective_telemetry(config.telemetry, policy))
     configure_telemetry(config.telemetry)
     model_client = deps.create_model_client(
         config.model,
@@ -695,6 +719,7 @@ def prepare_agent(
         workspace,
         model_client,
         config.mcp_servers,
+        **vision_agent_options(config),
         logging_config=config.logging,
         agent_timezone=config.agent.timezone,
         mcp_tool_timeout=config.agent.mcp_tool_timeout,
@@ -710,6 +735,8 @@ def prepare_agent(
         network=policy.network,
         web_providers=policy.web.providers,
         mcp_policy=policy.mcp,
+        **({"a2a_agents": config.a2a_agents, "a2a_credentials": policy.a2a_credentials}
+           if getattr(config, "a2a_agents", ()) else {}),
         approval_callback=options.approval_callback,
         user_message_callback=options.user_message_callback,
         okf=config.okf,
@@ -736,6 +763,9 @@ def prepare_agent(
                or getattr(getattr(policy, "sandbox", None), "enabled", False)) else {}),
     )
     agent.telemetry_config = config.telemetry
+    from cli_agent.security.audit import initialize_security_audit
+
+    initialize_security_audit(agent, policy)
     return PreparedAgent(
         agent=agent,
         config=config,

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.settings.a2a_config import A2AAgentConfig, parse_a2a_agents
+
 import os
 import json
 from datetime import date, datetime, time
@@ -12,6 +14,10 @@ from urllib.parse import urlsplit
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from cli_agent.settings.skill_bindings import (
+    validate_skill_tools, validate_disabled_skill_tools, merge_skill_tools,
+    validate_script_execution, merge_script_execution,
+)
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, DEFAULT_OKF_MAX_TOOL_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, validate_mcp_tool_timeout
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS, validate_planning_options
@@ -100,6 +106,28 @@ class ModelConfig:
 
 
 @dataclass(frozen=True)
+class VisionSettings:
+    enabled: bool = False
+    overrides: dict[str, Any] = field(default_factory=dict)
+
+    def resolve(self, main: ModelConfig) -> ModelConfig | None:
+        if not self.enabled:
+            return None
+        from dataclasses import asdict
+        import math
+        import re
+        config = _model_config({**asdict(main), **self.overrides})
+        if not math.isfinite(config.timeout) or not 0 < config.timeout <= 540:
+            raise ValueError("vision.timeout must be between 0 and 540 seconds.")
+        if config.api_key_env and (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", config.api_key_env)
+                                   or config.api_key_env.casefold() == "cli_agent_vision_config"):
+            raise ValueError("vision.api_key_env must be an environment variable name.")
+        if config.provider != main.provider and "base_url" not in self.overrides:
+            raise ValueError("vision.base_url is required when changing provider.")
+        return config
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     timezone: str | None = None
     system_prompt: str | None = None
@@ -145,6 +173,7 @@ class UiConfig:
     theme: str = "bright"
     stylesheets: tuple[str, ...] = ()
     buttons: UiButtonsConfig = field(default_factory=UiButtonsConfig)
+    allow_system_prompt_override: bool = False
 
 
 @dataclass(frozen=True)
@@ -160,10 +189,7 @@ class LoggingConfig:
     enabled: bool = True
     level: str = "INFO"
     file: Path = application_directory() / "cli-agent.log"
-    log_prompts: bool = False
-    log_tool_calls: bool = False
-    log_model_messages: bool = False
-    log_tool_results: bool = False
+    debug_trace: bool = False
     max_bytes: int = 5_000_000
     backup_count: int = 3
 
@@ -222,6 +248,9 @@ class SkillsConfig:
     config: dict[str, dict[str, Any]] = field(default_factory=dict)
     context_files: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     context_collections: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    tools: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    disabled_tools: tuple[str, ...] = ()
+    script_execution: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def validate_skill_names(values: Any, *, field: str) -> tuple[str, ...]:
@@ -352,7 +381,7 @@ def validate_context_collections(values: Any, *, section: str = "skills.context_
 
 
 def _skills_config(values: Any) -> SkillsConfig:
-    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config", "context_files", "context_collections"}:
+    if not isinstance(values, dict) or set(values) - {"enabled", "paths", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:
         raise ValueError("[skills] contains invalid options.")
     enabled = _bool_value(values, "enabled", False, section="skills")
     paths = values.get("paths", [str(application_directory() / "skills")])
@@ -362,7 +391,10 @@ def _skills_config(values: Any) -> SkillsConfig:
     return SkillsConfig(enabled, tuple(Path(p).expanduser() for p in paths), disabled,
                         validate_skill_config(values.get("config", {})),
                         validate_context_files(values.get("context_files", {})),
-                        validate_context_collections(values.get("context_collections", {})))
+                        validate_context_collections(values.get("context_collections", {})),
+                        validate_skill_tools(values.get("tools", {})),
+                        validate_disabled_skill_tools(values.get("disabled_tools", [])),
+                        validate_script_execution(values.get("script_execution", {})))
 
 
 @dataclass(frozen=True)
@@ -378,6 +410,10 @@ class AppConfig:
     knowledge_vector: VectorKnowledgeConfig | None = None
     max_pdf_pages: int = 100
     skills: SkillsConfig = field(default_factory=SkillsConfig)
+    output_ai_label: str = "none"
+    output_ai_label_position: str = "end"
+    a2a_agents: tuple[A2AAgentConfig, ...] = ()
+    vision: VisionSettings | None = None
 
 
 def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str) -> bool:
@@ -457,14 +493,16 @@ def _logging_file(values: dict[str, Any], defaults: LoggingConfig) -> Path:
 
 def _logging_config(values: dict[str, Any]) -> LoggingConfig:
     defaults = LoggingConfig()
+    # Accept obsolete false values from previously generated configs, but never
+    # silently broaden a selective content logging request to a full trace.
+    for key in ("log_prompts", "log_tool_calls", "log_model_messages", "log_tool_results"):
+        if _bool_value(values, key, False, section="[logging]"):
+            raise ValueError(f"[logging].{key} was removed; use logging.debug_trace with an administrative grant.")
     return LoggingConfig(
         enabled=_bool_value(values, "enabled", defaults.enabled, section="[logging]"),
         level=str(values.get("level", defaults.level)).upper(),
         file=_logging_file(values, defaults),
-        log_prompts=_bool_value(values, "log_prompts", defaults.log_prompts, section="[logging]"),
-        log_tool_calls=_bool_value(values, "log_tool_calls", defaults.log_tool_calls, section="[logging]"),
-        log_model_messages=_bool_value(values, "log_model_messages", defaults.log_model_messages, section="[logging]"),
-        log_tool_results=_bool_value(values, "log_tool_results", defaults.log_tool_results, section="[logging]"),
+        debug_trace=_bool_value(values, "debug_trace", defaults.debug_trace, section="[logging]"),
         max_bytes=int(values.get("max_bytes", defaults.max_bytes)),
         backup_count=int(values.get("backup_count", defaults.backup_count)),
     )
@@ -543,6 +581,23 @@ def _model_config(values: dict[str, Any]) -> ModelConfig:
         headers=headers,
         context_length=context_length,
     )
+
+
+def _vision_config(values: Any, model: ModelConfig) -> VisionSettings:
+    if not isinstance(values, dict) or set(values) - (set(ModelConfig.__dataclass_fields__) | {"enabled"}):
+        raise ValueError("[vision] must be a table containing only enabled and model options.")
+    settings = VisionSettings(_bool_value(values, "enabled", False, section="vision"),
+                              {key: value for key, value in values.items() if key != "enabled"})
+    settings.resolve(model)
+    return settings
+
+
+def vision_agent_options(config: AppConfig) -> dict[str, Any]:
+    # Absence preserves legacy VISION_* tool configuration; explicit false wins.
+    vision = getattr(config, "vision", None)
+    if vision is None:
+        return {}
+    return {"vision_enabled": vision.enabled, "vision_model_config": vision.resolve(config.model)}
 
 
 def _okf_config(values: dict[str, Any]) -> OkfConfig:
@@ -715,7 +770,7 @@ def _ui_config(values: Any) -> UiConfig:
     """Parse presentation-only browser settings, with strict field validation."""
     if not isinstance(values, dict):
         raise ValueError("[ui] must be a table.")
-    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons"}:
+    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override"}:
         raise ValueError("[ui] contains unknown options.")
 
     title = values.get("title", "cli-agent")
@@ -805,6 +860,7 @@ def _ui_config(values: Any) -> UiConfig:
         title=title, show_metadata=_bool_value(values, "show_metadata", True, section="ui"),
         icon=icon, default_language=default_language, template=template,
         theme=theme, stylesheets=tuple(stylesheets), buttons=button_config,
+        allow_system_prompt_override=_bool_value(values, "allow_system_prompt_override", False, section="ui"),
     )
 
 
@@ -853,15 +909,20 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
     if vector_values is not None and not isinstance(vector_values, dict):
         raise ValueError("[knowledge.vector] muss eine Tabelle sein.")
     knowledge_vector = _vector_config(vector_values, has_okf=okf is not None) if vector_values is not None else None
+    from cli_agent.settings.output_labels import parse_output_policy, parse_output_position
     return AppConfig(
+        output_ai_label=parse_output_policy(values.get("output", {}), "ai_label"),
+        output_ai_label_position=parse_output_position(values.get("output", {})),
         knowledge_vector=knowledge_vector,
         dump_llm_context=_bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"),
         agent=_agent_config(values.get("agent", {})),
         ui=_ui_config(values.get("ui", {})),
         model=_model_config(model_values),
+        vision=_vision_config(values["vision"], _model_config(model_values)) if "vision" in values else None,
         logging=_logging_config(logging_values),
         telemetry=_telemetry_config(values.get("telemetry", {})),
         mcp_servers=mcp_servers,
+        a2a_agents=parse_a2a_agents(values.get("a2a_agents", [])),
         okf=okf,
         max_pdf_pages=max_pdf_pages,
         skills=_skills_config(values.get("skills", {})) if "skills" in values else SkillsConfig(),
@@ -881,6 +942,8 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
     if config_file.exists():
         with config_file.open("rb") as handle:
             values = tomllib.load(handle)
+    if isinstance(values.get("ui"), dict) and "allow_system_prompt_override" in values["ui"]:
+        raise ValueError("ui.allow_system_prompt_override is only allowed in workspace project.toml.")
     if workspace is not None:
         from cli_agent.settings.project_config import (
             merge_project_overrides, read_project_overrides,
@@ -888,8 +951,8 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
         overrides = read_project_overrides(workspace)
         if "skills" in overrides:
             project_skills = overrides["skills"]
-            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections"}:
-                raise ValueError("Project [skills] may only restrict globally configured skills or supply context data.")
+            if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:
+                raise ValueError("Project [skills] may only restrict globally configured skills or supply context data and tool bindings.")
             if "enabled" in project_skills and project_skills["enabled"] is not False:
                 raise ValueError("Project skills.enabled may only be false.")
             disabled = validate_skill_names(
@@ -903,11 +966,17 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
                                                    section="project skills.context_files")
             project_collections = validate_context_collections(project_skills.get("context_collections", {}),
                                                                section="project skills.context_collections")
+            project_tools = validate_skill_tools(project_skills.get("tools", {}))
+            project_disabled_tools = validate_disabled_skill_tools(project_skills.get("disabled_tools", []))
+            project_execution = validate_script_execution(project_skills.get("script_execution", {}))
             values["skills"] = {
                 "enabled": base_skills.enabled and project_skills.get("enabled", True),
                 "paths": [str(p) for p in base_skills.paths],
                 "disabled": list(dict.fromkeys((*base_skills.disabled, *disabled))),
                 "config": merge_project_overrides(base_skills.config, project_context),
+                "tools": merge_skill_tools(base_skills.tools, project_tools),
+                "script_execution": merge_script_execution(base_skills.script_execution, project_execution),
+                "disabled_tools": list(dict.fromkeys((*base_skills.disabled_tools, *project_disabled_tools))),
                 # A reference (path + description) is atomic: a changed
                 # path must not inherit stale metadata from the user entry.
                 "context_files": {

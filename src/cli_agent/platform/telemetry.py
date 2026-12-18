@@ -8,11 +8,12 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from threading import Lock
 from functools import wraps
 from typing import Any, Iterator
 
+from cli_agent.settings.admin_config import AdminConfig
 from cli_agent.settings.config import TelemetryConfig, _telemetry_config
 
 logger = logging.getLogger("cli_agent.telemetry")
@@ -21,6 +22,19 @@ logger = logging.getLogger("cli_agent.telemetry")
 _tracer_context: ContextVar[Any | None] = ContextVar("cli_agent_tracer", default=None)
 _provider_lock = Lock()
 _providers: dict[TelemetryConfig, Any] = {}
+
+
+def effective_telemetry(config: TelemetryConfig, policy: AdminConfig) -> TelemetryConfig:
+    """Intersect the user request with the administrative capability grant.
+
+    Resolve before any exporter initialization and retain only the effective
+    settings in the runtime. Missing or non-Boolean policy values deny export.
+    The host application supplies the policy for the trusted Python SDK.
+    """
+    if config.enabled and getattr(policy, "telemetry_enabled", False) is not True:
+        logger.warning("Telemetry requested but disabled by administrative policy.")
+        return replace(config, enabled=False)
+    return config
 
 
 def _tracer_for(config: TelemetryConfig) -> Any:

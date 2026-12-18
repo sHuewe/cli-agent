@@ -247,6 +247,8 @@ class KnowledgeTraceCollector:
 
 def trace_observe(agent: Any, action: str, **data: Any) -> None:
     """Never let optional instrumentation alter Knowledge search or answers."""
+    from cli_agent.runtime.debug_trace import trace_event
+    trace_event(agent, "knowledge." + action, **data)
     collector = getattr(agent, "_sdk_knowledge_trace_collector", None)
     if collector is None:
         return
@@ -258,5 +260,5 @@ def trace_observe(agent: Any, action: str, **data: Any) -> None:
         try:
             collector.truncated = True
         except Exception:
-            pass
+            _LOGGER.warning("sdk_knowledge_trace_truncation_flag_failed action=%s", action)
         _LOGGER.warning("sdk_knowledge_trace_record_failed action=%s", action)

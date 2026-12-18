@@ -20,7 +20,7 @@ retries = 2
 timeout_seconds = 30
 ```
 
-The path is static and workspace-relative. Optional `interpreter` and `args`
+The path is static and relative to the fixed flow root (the workspace by default). Optional `interpreter` and `args`
 use the same conventions as `python_script`. `retries` counts correction
 attempts after the initial answer (0–10, default 2); the timeout applies to each
 validator execution (default 30 seconds). JSON schema and dynamic schema enums

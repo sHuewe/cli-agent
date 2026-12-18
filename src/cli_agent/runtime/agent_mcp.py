@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import DebugTrace, trace_event
+
+from cli_agent.security.audit import record_security_event
+
 import json
 import logging
 import os
@@ -17,6 +21,7 @@ from mcp.client.streamable_http import streamable_http_client
 from cli_agent.security.mcp_path_policy import write_path_policy
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
+from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.context.agent_knowledge import EXPECTED_KNOWLEDGE_TOOLS
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.state.agent_types import ServerConfig, ToolRoute, _RuntimeMcpServerConfig
@@ -30,6 +35,7 @@ from cli_agent.security.mcp_limits import (
 )
 from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata
 from cli_agent.security.network_policy import validate_http_url
+from cli_agent.security.tls import create_tls_context
 from cli_agent.platform.workspace_access import (
     WORKSPACE_ACCESS_ENV,
     WORKSPACE_DIRECTORY_ENV,
@@ -162,11 +168,16 @@ class McpLifecycleMixin:
         return self
 
     async def __aexit__(self, exc_type, exc_value, traceback) -> None:
+        if exc_type is not None:
+            trace_event(self, "session.error", error_type=exc_type.__name__)
         await self.close()
 
     async def start(self) -> None:
         if self._exit_stack is not None:
             return
+        if getattr(self.logging_config, "debug_trace", False) is True:
+            self._debug_trace = DebugTrace(self.workspace_directory)
+            trace_event(self, "session.started", flow_step=getattr(self, "dump_file_prefix", None))
         stack = AsyncExitStack()
         await stack.__aenter__()
         try:
@@ -180,13 +191,19 @@ class McpLifecycleMixin:
                 await self._start_vector_knowledge()
             if self._knowledge_session is not None or self._vector_session is not None:
                 self._register_knowledge_reentry_tool()
+            from cli_agent.runtime.a2a_client import discover_clients
+            for client in getattr(self, "_a2a_clients", {}).values():
+                client.description = None
+            await discover_clients(self)
             self.history = []
             system_prompt = self._build_system_prompt()
-            if self.logging_config.log_model_messages:
-                logger.info("System prompt length=%d: %s", len(system_prompt), system_prompt)
-                logger.info("Tools: %s", json.dumps(self._model_tools(), ensure_ascii=False))
+            if getattr(self, "_debug_trace", None) is not None:
+                trace_event(self, "session.ready", system_prompt=system_prompt, tools=self._model_tools())
             self._exit_stack = stack
-        except BaseException:
+        except BaseException as exc:
+            trace_event(self, "session.start_failed", error_type=type(exc).__name__)
+            if getattr(self, "_debug_trace", None) is not None:
+                self._debug_trace.close()
             await stack.aclose()
             self._sessions.clear(); self._server_stacks.clear(); self._server_configs.clear(); self._tool_routes.clear(); self._server_tools.clear(); self._server_instructions.clear(); self._server_untrusted_instructions.clear(); self._active_servers.clear()
             if self._vector_session is not None:
@@ -229,6 +246,7 @@ class McpLifecycleMixin:
         )
         if not workspace_access_allows(self.workspace_access, required_access):
             self._server_configs[server_config.name] = server_config
+            record_security_event(self, "mcp_connection", "blocked", identifier=server_config.name)
             logger.info(
                 "mcp_server_workspace_access_blocked name=%s required=%s granted=%s",
                 server_config.name,
@@ -257,11 +275,15 @@ class McpLifecycleMixin:
                 if tool.name in native_names:
                     raise RuntimeError(f"MCP server {server_config.name!r} offers duplicate tool name {tool.name!r}.")
                 native_names.add(tool.name)
+                if (server_config.name == "os" and getattr(server_config, "built_in", False)
+                        and tool.name == "analyze_image" and getattr(self, "_vision_explicit", False)
+                        and not getattr(self, "vision_enabled", False)):
+                    continue
                 exposed_name = f"{server_config.name}__{tool.name}"
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
                 # before committing routes, tool definitions or identity state.
-                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME} | SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES:
+                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME} | SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(exposed_name) or exposed_name.startswith("a2a__"):
                     raise RuntimeError(
                         f"MCP tool name {exposed_name!r} is reserved for an "
                         "internal agent tool."
@@ -282,6 +304,7 @@ class McpLifecycleMixin:
                 server_tools.append({"type": "function", "function": {"name": exposed_name, "description": f"MCP-Server {server_config.name}: {tool.description or ''}", "parameters": tool.inputSchema}})
                 tool_names.append(exposed_name)
         except BaseException:
+            record_security_event(self, "mcp_connection", "failed", identifier=server_config.name)
             await server_stack.aclose(); raise
         self._tool_identities.update(identities)
         self._sessions[server_config.name] = session; self._server_stacks[server_config.name] = server_stack; self._server_configs[server_config.name] = server_config; self._server_tools[server_config.name] = server_tools; self._tool_routes.update(routes)
@@ -291,6 +314,7 @@ class McpLifecycleMixin:
             self._server_untrusted_instructions[server_config.name] = instructions
             logger.info("mcp_server_instructions_untrusted name=%s", server_config.name)
         parent_stack.push_async_callback(server_stack.aclose)
+        record_security_event(self, "mcp_connection", "connected", identifier=server_config.name)
         logger.info("mcp_server_connected name=%s transport=%s tools=%s", server_config.name, server_config.transport, json.dumps(tool_names, ensure_ascii=False))
         return True
 
@@ -392,10 +416,10 @@ class McpLifecycleMixin:
             }}
             self._knowledge_tools.append(search_tool)
             self._knowledge_routes["vector__knowledge_search"] = (session, "knowledge_search", runtime)
-        except Exception:
+        except Exception as exc:
             if config.required:
                 raise
-            logger.exception("vector_knowledge_disabled")
+            logger.warning("vector_knowledge_disabled error_type=%s", type(exc).__name__)
             self._vector_session = None
 
     def _register_knowledge_reentry_tool(self) -> None:
@@ -471,7 +495,50 @@ class McpLifecycleMixin:
                     if built_in or not is_reserved_workspace_environment_name(key)
                 }
             )
-            if built_in and server_config.name == "os" and os.environ.get("VISION_MODEL"):
+            if built_in and server_config.name == "os" and getattr(self, "_vision_explicit", False):
+                from dataclasses import asdict
+                from cli_agent.models.model_factory import _validate_api_key_env
+                vision = getattr(self, "_vision_model_config", None)
+                environment["CLI_AGENT_VISION_CONFIG"] = "null"
+                if vision is not None:
+                    from urllib.parse import urlsplit
+
+                    validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
+                    if vision.provider == "openai":
+                        _validate_api_key_env(vision, self._model_credential_rules)
+                    # Pass the effective, already validated admin policy, scoped
+                    # to the selected model host. SDK policy may be instance-local.
+                    hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
+                    tls_trust = []
+                    for rule in self.network.tls_trust:
+                        if rule.host != hostname:
+                            continue
+                        # Preserve the parent's CA snapshot, not a potentially
+                        # changed source file. Do not put PEM bytes in the env.
+                        directory = stack.enter_context(
+                            tempfile.TemporaryDirectory(prefix="cli-agent-vision-tls-")
+                        )
+                        ca_file = Path(directory) / "ca.pem"
+                        ca_file.write_text(rule.ca_pem, encoding="ascii")
+                        tls_trust.append({
+                            "host": hostname, "ca_file": str(ca_file),
+                            "include_default_cas": rule.include_default_cas,
+                        })
+                    environment["CLI_AGENT_VISION_CONFIG"] = json.dumps({
+                        "model_config": asdict(vision),
+                        "model_allowed_hosts": [hostname],
+                        "model_credentials": [
+                            asdict(rule) for rule in self._model_credential_rules
+                            if rule.provider == vision.provider and rule.host == hostname
+                        ],
+                        "tls_trust": tls_trust,
+                    })
+                    if vision.provider == "openai" and vision.api_key_env:
+                        credential = os.environ.get(vision.api_key_env)
+                        if not credential:
+                            raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")
+                        environment[vision.api_key_env] = credential
+            elif built_in and server_config.name == "os" and os.environ.get("VISION_MODEL"):
                 # Pass only the explicitly selected Vision credential to the
                 # built-in OS process; the generic stdio environment is sanitized.
                 import re
@@ -545,11 +612,22 @@ class McpLifecycleMixin:
                 purpose="MCP-Server",
             )
             headers = self._http_headers(server_config)
+            # A client with host-specific roots must never be reused for a
+            # different origin, even if a future MCP SDK follows redirects.
+            origin = httpx.URL(server_url)
+
+            async def check_origin(request: httpx.Request) -> None:
+                target = request.url
+                if (target.scheme, target.host, target.port) != (origin.scheme, origin.host, origin.port):
+                    raise ValueError("MCP request attempted to leave the configured origin.")
+
             http_client = await stack.enter_async_context(
                 httpx.AsyncClient(
                     headers=headers,
                     follow_redirects=False,
                     trust_env=False,
+                    verify=create_tls_context(server_url, self.network.tls_trust),
+                    event_hooks={"request": [check_origin]},
                 )
             )
             connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection
@@ -563,6 +641,10 @@ class McpLifecycleMixin:
         return session, initialize_result.instructions
 
     async def close(self) -> None:
+        trace = getattr(self, "_debug_trace", None)
+        if trace is not None:
+            trace_event(self, "session.closed")
+            trace.close()
         if self._exit_stack is None:
             self._result_artifacts.cleanup()
             return

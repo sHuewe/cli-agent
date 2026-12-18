@@ -10,12 +10,13 @@ import hashlib
 import json
 import os
 import signal
-import subprocess
+# Windows process-group flags for explicitly trusted Flow scripts, no shell.
+import subprocess  # nosec B404
 from pathlib import Path, PureWindowsPath
 import sys
 from typing import Any
 
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
+from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.interfaces.terminal_output import sanitize_terminal_text
 
 MAX_SCRIPT_BYTES = 2_000_000
@@ -29,7 +30,7 @@ def _safe_script_path(workspace: Path, value: str) -> Path:
         raise ValueError("python_script.path must be a static nonempty path.")
     path = Path(value)
     windows = PureWindowsPath(value)
-    if path.is_absolute() or windows.drive or ".." in path.parts or ".." in windows.parts:
+    if path.is_absolute() or windows.anchor or ".." in path.parts or ".." in windows.parts:
         raise ValueError("python_script.path must be workspace-relative.")
     current = workspace
     for component in path.parts:
@@ -39,6 +40,8 @@ def _safe_script_path(workspace: Path, value: str) -> Path:
     result = current.resolve(strict=True)
     if not result.is_file():
         raise ValueError("python_script.path must reference a regular file.")
+    if regular_file_has_multiple_links(result):
+        raise ValueError("python_script.path must not have multiple hardlinks.")
     try:
         result.relative_to(workspace)
     except ValueError as exc:
@@ -88,8 +91,8 @@ def _digest(path: Path, *, limit: int | None = None) -> str:
     return sha.hexdigest()
 
 
-def prepare_script_config(workspace: Path, config: dict[str, Any]) -> dict[str, Any]:
-    script = _safe_script_path(workspace, config["path"])
+def prepare_script_config(workspace: Path, config: dict[str, Any], *, flow_root: Path | None = None) -> dict[str, Any]:
+    script = _safe_script_path(flow_root or workspace, config["path"])
     interpreter, lexical = _interpreter_path(workspace, config.get("interpreter"))
     interpreter_hash = _digest(interpreter)
     raw_executable = config.get("interpreter") or sys.executable
@@ -101,6 +104,7 @@ def prepare_script_config(workspace: Path, config: dict[str, Any]) -> dict[str, 
         **config,
         "_bootstrap": str(bootstrap),
         "_bootstrap_sha256": _digest(bootstrap, limit=MAX_SCRIPT_BYTES),
+        "_script_root": str(flow_root) if flow_root is not None else None,
         "_script": str(script),
         "_script_sha256": _digest(script, limit=MAX_SCRIPT_BYTES),
         "_interpreter": str(interpreter),
@@ -115,7 +119,7 @@ def verify_script_config(workspace: Path, config: dict[str, Any]) -> tuple[Path,
     if (str(bootstrap) != config["_bootstrap"]
             or _digest(bootstrap, limit=MAX_SCRIPT_BYTES) != config["_bootstrap_sha256"]):
         raise ValueError("Python subprocess bootstrap changed after Flow startup.")
-    script = _safe_script_path(workspace, config["path"])
+    script = _safe_script_path(Path(config["_script_root"]) if config.get("_script_root") else workspace, config["path"])
     if str(script) != config["_script"] or _digest(script, limit=MAX_SCRIPT_BYTES) != config["_script_sha256"]:
         raise ValueError("Python script changed after Flow startup.")
     interpreter, lexical = _interpreter_path(workspace, config.get("interpreter"))
@@ -149,8 +153,12 @@ async def _terminate_process_tree(proc: asyncio.subprocess.Process, workspace: P
     elif os.name == "nt":
         system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
         taskkill = system_root / "System32" / "taskkill.exe"
-        executable = str(taskkill) if taskkill.is_file() else "taskkill"
         try:
+            # Never search the workspace or PATH for a termination executable.
+            # Fall back to killing the direct child if the system tool is absent.
+            if not taskkill.is_absolute() or not taskkill.is_file():
+                raise OSError("System taskkill unavailable.")
+            executable = str(taskkill)
             killer = await asyncio.create_subprocess_exec(
                 executable, "/PID", str(proc.pid), "/T", "/F",
                 cwd=workspace, stdin=asyncio.subprocess.DEVNULL,
@@ -224,7 +232,8 @@ async def run_script(
         return b"".join(chunks)
 
     async def feed() -> None:
-        assert proc.stdin is not None
+        if not (proc.stdin is not None):
+            raise AssertionError("Runtime invariant failed: proc.stdin is not None")
         try:
             proc.stdin.write(data)
             await proc.stdin.drain()
@@ -238,7 +247,8 @@ async def run_script(
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-    assert proc.stdout is not None and proc.stderr is not None
+    if not (proc.stdout is not None and proc.stderr is not None):
+        raise AssertionError("Runtime invariant failed: proc.stdout is not None and proc.stderr is not None")
     tasks = (
         asyncio.create_task(feed()),
         asyncio.create_task(collect(proc.stdout, MAX_SCRIPT_OUTPUT, "stdout")),

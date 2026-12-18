@@ -12,9 +12,10 @@ from cli_agent.settings.admin_config import (
 )
 from cli_agent.settings.config import (
     AppConfig, ModelConfig, McpServerConfig, load_config, default_config_file,
-    _model_config, _mcp_server_config, _agent_config,
+    _model_config, _mcp_server_config, _agent_config, _vision_config,
 )
 from cli_agent.security.network_policy import NetworkConfig, LOCAL_HOSTS
+from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, validate_a2a_credentials
 
 
 def _host_list(values: Any, key: str) -> tuple[str, ...]:
@@ -31,7 +32,8 @@ def _host_list(values: Any, key: str) -> tuple[str, ...]:
 
 def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminConfig:
     allowed = {"model_allowed_hosts", "mcp_allowed_hosts", "web_allowed_hosts",
-               "model_credentials", "trusted_servers", "web_providers"}
+               "model_credentials", "trusted_servers", "web_providers", "telemetry_enabled", "allow_debug_trace",
+               "a2a_allowed_hosts", "a2a_credentials"}
     unknown = set(overrides) - allowed
     if unknown:
         raise TypeError(f"Unbekannte Admin-Optionen: {sorted(unknown)}")
@@ -40,6 +42,16 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         for k, v in overrides.items() if k.endswith("_allowed_hosts")
     }
     result = replace(policy, network=replace(policy.network, **net))
+    if "allow_debug_trace" in overrides:
+        enabled = overrides["allow_debug_trace"]
+        if type(enabled) is not bool:
+            raise ValueError("allow_debug_trace must be a boolean.")
+        result = replace(result, allow_debug_trace=enabled)
+    if "telemetry_enabled" in overrides:
+        enabled = overrides["telemetry_enabled"]
+        if type(enabled) is not bool:
+            raise ValueError("telemetry_enabled must be a boolean.")
+        result = replace(result, telemetry_enabled=enabled)
     if "model_credentials" in overrides:
         credentials = overrides["model_credentials"]
         if not isinstance(credentials, (tuple, list)) or not all(
@@ -61,6 +73,12 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         ):
             raise TypeError("web_providers requires WebProviderConfig objects.")
         result = replace(result, web=WebPolicy(tuple(providers)))
+    if "a2a_credentials" in overrides:
+        agents = overrides["a2a_credentials"]
+        if not isinstance(agents, (tuple, list)) or not all(isinstance(a, A2ACredential) for a in agents):
+            raise TypeError("Admin a2a_credentials requires A2ACredential objects.")
+        result = replace(result, a2a_credentials=tuple(agents))
+    validate_a2a_credentials(result.a2a_credentials, result.network)
     for index, rule in enumerate(result.model_credentials):
         definition = asdict(rule)
         # TOML provides lists; frozen dataclass fields intentionally use tuples.
@@ -95,8 +113,8 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
-    "context_length", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
-    "logging", "dump_llm_context", "max_pdf_pages",
+    "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
+    "logging", "dump_llm_context", "max_pdf_pages", "a2a_agents",
 }
 _RUN_OPTIONS = {
     "workspace", "workspace_access", "with_data", "with_mcp",
@@ -162,7 +180,7 @@ class AgentBuilder:
         if agent_opts:
             config = replace(config, agent=replace(config.agent, **agent_opts))
         for key in ("mcp_servers", "okf", "knowledge_vector", "logging",
-                    "dump_llm_context", "max_pdf_pages"):
+                    "dump_llm_context", "max_pdf_pages", "a2a_agents"):
             if key in overrides:
                 value = overrides[key]
                 if key == "mcp_servers":
@@ -171,10 +189,18 @@ class AgentBuilder:
                     ):
                         raise TypeError("mcp_servers requires McpServerConfig objects.")
                     value = tuple(value)
+                if key == "a2a_agents":
+                    if not isinstance(value, (tuple, list)) or not all(isinstance(a, A2AAgentConfig) for a in value):
+                        raise TypeError("Project a2a_agents requires A2AAgentConfig objects.")
+                    value = tuple(value)
+                    if len({a.name for a in value}) != len(value):
+                        raise ValueError("A2A agent names must be unique.")
                 config = replace(config, **{key: value})
         if model_opts:
             if _model_config(asdict(config.model)) != config.model:
                 raise ValueError("Invalid model configuration.")
+        if "vision" in overrides:
+            config = replace(config, vision=_vision_config(overrides["vision"], config.model))
         if agent_opts:
             _agent_config(asdict(config.agent))
         if "mcp_servers" in overrides:

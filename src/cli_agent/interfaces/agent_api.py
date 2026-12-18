@@ -1,6 +1,8 @@
 """Local authenticated HTTP and AG-UI routes; session lifecycle lives separately."""
 from __future__ import annotations
 
+from cli_agent.settings.config import vision_agent_options
+
 import argparse
 import asyncio
 import json
@@ -38,7 +40,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
             await service.shutdown()
 
     @asynccontextmanager
-    async def checked_json(request: Request):
+    async def checked_json(request: Request, *, max_bytes: int = MAX_JSON_BYTES):
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise ValueError("Content-Type application/json erforderlich.")
         declared_length = request.headers.get("content-length")
@@ -49,7 +51,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
                 raise ValueError("Invalid Content-Length header.") from exc
             if length < 0:
                 raise ValueError("Invalid Content-Length header.")
-            if length > MAX_JSON_BYTES:
+            if length > max_bytes:
                 raise ValueError("JSON request is too large.")
 
         # Content-Length is optional (for example with chunked encoding), and
@@ -59,7 +61,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
         total_bytes = 0
         async for chunk in request.stream():
             total_bytes += len(chunk)
-            if total_bytes > MAX_JSON_BYTES:
+            if total_bytes > max_bytes:
                 raise ValueError("JSON request is too large.")
             chunks.append(chunk)
         raw = b"".join(chunks)
@@ -173,6 +175,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
             Route("/ui/reconnect/{session_id}/{run_id}", api["ui_reconnect_run"], methods=["GET"]),
             Route("/ui/render", browser["ui_render"], methods=["POST"]),
             Route("/ui/command", browser["ui_command"], methods=["POST"]),
+            Route("/ui/sessions/{session_id}/system-prompt", browser["ui_system_prompt"], methods=["GET", "PATCH"]),
         ] if ui is not None else [])),
         lifespan=lifespan,
         middleware=[Middleware(BaseHTTPMiddleware, dispatch=authenticate)],
@@ -183,6 +186,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cli-agent-api", description="Local-only Agent API")
     parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--debug-trace", action="store_true", help="Record sensitive local session traces (requires admin grant).")
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     parser.add_argument("--model", default=None)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -245,8 +249,11 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
         workspace_access=args.os_access, workspace=workspace,
     )
     configure_logging(config.logging)
-    from cli_agent.platform.telemetry import configure_telemetry
-    configure_telemetry(config.telemetry)
+    from cli_agent.settings.debug_policy import effective_trace_logging
+    logging_config = effective_trace_logging(config.logging, admin, requested=getattr(args, "debug_trace", False))
+    from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
+    telemetry_config = effective_telemetry(config.telemetry, admin)
+    configure_telemetry(telemetry_config)
     approval_workspace = None
     if args.os_access == "write":
         approval_workspace = Workspace.from_directory(
@@ -261,7 +268,8 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
         )
         agent = ContextFileCliAgent(
             workspace, model_client, config.mcp_servers,
-            logging_config=config.logging,
+            **vision_agent_options(config),
+            logging_config=logging_config,
             agent_timezone=config.agent.timezone,
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
             planning_enabled=config.agent.planning_enabled,
@@ -277,6 +285,8 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             network=admin.network,
             web_providers=admin.web.providers,
             mcp_policy=admin.mcp,
+            **({"a2a_agents": config.a2a_agents, "a2a_credentials": admin.a2a_credentials}
+               if getattr(config, "a2a_agents", ()) else {}),
             approval_callback=build_preapproval_callback(
                 getattr(args, "approve_tool", ()) or (),
                 fallback=session.approve,
@@ -289,14 +299,18 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             **({"sandbox_policy": admin.sandbox} if getattr(getattr(admin, "sandbox", None), "enabled", False) else {}),
             **({"skills": config.skills} if getattr(getattr(config, "skills", None), "enabled", False) else {}),
         )
-        agent.telemetry_config = config.telemetry
+        agent.telemetry_config = telemetry_config
+        from cli_agent.security.audit import initialize_security_audit
+
+        initialize_security_audit(agent, admin)
         agent.event_callback = session.on_agent_event
         session.broker.set_event_sender(session._send_user_message)
         return agent
 
     from cli_agent.interfaces.session_persistence import SessionPersistence
     return AgentApiService(factory, approval_workspace=approval_workspace,
-                           session_storage=SessionPersistence(workspace))
+                           session_storage=SessionPersistence(workspace),
+                           vision_enabled=bool(getattr(getattr(config, "vision", None), "enabled", False)))
 
 
 def main() -> None:

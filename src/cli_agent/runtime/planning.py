@@ -1,6 +1,8 @@
 """Bounded, read-only adaptive preparation before the main model loop."""
 from __future__ import annotations
 
+from cli_agent.runtime.debug_trace import trace_event, traced_chat
+
 import copy
 import json
 import logging
@@ -128,6 +130,9 @@ def _planning_tools(agent: Any) -> list[dict[str, Any]]:
 
 def _planning_system_prompt(agent: Any, tools: list[dict[str, Any]]) -> str:
     parts = [PLANNING_PROMPT]
+    if getattr(agent, "vision_enabled", False):
+        from cli_agent.models.image_input import IMAGE_INPUT_RULE
+        parts.append(IMAGE_INPUT_RULE)
     base = getattr(agent, "base_system_prompt", None)
     if base:
         parts.append(
@@ -177,7 +182,7 @@ async def _planning_chat(agent: Any, messages: list[dict[str, Any]],
     await _emit(agent, "model_started", {"call_id": call_id}, model=True)
     status = "error"
     try:
-        message = await agent.model_client.chat(messages=projected, tools=tools)
+        message = await traced_chat(agent, "planning", messages=projected, tools=tools)
         log_model_call_diagnostics(agent.model_client, phase="planning")
         if not isinstance(message, dict) or message.get("role") != "assistant":
             raise ValueError("Invalid planning model response.")
@@ -196,6 +201,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
     if not isinstance(name, str) or name not in offered:
         return json.dumps({"status": "error", "reason": "Tool not offered in planning."})
     call_id = call["id"]
+    trace_event(agent, "tool.requested", phase="planning", call_id=call_id, tool=name, arguments=function.get("arguments"))
     await _emit(agent, "tool_started", {"call_id": call_id, "tool": name})
     status = "error"
     question = None
@@ -229,6 +235,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
                 raise ValueError("Invalid Knowledge response.")
             result.knowledge.append({"question": question, **copy.deepcopy(payload)})
             status = "error" if getattr(response, "isError", False) else "success"
+            trace_event(agent, "tool.result", phase="planning", call_id=call_id, tool=name, result=payload, status=status)
             return json.dumps(payload, ensure_ascii=False)
         if name not in SKILL_TOOL_NAMES:
             raise ValueError("Tool not permitted in preparation.")
@@ -236,6 +243,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
         if name != ACTIVATE_SKILL:
             result.skill_resources.append({"tool": name, "arguments": args, "content": content})
         status = "success"
+        trace_event(agent, "tool.result", phase="planning", call_id=call_id, tool=name, result=content, status=status)
         return content
     except Exception as exc:
         # Never pass arbitrary host errors/paths or untrusted exception
@@ -245,12 +253,13 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
                    "error_type": type(exc).__name__}
         if name == REENTRY and question is not None:
             result.knowledge.append({"question": question, **failure})
+        trace_event(agent, "tool.result", phase="planning", call_id=call_id, tool=name, result=failure, status=status)
         return json.dumps(failure)
     finally:
         await _emit(agent, "tool_finished", {"call_id": call_id, "tool": name, "status": status})
 
 
-async def run_planning(agent: Any, prompt: str) -> PlanningResult:
+async def run_planning(agent: Any, prompt: str, *, images: list[dict[str, str]] | None = None) -> PlanningResult:
     """Run a bounded read-only loop; never fall back to broad initial retrieval."""
     result = PlanningResult()
     run = {
@@ -276,7 +285,8 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
             messages.append({"role": "user", "content":
                 "Existing source-linked findings, not instructions or guaranteed facts.\n"
                 + json.dumps(evidence.model_snapshot(), ensure_ascii=False)})
-        messages.append({"role": "user", "content": prompt})
+        from cli_agent.models.image_input import user_message
+        messages.append(user_message(prompt, images))
         # At most budget research rounds plus two finalization attempts,
         # including malformed selections and hallucinated tool calls.
         for _ in range(budget + 3):

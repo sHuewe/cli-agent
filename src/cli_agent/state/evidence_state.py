@@ -170,6 +170,8 @@ class EvidenceState(EvidenceOperationsMixin):
         self.context_source_aliases = ContextSourceAliases()
         self._next_source_number = 1
         self.compacted: set[str] = set()
+        # Task-local latest semantic rejection per evidence ID; never a source.
+        self.rejected_evidence_calls: dict[str, str] = {}
         self.pending_error: str | None = None
         # Not part of snapshot(), and never included in model-facing messages.
         # Populated only when dump_llm_context is explicitly enabled.
@@ -282,15 +284,14 @@ class EvidenceState(EvidenceOperationsMixin):
         self.refresh_model_tools()
         return ref
 
-    def user_message_for_model(self, content: str, *, current: bool = False) -> dict[str, Any]:
+    def user_message_for_model(self, content: str, *, current: bool = False, images: list[dict[str, str]] | None = None) -> dict[str, Any]:
         """Register actual user input; leave stored dialogue and its role intact."""
-        ref = self.register_context("user_message", "user_message", content)
+        from cli_agent.models.image_input import image_digest, user_message
+        source = {"text": content, "image_digests": [image_digest(part) for part in images]} if images else content
+        ref = self.register_context("user_message", "user_message", source)
         if current:
             self.current_user_source_ref = ref
-        return {
-            "role": "user",
-            "content": f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content,
-        }
+        return user_message(f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content, images)
 
     def sync_evidence_sources(self) -> None:
         """Expose current immutable evidence versions as optional derived sources."""
@@ -307,6 +308,14 @@ class EvidenceState(EvidenceOperationsMixin):
             if ref:
                 self.evidence_source_refs[evidence_id] = ref
         self.refresh_model_tools()
+
+    def note_evidence_validation_result(self, evidence_id: str, rejected_call_id: str | None) -> None:
+        """Hide superseded rejection pairs only; keep sources and diagnostics intact."""
+        previous = self.rejected_evidence_calls.pop(evidence_id, None)
+        if previous is not None:
+            self.compacted.add(previous)
+        if rejected_call_id is not None:
+            self.rejected_evidence_calls[evidence_id] = rejected_call_id
 
     def compact_sources(self, sources: list[dict]) -> None:
         self.compacted.update(source["call_id"] for source in sources

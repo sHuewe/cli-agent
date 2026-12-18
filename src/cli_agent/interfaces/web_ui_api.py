@@ -1,11 +1,25 @@
 # API-backed variant of the existing Web-UI JavaScript.
 # The browser talks only to the Starlette API endpoints and never to agent.ask().
 from importlib.resources import files
+from cli_agent.settings.config import vision_agent_options
 
 # Packaged browser code; keep the module-level API_APP_JS contract for callers.
 API_APP_JS = files("cli_agent.interfaces").joinpath("static", "app.js").read_text(encoding="utf-8")
 API_I18N_JS = files("cli_agent.interfaces").joinpath("static", "i18n.js").read_text(encoding="utf-8")
 
+
+def _bind_web_ui_socket(sock, host: str, port: int) -> None:
+    import os
+    import socket
+
+    # POSIX permits reusing a port with connections in TIME_WAIT without
+    # sharing an active listening socket. Windows SO_REUSEADDR has different
+    # semantics and can permit overlapping binds, so retain its default.
+    if os.name == "posix":
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen(128)
+    sock.setblocking(False)
 
 
 async def run_web_ui_via_api(
@@ -35,7 +49,7 @@ async def run_web_ui_via_api(
     from cli_agent.interfaces.session_persistence import SessionPersistence
     from cli_agent.interfaces.cli import build_preapproval_callback
     from cli_agent.settings.config import McpServerConfig, SkillsConfig, TelemetryConfig, default_config_file
-    from cli_agent.platform.telemetry import configure_telemetry
+    from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
     from cli_agent.context.file_context import ContextFileCliAgent
     from cli_agent.models.model_factory import create_model_client
     from cli_agent.platform.logging_setup import configure_logging
@@ -43,9 +57,13 @@ async def run_web_ui_via_api(
     from cli_agent.interfaces.terminal_output import sanitize_terminal_text
 
     configure_logging(config.logging)
+    from cli_agent.settings.debug_policy import effective_trace_logging
+    logging_config = effective_trace_logging(config.logging, admin_config, requested=getattr(args, "debug_trace", False))
     # Use the same opt-in telemetry configuration as CLI/API sessions.
     # The worker's agent.ask() establishes its own isolated telemetry scope.
-    telemetry_config = getattr(config, "telemetry", TelemetryConfig())
+    telemetry_config = effective_telemetry(
+        getattr(config, "telemetry", TelemetryConfig()), admin_config,
+    )
     configure_telemetry(telemetry_config)
     from cli_agent.settings.project_config import read_project_ui_template
     from cli_agent.interfaces.web_ui import render_index_html
@@ -70,7 +88,8 @@ async def run_web_ui_via_api(
             McpServerConfig(name="os", config={"allow_write_files": True}),
             protected_paths=(config_file, *exclusions),
             mutation_protected_paths=tuple(
-                item.source_path for item in file_contexts
+                [item.source_path for item in file_contexts]
+                + list(getattr(output_target, "label_protected_paths", ()))
             ),
         )
         if args.os_access == "write" else None
@@ -86,7 +105,8 @@ async def run_web_ui_via_api(
         )
         agent = ContextFileCliAgent(
             workspace, client, config.mcp_servers,
-            logging_config=config.logging,
+            **vision_agent_options(config),
+            logging_config=logging_config,
             agent_timezone=config.agent.timezone,
             mcp_tool_timeout=config.agent.mcp_tool_timeout,
             planning_enabled=config.agent.planning_enabled,
@@ -101,6 +121,8 @@ async def run_web_ui_via_api(
             network=admin_config.network,
             web_providers=admin_config.web.providers,
             mcp_policy=admin_config.mcp,
+            **({"a2a_agents": config.a2a_agents, "a2a_credentials": admin_config.a2a_credentials}
+               if getattr(config, "a2a_agents", ()) else {}),
             approval_callback=build_preapproval_callback(
                 getattr(args, "approve_tool", ()) or (),
                 fallback=session.approve,
@@ -117,6 +139,9 @@ async def run_web_ui_via_api(
                if skills.enabled or initial_skills else {}),
         )
         agent.telemetry_config = telemetry_config
+        from cli_agent.security.audit import initialize_security_audit
+
+        initialize_security_audit(agent, admin_config)
         agent.event_callback = session.on_agent_event
         session.broker.set_event_sender(session._send_user_message)
         return agent
@@ -125,6 +150,7 @@ async def run_web_ui_via_api(
         factory,
         approval_workspace=preview_workspace,
         session_storage=SessionPersistence(workspace),
+        vision_enabled=bool(getattr(getattr(config, "vision", None), "enabled", False)),
         output_target=output_target,
         debug_errors=bool(getattr(args, 'debug', False)),
         initial_commands=tuple(
@@ -135,9 +161,8 @@ async def run_web_ui_via_api(
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind((API_HOST, 0))
-        sock.listen(128)
-        sock.setblocking(False)
+        requested_port = getattr(args, "web_ui_port", None)
+        _bind_web_ui_socket(sock, API_HOST, 0 if requested_port is None else requested_port)
         port = int(sock.getsockname()[1])
         origin = f"http://{API_HOST}:{port}"
         session = await service.create()

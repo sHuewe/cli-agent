@@ -414,10 +414,10 @@ def validate_allowed_values(
     # Walk candidate selectors without assuming every LLM-generated object
     # contains the final field. Record its exact location for the repair LLM.
     nodes = [(candidate, "")]
-    for token in _tokens(values_path):
+    for selector in _tokens(values_path):
         next_nodes: list[tuple[Any, str]] = []
         for node, pointer in nodes:
-            if token == "*":
+            if selector == "*":
                 if not isinstance(node, list):
                     add_finding({
                         "path": pointer or "", "reason": "expected_array",
@@ -429,15 +429,15 @@ def validate_allowed_values(
                     for index, entry in enumerate(node)
                 )
             elif isinstance(node, dict):
-                path = f"{pointer}/{esc(token)}"
-                if token not in node:
+                path = f"{pointer}/{esc(selector)}"
+                if selector not in node:
                     add_finding({
                         "path": path, "reason": "missing_field",
                     })
                 else:
-                    next_nodes.append((node[token], path))
-            elif isinstance(node, list) and token.isdecimal():
-                i = int(token)
+                    next_nodes.append((node[selector], path))
+            elif isinstance(node, list) and selector.isdecimal():
+                i = int(selector)
                 path = f"{pointer}/{i}"
                 if i >= len(node):
                     add_finding({"path": path, "reason": "missing_index"})

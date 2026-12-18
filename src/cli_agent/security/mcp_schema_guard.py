@@ -15,7 +15,8 @@ import json
 import logging
 import os
 import queue
-import subprocess
+# Worker isolates expensive untrusted schema validation from the agent.
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -212,7 +213,9 @@ class _PersistentSchemaWorker:
         self._stop_locked()
 
         try:
-            process = subprocess.Popen(
+            # Fixed module and interpreter, no shell; reduced environment
+            # with PYTHONSAFEPATH. Untrusted JSON crosses stdin, not argv.
+            process = subprocess.Popen(  # nosec B603
                 [sys.executable, "-m", "cli_agent.security.mcp_schema_guard"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,

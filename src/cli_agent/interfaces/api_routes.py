@@ -8,6 +8,7 @@ import asyncio
 import json
 from typing import Any
 from starlette.requests import Request
+from cli_agent.models.image_input import MAX_IMAGE_REQUEST_BYTES, normalize_images, user_message, validate_history_images
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from cli_agent.interfaces.agent_api_sessions import (
     MAX_CONCURRENT_BROWSER_RUNS, _artifact_thread_from_token, skill_status_snapshot,
@@ -52,7 +53,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         artifact_id = request.path_params["artifact_id"]
         browser = ui is not None and request.headers.get("x-cli-agent-browser") == "1"
         if browser:
-            assert ui is not None
+            if not (ui is not None):
+                raise AssertionError("Runtime invariant failed: ui is not None")
             if not ui["registry"].is_owner(
                 thread_id, request.headers.get("x-cli-agent-lease")
             ):
@@ -100,6 +102,7 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                 "parallelCalls": False,
             },
             "output": {"supportedMimeTypes": ["text/plain"]},
+            "multimodal": {"input": {"image": bool(getattr(service, "vision_enabled", False))}},
             "state": {
                 "snapshots": False, "deltas": False,
                 "persistentState": True,
@@ -117,8 +120,9 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         endpoints. AG-UI peers need no cli-agent-specific run or approval API.
         """
         from cli_agent.interfaces.ag_ui_protocol import parse_run_input, encode_sse
+        from cli_agent.interfaces.agent_api_sessions import MAX_JSON_BYTES
         try:
-            async with checked_json(request) as body:
+            async with checked_json(request, max_bytes=MAX_IMAGE_REQUEST_BYTES if getattr(service, "vision_enabled", False) else MAX_JSON_BYTES) as body:
                 # Application-specific control envelope on the existing AG-UI
                 # URL. Normal RunAgentInput POSTs remain strictly AG-UI 1.0.
                 if body.get("action") == "cancel":
@@ -137,7 +141,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                         and request.headers.get("x-cli-agent-browser") == "1"
                     )
                     if browser_cancel:
-                        assert ui is not None
+                        if not (ui is not None):
+                            raise AssertionError("Runtime invariant failed: ui is not None")
                         if not ui["registry"].is_owner(
                             thread_id, request.headers.get("x-cli-agent-lease")
                         ):
@@ -164,7 +169,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             ui is not None and request.headers.get("x-cli-agent-browser") == "1"
         )
         if browser:
-            assert ui is not None
+            if not (ui is not None):
+                raise AssertionError("Runtime invariant failed: ui is not None")
             if not ui["registry"].is_owner(
                 incoming.thread_id, request.headers.get("x-cli-agent-lease")
             ):
@@ -213,9 +219,13 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         except ValueError as exc:
             return error(400, str(exc))
 
-        # Only plain user/assistant messages are submitted to the model's
-        # conversation history. AG-UI system/developer messages have no power
-        # to modify cli-agent's own system prompt or configured policy.
+        # Only user/assistant and correlated tool messages enter the model's
+        # history. System/developer messages cannot modify local policy.
+        try:
+            history = history_for_model(incoming.messages)
+            validate_history_images(history, enabled=getattr(session.agent, "vision_enabled", False))
+        except ValueError as exc:
+            return error(400, str(exc))
         if incoming.resume:
             if len(incoming.resume) != 1:
                 return error(400, "All pending interrupts must be answered.")
@@ -260,14 +270,11 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                         "New or modified user messages are not allowed during "
                         "frontend tool resume.",
                     )
-            elif not incoming.prompt.strip():
+            elif not incoming.prompt.strip() and not incoming.images:
                 return error(400, "Eine Benutzer-Nachricht ist erforderlich.")
-            if incoming.prompt.strip().casefold() in {"exit", "quit"} and browser and not pending:
+            if incoming.prompt.strip().casefold() in {"exit", "quit"} and browser and not pending and not incoming.images:
                 return error(400, "Local shutdown commands are not part of an AG-UI run.")
-            history = history_for_model(incoming.messages)
-            if not pending and history and history[-1] == {
-                "role": "user", "content": incoming.prompt
-            }:
+            if not pending and history and history[-1] == user_message(incoming.prompt, normalize_images(incoming.images)):
                 history.pop()
             if not pending and hasattr(session.agent, "history"):
                 session.agent.history[:] = history
@@ -277,6 +284,7 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                     require_listener=True, agui=True,
                     thread_id=incoming.thread_id, run_id=incoming.run_id,
                     frontend_results=frontend_results,
+                    **({"images": incoming.images} if incoming.images and not pending else {}),
                 )
             except ValueError as exc:
                 return error(409, str(exc))
@@ -344,7 +352,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         AG-UI 1.0 does not support SSE stream resumption; keep this
         optional, access-controlled browser extension, not a public run API.
         """
-        assert ui is not None
+        if not (ui is not None):
+            raise AssertionError("Runtime invariant failed: ui is not None")
         sid = request.path_params["session_id"]
         if not ui["registry"].is_owner(
             sid, request.headers.get("x-cli-agent-lease"),
@@ -481,7 +490,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             if callable(preview):
                 messages = preview()
                 restored_preview = True
-        return JSONResponse({
+        from cli_agent.models.image_input import redact_image_messages
+        return JSONResponse(redact_image_messages({
             "messages": messages,
             "restored_preview": restored_preview,
             **skill_status_snapshot(agent),
@@ -496,7 +506,7 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             "tools": agent.tool_states_snapshot(),
             "contexts": agent.context_states_snapshot(),
             "okf": agent.okf_status_snapshot(),
-        })
+        }))
 
     async def reset_history(request: Request) -> Response:
         session = service.sessions.get(request.path_params["session_id"])

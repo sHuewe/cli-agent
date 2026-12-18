@@ -326,11 +326,15 @@ const assert = require("node:assert/strict");
 let busy = false;
 let sessionId = "session";
 let runId = null;
+let attachImages = null;
+let pendingCommand = null;
 const prompt = {disabled: false, focus() {}};
 const send = {disabled: false, hidden: false};
 const stopRun = {disabled: false, hidden: true};
 const showWorkingContext = {disabled: false};
 const resetHistory = {disabled: false};
+let editSystemPrompt = null;
+let systemPromptDialog = null;
 const quit = {disabled: false};
 const commandButtons = [];
 const cancelCommand = {disabled: false};
@@ -363,6 +367,24 @@ setBusy(true);
 assert.equal(send.hidden, false);
 assert.equal(send.disabled, true);
 assert.equal(stopRun.hidden, true);
+// The optional editor must not break the default (absent) controls.
+// With the editor enabled, enforce the same idle/session rules.
+sessionId = "session";
+editSystemPrompt = {disabled: true};
+systemPromptDialog = {};
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, false);
+setBusy(true);
+assert.equal(editSystemPrompt.disabled, true);
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, false);
+sessionId = null;
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, true);
+sessionId = "session";
+systemPromptDialog = null;
+setBusy(false);
+assert.equal(editSystemPrompt.disabled, true);
 console.log("ok");
 '''
     result = subprocess.run(
@@ -434,3 +456,219 @@ def test_planning_context_is_selectable_in_working_context_view():
         assert "context.planningRun" in catalog
         assert "context.knowledgePlanning" in catalog
         assert "context.planningDetails" in catalog
+
+
+def test_manual_browser_token_dialog_and_bootstrap_retry():
+    import shutil
+    import subprocess
+    import pytest
+    from cli_agent.interfaces.web_ui import INDEX_HTML
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
+
+    assert 'id="browser-token-input" type="password"' in INDEX_HTML
+    assert 'id="browser-token-form" method="dialog"' in INDEX_HTML
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    start = API_APP_JS.index("  function tokenFromFragment()")
+    end = API_APP_JS.index("  // In-process API transport;", start)
+    dialog_logic = API_APP_JS[start:end]
+    start = API_APP_JS.index("  async function bootstrap()")
+    end = API_APP_JS.index("      sessionId = response.session_id;", start)
+    bootstrap_logic = API_APP_JS[start:end] + "\n    } catch (error) { throw error; }\n  }\n"
+    script = r"""
+const assert = require("node:assert/strict");
+const listeners = {};
+const elements = {
+  "browser-token-dialog": {
+    open: false, addEventListener(type, cb) { listeners[type] = cb; },
+    showModal() { this.open = true; }, close() { this.open = false; }
+  },
+  "browser-token-form": {
+    addEventListener(type, cb) { listeners[type] = cb; },
+    removeEventListener(type, cb) { if (listeners[type] === cb) delete listeners[type]; }
+  },
+  "browser-token-input": {value: "", focus() {}},
+  "browser-token-submit": {},
+  "browser-token-error": {}
+};
+const storage = new Map();
+const window = {
+  location: {hash: "", pathname: "/", search: ""},
+  history: {replaceState() {}},
+  sessionStorage: {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key)
+  }
+};
+const document = {getElementById: name => elements[name]};
+function setSessionStatus() {}
+const requests = [];
+async function api(path, method, body) {
+  requests.push({path, method, body, token});
+  if (token !== "good-token") throw Object.assign(new Error("Rejected"), {status: 403});
+  return {json: async () => ({session_id: "new-session"})};
+}
+""" + dialog_logic + bootstrap_logic + r"""
+function submit(value) {
+  tokenInput.value = value;
+  listeners.submit({preventDefault() {}});
+}
+(async () => {
+  const running = bootstrap();
+  assert.equal(tokenDialog.open, true);
+  assert.equal(requests.length, 0);
+  submit("wrong-token");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(tokenDialog.open, true);
+  assert.equal(tokenError.hidden, false);
+  assert.equal(storage.has("cli-agent-browser-token"), false);
+  assert.equal(tokenInput.value, "");
+  submit(" good-token ");
+  await running;
+  assert.equal(tokenDialog.open, false);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].token, "good-token");
+  assert.deepEqual(requests[1].body, {});
+  assert.equal(storage.get("cli-agent-browser-token"), "good-token");
+  assert.equal(tokenInput.value, "");
+  // Existing automatic URL-fragment and reload behavior remains available.
+  window.location.hash = "#token=link-token";
+  assert.equal(tokenFromFragment(), "link-token");
+  window.location.hash = "";
+  assert.equal(tokenFromFragment(), "link-token");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        [node, "-e", script], text=True, encoding="utf-8",
+        capture_output=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_browser_image_composer_counts_decoded_bytes_at_history_limit():
+    """Execute the actual addImages handler, including its queued-file budget."""
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    start = API_APP_JS.index("  const MAX_IMAGE_BYTES")
+    end = API_APP_JS.index("  function imageElement", start)
+    constants = API_APP_JS[start:end]
+    start = API_APP_JS.index("  async function addImages(files)")
+    end = API_APP_JS.index("  if (attachImages && imageFiles)", start)
+    handler = API_APP_JS[start:end]
+    script = r'''
+const assert = require("node:assert/strict");
+const t = key => key;
+const attachmentPane = {};
+const imageFiles = {value: ""};
+let busy = false;
+let pendingCommand = null;
+let sessionId = "session";
+let aguiMessages = [];
+const errors = [];
+let renders = 0;
+const showApiError = error => errors.push(error.message);
+const renderImagePreviews = () => { renders++; };
+
+function png(size) {
+  const bytes = Buffer.alloc(size, 97);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(bytes);
+  return {type: "image/png", size, bytes};
+}
+class FileReader {
+  readAsDataURL(file) {
+    this.result = "data:" + file.type + ";base64," + file.bytes.toString("base64");
+    this.onload();
+  }
+}
+function historicalImage(size, index) {
+  const file = png(size);
+  return {id: "user-" + index, role: "user", content: [
+    {type: "text", text: "Question"},
+    {type: "image", source: {type: "data", mimeType: file.type,
+                             value: file.bytes.toString("base64")}}
+  ]};
+}
+''' + constants + handler + r'''
+(async () => {
+  visionEnabled = true;
+  // Each prior turn is separately padded: cover ==, =, and no padding.
+  const priorSizes = [
+    [MAX_IMAGE_BYTES],
+    [MAX_IMAGE_BYTES - 11, 11],
+    [MAX_IMAGE_BYTES - 10, 10]
+  ];
+  for (const sizes of priorSizes) {
+    aguiMessages = sizes.map(historicalImage);
+    selectedImages = [];
+    errors.length = 0;
+    const before = renders;
+    await addImages([png(MAX_IMAGE_BYTES)]);
+    assert.deepEqual(errors, [], "exactly 8 MiB must be accepted");
+    assert.equal(selectedImages.length, 1);
+    assert.equal(selectedImages[0].size, MAX_IMAGE_BYTES);
+    assert.equal(Buffer.from(selectedImages[0].data, "base64").length, MAX_IMAGE_BYTES);
+    assert.equal(renders, before + 1);
+
+    // Selected but not yet sent files must also count towards the budget.
+    await addImages([png(8)]);
+    assert.deepEqual(errors, ["composer.imageHistoryLimit"]);
+    assert.equal(selectedImages.length, 1);
+  }
+
+  // Verify a true one-byte overflow, without a false rejection at the
+  // immediately preceding valid total.
+  aguiMessages = [historicalImage(MAX_IMAGE_BYTES - 7, 0)];
+  selectedImages = [];
+  errors.length = 0;
+  await addImages([png(MAX_IMAGE_BYTES)]);
+  assert.deepEqual(errors, []);
+  await addImages([png(8)]);
+  assert.deepEqual(errors, ["composer.imageHistoryLimit"]);
+  assert.equal(selectedImages.length, 1);
+
+  visionEnabled = false;
+  selectedImages = [];
+  errors.length = 0;
+  await addImages([png(8)]);
+  assert.equal(selectedImages.length, 0);
+  assert.deepEqual(errors, []);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+    result = subprocess.run(
+        [node, "-e", script], text=True, encoding="utf-8",
+        capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_legacy_custom_composer_can_omit_image_attachment_controls():
+    """Image attachments must remain optional for existing project templates."""
+    from cli_agent.interfaces.ui_templates import render_ui_template
+    from cli_agent.settings.config import UiConfig
+
+    project_template = """
+{% extends "cli_agent/index.html" %}
+{% block composer %}
+<form id="composer">
+  <textarea id="prompt" required></textarea>
+  <button id="send" type="submit">Send</button>
+  <button id="stop-run" type="button" hidden>Stop</button>
+</form>
+{% endblock composer %}
+"""
+    html = render_ui_template(UiConfig(), project_template=project_template)
+    default_html = render_ui_template(UiConfig())
+    for element_id in ("image-attachments", "image-files", "attach-images", "image-previews"):
+        assert f'id="{element_id}"' not in html
+        assert f'id="{element_id}"' in default_html
+    assert 'id="composer"' in html
+    assert 'id="prompt"' in html
+    assert 'id="send"' in html
+    assert 'id="stop-run"' in html

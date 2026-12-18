@@ -54,6 +54,7 @@ def create_model_client(
             timeout=config.timeout,
             context_length=config.context_length,
             allowed_hosts=network.model_allowed_hosts,
+            tls_trust=network.tls_trust,
         )
 
     if config.provider == "openai":
@@ -75,6 +76,7 @@ def create_model_client(
             headers=config.headers,
             context_length=config.context_length,
             allowed_hosts=network.model_allowed_hosts,
+            tls_trust=network.tls_trust,
         )
 
     raise ValueError(f"Unbekannter Modell-Provider: {config.provider!r}")

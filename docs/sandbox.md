@@ -180,12 +180,12 @@ have no sandbox tools.
 
 ## Tool availability and approval
 
-| Effective authorization | `agent__execute_skill_script` | `agent__execute_code` |
+| Effective authorization | `skill__<skill>__execute_script` and typed bindings | `agent__execute_code` |
 | --- | --- | --- |
 | Sandbox disabled | Not offered | Not offered |
 | Runtime defined but not mapped to an active skill or general interpreter | Not offered | Not offered |
 | Active skill, mapped offline runtime | Allowed for that skill | Allowed for that skill |
-| Active skill, mapped network-enabled runtime | Allowed for that skill, bridge networking | Excluded, rejected if requested |
+| Active skill, mapped network-enabled runtime | Bridge networking, approval required | Excluded, rejected if requested |
 | General `code_interpreter` configured | Not applicable | Allowed without a skill, offline |
 
 The table describes each authorization independently; other active skills
@@ -219,18 +219,24 @@ table-tennis = "office"
 docx = "office"
 ```
 
-With both skills active, the installed-script tool offers both; generated
+With both skills active, separate installed-script tools are offered; generated
 code offers only `docx` or the general interpreter. If only table-tennis is
 active and `code_interpreter` is omitted, generated code is not offered.
 The general interpreter can expose several languages through the same
 runtime and image. There is no fallback to the host interpreter.
 
-Both execution tools are internal and run without interactive user approval
-once their authorization checks pass, including installed scripts with an
-admin network grant. MCP approval settings and `--approve-tool` do not
-control or grant sandbox execution. In Flows and sub-runs only the selected
-active skills are eligible; the general interpreter is not available.
-An explicit Flow tool allowlist can further restrict these capabilities.
+Offline sandbox calls require no additional approval once authorization checks
+pass. Installed-script calls with effective bridge networking require exact-name
+approval (interactive, session, CLI --approve-tool, Flow approve_tools or SDK
+approval callback). No approval callback or explicit preapproval means denial.
+The generic tool is scoped to one skill, and each binding has its own approval
+identity. A generic approval does not approve any other skill or typed binding.
+Approval is independent of admin sandbox/network authorization. Existing
+MCP contract-hash approvals apply to MCP servers, not native skill tools.
+In Flows and sub-runs only selected active skills are eligible; the general
+interpreter is not available. Exact Flow allowlists further restrict the tools.
+Native deterministic Flow scripts remain offline by default; network=true
+requires both the admin grant and the same exact-name approval.
 
 ## Agent tools
 
@@ -240,7 +246,6 @@ language or omit it for recognized .py, .js, .cjs, .mjs, .sh and .bash suffixes.
 
 ```json
 {
-  "skill": "pdf",
   "script": "scripts/fill.py",
   "args": ["/work/input/form.pdf", "/work/input/values.json", "/output/result.pdf"],
   "inputs": [
@@ -250,7 +255,8 @@ language or omit it for recognized .py, .js, .cjs, .mjs, .sh and .bash suffixes.
 }
 ```
 
-The tool name is agent__execute_skill_script. The complete bounded skill
+The tool name is skill__pdf__execute_script; the skill is fixed by the tool
+name and no skill argument is accepted. The complete bounded skill
 snapshot, including binary assets and reference files, is under /work/skill.
 The working directory is /work. Scripts can locate adjacent resources using
 their own __file__ path. Inputs are placed below /work/input. Output files must
@@ -258,10 +264,10 @@ be written below /output. No direct host path is visible.
 
 For generated code, use agent__execute_code. Select an active skill with
 an offline effective runtime or omit skill to use the independently authorized
-general runtime. Network-enabled skills are never eligible for generated code.
+general runtime. Network-enabled and bindings-only skills are never eligible for generated code.
 If neither an eligible active skill nor the general runtime is available,
-the tool is not offered. Both execution tools describe the eligible skills
-and their respective languages; the language enum is the union of eligible
+the tool is not offered. Each generic script tool describes its own skill and
+languages; generated code lists eligible environments and the union of their
 languages, with the exact combination checked by the Core. For instance,
 if docx supports JavaScript/Python and the general runtime Bash/Python,
 its generated-code description includes:
@@ -486,3 +492,53 @@ at a different absolute path. Omit the WSL distribution variable for native
 Docker Desktop. The ordinary CI tests mock the Windows launch and binary
 streams; the dedicated Linux integration workflow exercises actual Docker.
 A real Windows/WSL integration test requires a locally prepared WSL installation.
+
+## External sandbox executors (HTTPS v1)
+
+Machine-wide admin configuration supports `backend = "remote"`:
+
+```toml
+[sandbox]
+enabled = true
+backend = "remote"
+code_interpreter = "python"
+
+[sandbox.remote]
+url = "https://sandbox-executor:8443/v1/execute"
+ca_file = "/etc/cli-agent/certs/demo-ca.pem"
+token_file = "/etc/cli-agent/sandbox-auth/token"
+
+[sandbox.runtimes.python]
+profile = "python-offline"
+timeout_seconds = 60
+memory_mb = 512
+cpus = 1.0
+
+[sandbox.runtimes.python.interpreters]
+python = "/usr/local/bin/python"
+```
+
+Remote profiles replace image IDs. Local Docker and Docker-WSL are unchanged.
+The protected CA and bearer-token files are snapshotted at admin policy load.
+Restart to rotate. HTTPS is mandatory, exclusive CA trust, hostname verification,
+TLS 1.2+, no redirects, environment proxies, fallback or retries.
+Use a dedicated high-entropy 32–512 character URL-safe bearer token.
+
+POST the configured /v1/execute endpoint with JSON and Authorization: Bearer.
+Request keys: schema (cli-agent.sandbox.v1), profile, argv (absolute interpreter
+and arguments), files (relative names to base64 bytes), network_enabled (bool),
+limits (timeout_seconds, memory_mb, cpus, pids, storage_mb). Successful HTTP
+200 response keys: schema, exit_code, stdout, stderr, files (same encoding).
+Nonzero exit codes export no files. Both sides must enforce 48 MB wire limits
+and existing file/log quotas; duplicate JSON keys and unsafe paths are rejected.
+HTTP errors are sanitized. Client deadline is runtime timeout plus 20 seconds
+for transport and cleanup. Server must enforce its own deadline and cleanup.
+
+The remote executor is trusted to authenticate clients, authorize profiles
+and commands, independently enforce network and resource constraints and
+prevent host access. The Core cannot verify remote isolation. Offline code
+still transfers explicit snapshots to the configured endpoint; this is an
+administrative data-disclosure grant. Existing skill approvals govern code
+egress, not this transport. Responses remain untrusted and are validated
+before artifact registration. Never accept client-selected images or Docker
+flags. No dynamic plugin imports are permitted.

@@ -533,5 +533,23 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
                 stack, McpServerConfig(name="other", command="unused", built_in=True),
             )
             assert "VISION_TIMEOUT" not in captured[-1]
+            agent._vision_explicit = True
+            agent.vision_enabled = False
+            agent._vision_model_config = None
+            await agent._connect_server(
+                stack, McpServerConfig(name="os", command="unused", built_in=True),
+            )
+            assert captured[-1]["CLI_AGENT_VISION_CONFIG"] == "null"
+            assert "VISION_MODEL" not in captured[-1]
+            from cli_agent.settings.config import ModelConfig
+            import json
+            agent.vision_enabled = True
+            agent._vision_model_config = ModelConfig(model="configured")
+            await agent._connect_server(
+                stack, McpServerConfig(name="os", command="unused", built_in=True),
+            )
+            assert json.loads(captured[-1]["CLI_AGENT_VISION_CONFIG"])["model_config"]["model"] == "configured"
+            assert "VISION_MODEL" not in captured[-1]
+
 
     asyncio.run(run())

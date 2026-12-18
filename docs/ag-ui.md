@@ -106,7 +106,7 @@ on the next normal `RunAgentInput`. cli-agent never executes these tools
 through MCP, and validates result-to-call correlation and tool-name collisions
 before continuing.
 
-Not advertised: multimodal model input, HTTP/Protobuf, resumable streams, and approve-with-edits.
+Multimodal image input is advertised when `vision.enabled = true`. HTTP/Protobuf, resumable streams and approve-with-edits are not advertised.
 AG-UI clients remain interoperable for the supported protocol features.
 Supplying a frontend tool definition does not make cli-agent execute it.
 
@@ -138,3 +138,25 @@ browser credential and exclusive per-tab session lease. Embedded browser
 activity remains limited to at most four simultaneous runs to preserve
 HTTP/1.1 connection capacity for control requests. Up to eight idle or
 active independent sessions remain supported.
+
+
+### Image attachments
+
+Enable `[vision] enabled = true` in the agent configuration. The main model must support images and any required tools. A specialized `vision.model` override is only used for the separate workspace image-analysis tool.
+
+AG-UI user messages can carry standard inline data parts:
+
+```json
+{
+  "id": "message-1",
+  "role": "user",
+  "content": [
+    {"type": "text", "text": "Describe this screenshot."},
+    {"type": "image", "source": {"type": "data", "mimeType": "image/png", "value": "<base64>"}}
+  ]
+}
+```
+
+PNG and JPEG only, up to 4 MiB per image, four images per message and 8 MiB of decoded image data in conversation history. The AG-UI request limit for enabled Vision is 12 MiB (other requests retain their original limit). Images are transmitted to the main model with subsequent turns while in context, subject to the existing transcript limits. URL/file references are never fetched; unsupported media parts are ignored. Explicitly disabled Vision rejects inline image parts.
+
+The web UI supports file selection, drag & drop and clipboard paste. It shows thumbnails, allows removal before sending, and retains attachments in the active conversation and explicitly saved sessions within the 65 MiB total snapshot limit (including Base64 data in the three transcripts and dialogue/evidence metadata). Reset history clears the active image context. Saved sessions can contain sensitive raw image data; treat them accordingly.

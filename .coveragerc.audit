@@ -1,0 +1,16 @@
+# Informational audit measurements; the existing per-platform line gate is unchanged.
+[run]
+source = cli_agent
+branch = True
+parallel = True
+patch = subprocess
+
+[paths]
+source =
+    src/cli_agent
+    */src/cli_agent
+    */site-packages/cli_agent
+
+[report]
+show_missing = True
+precision = 2

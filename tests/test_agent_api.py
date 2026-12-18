@@ -132,7 +132,11 @@ async def test_session_limit_and_shutdown():
 
 
 @pytest.mark.asyncio
-async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, monkeypatch):
+@pytest.mark.parametrize("telemetry_granted", [False, True])
+@pytest.mark.parametrize("audit_enabled", [False, True])
+async def test_factory_configuration_uses_server_owned_capabilities(
+    tmp_path, monkeypatch, telemetry_granted, audit_enabled, capsys,
+):
     from cli_agent.settings import admin_config
     from cli_agent.interfaces import agent_api
     from cli_agent.settings import config
@@ -158,13 +162,30 @@ async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, mo
         okf: object = None
         knowledge_vector: object = None
 
-    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(), dump_llm_context=True)
+    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(), dump_llm_context=True,
+                             telemetry=config.TelemetryConfig(enabled=True))
     fake_admin = SimpleNamespace(
         network=object(), model_credentials=(), web=SimpleNamespace(providers=()),
-        mcp=object(),
+        mcp=object(), telemetry_enabled=telemetry_granted,
+    )
+    from cli_agent.security import audit as audit_module
+    from cli_agent.security.audit_remote import RemoteAuditConfig
+
+    remote = RemoteAuditConfig(enabled=True, endpoint="https://collector.example/v1/logs")
+    fake_admin.security_audit_enabled = audit_enabled
+    fake_admin.security_audit_revision = "api-test"
+    fake_admin.security_audit_remote = remote
+    remote_records = []
+    remote_configs = []
+    monkeypatch.setattr(
+        audit_module, "remote_audit_sink",
+        lambda cfg: remote_configs.append(cfg) or SimpleNamespace(emit=remote_records.append),
     )
     captured = []
     approval_fallbacks = []
+    from cli_agent.platform import telemetry
+    telemetry_started = []
+    monkeypatch.setattr(telemetry, "configure_telemetry", telemetry_started.append)
 
     async def approve_from_session(self, tool_name, arguments):
         approval_fallbacks.append((self, tool_name, arguments))
@@ -204,6 +225,9 @@ async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, mo
     assert captured[0][1]["workspace_access"] == "read"
     assert captured[0][1]["dump_llm_context"] is False
     assert fake_config.dump_llm_context is True  # API must not mutate CLI configuration
+    assert session.agent.telemetry_config.enabled is telemetry_granted
+    assert telemetry_started == [session.agent.telemetry_config]
+    assert fake_config.telemetry.enabled is True
     callback = captured[0][1]["approval_callback"]
     assert await callback("os__write_file", {"path": "a.txt"}) is True
     assert await callback("external__search", {"query": "q"}) is True
@@ -216,6 +240,17 @@ async def test_factory_configuration_uses_server_owned_capabilities(tmp_path, mo
         (session, "os__*", {}),
     ]
     assert fake_config.model.model == "default"
+    if audit_enabled:
+        assert remote_configs == [remote]
+        assert isinstance(session.agent._security_audit, audit_module.SecurityAudit)
+        audit_module.record_security_event(session.agent, "tool_dispatch", "started")
+        records = [json.loads(line) for line in remote_records]
+        assert [record["event"] for record in records] == ["policy_active", "tool_dispatch"]
+        assert all(record["policy_revision"] == "api-test" for record in records)
+        assert capsys.readouterr().err == "".join(remote_records)
+    else:
+        assert not hasattr(session.agent, "_security_audit")
+        assert remote_configs == remote_records == []
     await service.shutdown()
 
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.settings.config import vision_agent_options
+
 import argparse
 import asyncio
 import json
@@ -35,6 +37,7 @@ from cli_agent.platform.execution import (
     resolve_excluded_paths,
 )
 from cli_agent.platform.logging_setup import configure_logging, process_log_file
+from cli_agent.settings.debug_policy import effective_debug_config
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.models.prompt_template import PromptTemplate, parse_variable_assignments
@@ -126,6 +129,16 @@ def build_approval_callback(preapproved_tools: Iterable[str]) -> Callable[[str, 
     )
 
 
+def _web_ui_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Web UI port must be an integer from 1 to 65535.") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("Web UI port must be an integer from 1 to 65535.")
+    return port
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cli-agent", description="General local agent using configurable MCP servers")
     parser.add_argument(
@@ -190,11 +203,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--var", action="append", default=[], metavar="NAME=VALUE", help="Set one prompt-template variable. Repeat for multiple variables.")
     parser.add_argument("--output", type=Path, default=None, metavar="FILE", help="Write the latest model answer to a workspace-local UTF-8 text file in addition to stdout.")
     parser.add_argument("--overwrite-output", action="store_true", help="Allow --output to replace an existing regular file. Requires --output.")
+    parser.add_argument("--ai-label", choices=("none", "sidecar", "inline"), default=None,
+                        help="Label explicit model output files; admin minimum takes precedence.")
+    parser.add_argument("--ai-label-position", choices=("start", "end"), default=None,
+                        help="Position of inline labels on MD/TXT output (default: end).")
     parser.add_argument("--approve-tool", action="append", default=[], metavar="TOOL", help="Pre-approve one exact exposed tool name for this process run; repeat for multiple tools.")
     parser.add_argument("--add-web-context", action="append", default=[], metavar="URL", help="Load a web URL before processing the prompt; repeat for multiple URLs.")
     parser.add_argument("--with-web-ui", action="store_true", help="Run interactive mode in a localhost-only browser UI. Requires the optional web extra.")
+    parser.add_argument("--web-ui-port", type=_web_ui_port, default=None, metavar="PORT",
+                        help="Fixed localhost Web UI port (default: automatically selected). Requires --with-web-ui.")
     parser.add_argument("--skill", action="append", default=[], metavar="NAME", help="Activate a configured Agent Skill; repeat for multiple skills.")
     parser.add_argument("--debug", action="store_true", help="Show a complete traceback when an error occurs")
+    parser.add_argument("--debug-trace", action="store_true", help="Record a sensitive local session trace (requires admin grant).")
     return parser
 
 
@@ -553,6 +573,8 @@ async def run_admin(args: argparse.Namespace) -> None:
 
 
 async def run(args: argparse.Namespace) -> None:
+    if getattr(args, "web_ui_port", None) is not None and not getattr(args, "with_web_ui", False):
+        raise ValueError("--web-ui-port requires --with-web-ui.")
     workspace = args.workspace.expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError(f"Arbeitsordner existiert nicht: {workspace}")
@@ -564,6 +586,7 @@ async def run(args: argparse.Namespace) -> None:
         else load_config(args.config)
     )
     admin_config: AdminConfig = load_admin_config()
+    config = effective_debug_config(config, admin_config, requested=getattr(args, "debug_trace", False))
     config = apply_model_cli_override(config, model=args.model)
     from cli_agent.settings.project_config import read_project_system_prompt
     project_system_prompt = read_project_system_prompt(
@@ -606,6 +629,26 @@ async def run(args: argparse.Namespace) -> None:
         output=getattr(args, "output", None),
         overwrite_output=bool(getattr(args, "overwrite_output", False)),
     )
+    if output_target is None and getattr(args, "ai_label", None) is not None:
+        raise ValueError("--ai-label requires --output.")
+    if output_target is None and getattr(args, "ai_label_position", None) is not None:
+        raise ValueError("--ai-label-position requires --output.")
+    if output_target is not None:
+        from cli_agent.settings.output_labels import effective_mode, effective_position
+        mode = effective_mode(getattr(config, "output_ai_label", "none"),
+                              getattr(admin_config, "minimum_output_ai_label", "none"), getattr(args, "ai_label", None))
+        position = effective_position(getattr(config, "output_ai_label_position", "end"), getattr(args, "ai_label_position", None))
+        output_target.configure_ai_label(workspace, mode=mode, model=config.model.model,
+            position=position,
+            provider=config.model.provider, response_format=getattr(args, "response_format", "text"),
+            protected_paths=(*(item.source_path for item in file_contexts),
+                             *((prompt_file.source_path,) if prompt_file is not None else ())))
+        if output_target.label_protected_paths:
+            config = apply_workspace_access_override(config, workspace_access=args.os_access,
+                excluded_paths=resolved_excluded_paths, mutation_protected_paths=output_target.label_protected_paths)
+            config = apply_data_override(config, enabled=bool(getattr(args, "with_data", False)),
+                workspace_access=args.os_access, excluded_paths=resolved_excluded_paths,
+                mutation_protected_paths=output_target.label_protected_paths)
     raw_variables = tuple(getattr(args, "var", ()) or ())
     if raw_variables and prompt_file is None:
         raise ValueError("--var ist nur zusammen mit --prompt-file erlaubt.")
@@ -668,6 +711,8 @@ async def run(args: argparse.Namespace) -> None:
     )
     if config.logging.enabled:
         print(_status_text(f"Logdatei: {process_log_file(config.logging.file)}"))
+    if getattr(config.logging, "debug_trace", False):
+        print(_status_text("WARNING: Debug trace enabled. Sensitive contents are recorded under .cli-agent/traces/."))
     if config.okf:
         print(_status_text(f"OKF-Repository: {config.okf.repository}"))
     for file_context in file_contexts:
@@ -720,6 +765,7 @@ async def run(args: argparse.Namespace) -> None:
             OneShotRunOptions(
                 workspace=workspace,
                 prompt=one_shot_prompt,
+                debug_trace=getattr(args, "debug_trace", False),
                 config_file=args.config,
                 model=args.model,
                 workspace_access=args.os_access,
@@ -732,6 +778,8 @@ async def run(args: argparse.Namespace) -> None:
                 initial_skills=tuple(getattr(args, "skill", ()) or ()),
                 prepared_file_contexts=file_contexts,
                 prepared_output_target=output_target,
+                ai_label=getattr(args, "ai_label", None),
+                ai_label_position=getattr(args, "ai_label_position", None),
                 excluded_paths=tuple(getattr(args, "exclude_path", ()) or ()),
             ),
             dependencies=ExecutionDependencies(
@@ -749,8 +797,9 @@ async def run(args: argparse.Namespace) -> None:
         return
 
     configure_logging(config.logging)
-    from cli_agent.platform.telemetry import configure_telemetry
-    configure_telemetry(config.telemetry)
+    from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
+    telemetry_config = effective_telemetry(config.telemetry, admin_config)
+    configure_telemetry(telemetry_config)
     model_client = create_model_client(
         config.model,
         network=admin_config.network,
@@ -760,6 +809,7 @@ async def run(args: argparse.Namespace) -> None:
         workspace,
         model_client,
         config.mcp_servers,
+        **vision_agent_options(config),
         logging_config=config.logging,
         agent_timezone=config.agent.timezone,
         mcp_tool_timeout=config.agent.mcp_tool_timeout,
@@ -775,6 +825,8 @@ async def run(args: argparse.Namespace) -> None:
         network=admin_config.network,
         web_providers=admin_config.web.providers,
         mcp_policy=admin_config.mcp,
+        **({"a2a_agents": config.a2a_agents, "a2a_credentials": admin_config.a2a_credentials}
+           if getattr(config, "a2a_agents", ()) else {}),
         approval_callback=approval_callback,
         user_message_callback=_show_mcp_user_message,
         okf=config.okf,
@@ -787,7 +839,10 @@ async def run(args: argparse.Namespace) -> None:
         **({"skills": config.skills, "initial_skills": tuple(getattr(args, "skill", ()) or ())}
            if config.skills.enabled or getattr(args, "skill", ()) else {}),
     )
-    agent.telemetry_config = config.telemetry
+    agent.telemetry_config = telemetry_config
+    from cli_agent.security.audit import initialize_security_audit
+
+    initialize_security_audit(agent, admin_config)
 
     async with agent:
         for url in getattr(args, "add_web_context", ()):

@@ -26,6 +26,7 @@ from cli_agent.security.filesystem_security import regular_file_has_multiple_lin
 from cli_agent.models.model_factory import _validate_api_key_env
 from cli_agent.settings.config import ModelConfig
 from cli_agent.security.network_policy import NetworkConfig, validate_http_url
+from cli_agent.security.tls import create_tls_context
 
 MAX_SOURCE_BYTES = 2_560_000
 MAX_SEARCH_QUERY = 2000
@@ -222,6 +223,7 @@ def _embedding_endpoint_identity(base_url: str) -> str:
 class EmbeddingProvider:
     def __init__(self, config: VectorKnowledgeConfig, network: NetworkConfig, credential_rules: tuple[Any, ...] = ()) -> None:
         self.config = config
+        self.tls_trust = network.tls_trust
         self.base_url = validate_http_url(config.base_url, allowed_hosts=network.model_allowed_hosts, purpose="Embedding-Modell").rstrip("/")
         self.endpoint_identity = _embedding_endpoint_identity(self.base_url)
         if config.provider == "openai":
@@ -245,7 +247,10 @@ class EmbeddingProvider:
         else:
             url = self.base_url + "/embeddings"
             payload = {"model": config.model, "input": texts}
-        async with httpx.AsyncClient(timeout=90, follow_redirects=False, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=90, follow_redirects=False, trust_env=False,
+            verify=create_tls_context(url, self.tls_trust),
+        ) as client:
             response = await client.post(url, json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()

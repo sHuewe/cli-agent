@@ -168,15 +168,21 @@ def _definition_fingerprints(
 
 def checkpoint_path(
     workspace: Path, flow_source: Path, namespace: str, flow_input: dict[str, Any],
+    *, flow_root: Path | None = None, root_identity: str | None = None,
 ) -> tuple[Path, str]:
     """Hash an invocation, its flow definitions, and referenced JSON Schemas."""
-    definition_hash, descendants = _definition_fingerprints(workspace, flow_source)
+    root = flow_root or workspace
+    definition_hash, descendants = _definition_fingerprints(root, flow_source)
     identity_fields = {
-        "flow": flow_source.relative_to(workspace).as_posix(),
+        "flow": flow_source.relative_to(root).as_posix(),
         "definition_sha256": definition_hash,
         "namespace": namespace,
         "input": _typed_identity_value(flow_input),
     }
+    if root != workspace:
+        identity_fields["flow_root"] = str(root)
+    if root_identity is not None:
+        identity_fields["root_invocation"] = root_identity
     # Keep existing leaf identities valid; only parents that declare child
     # flows require the new descendant-dependent identity.
     if descendants:
@@ -229,8 +235,9 @@ def read_checkpoint(
     flow_input: dict[str, Any],
     run_start_markers: dict[str, bytes],
     resolve_path: Callable[[Path], Path],
+    *, flow_root: Path | None = None, root_identity: str | None = None,
 ) -> CompletionRecord | None:
-    path, key = checkpoint_path(workspace, flow_source, namespace, flow_input)
+    path, key = checkpoint_path(workspace, flow_source, namespace, flow_input, flow_root=flow_root, root_identity=root_identity)
     fingerprint = run_start_markers.get(path.name)
     if fingerprint is None:
         return None
@@ -298,9 +305,10 @@ def write_checkpoint(
     is_json: bool,
     preserved: list[dict[str, Any]],
     ensure_parent: Callable[[Path], None],
+    *, flow_root: Path | None = None, root_identity: str | None = None,
 ) -> None:
     """Atomically publish completion before callers remove intermediates."""
-    path, key = checkpoint_path(workspace, flow_source, namespace, flow_input)
+    path, key = checkpoint_path(workspace, flow_source, namespace, flow_input, flow_root=flow_root, root_identity=root_identity)
     payload = json.dumps(
         {
             "version": 1, "identity": key, "result": result,

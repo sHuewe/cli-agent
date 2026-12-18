@@ -4,7 +4,7 @@
 # separate in the machine-wide admin_config.toml. In particular, [network] is
 # not valid here and cannot override administrator allowlists.
 
-dump_llm_context = false
+dump_llm_context = false # legacy; requires admin logging.allow_debug_trace
 
 # Optional IANA timezone for the current time in the system prompt.
 # Without it, the local system timezone is used.
@@ -13,13 +13,17 @@ dump_llm_context = false
 # evidence_enabled = true  # false also disables sub-runs
 # sub_runs_enabled = true  # false disables delegation only
 
+# Optional native external A2A delegation, authorized by admin policy:
+# [[a2a_agents]]
+# name = "authmanager"
+# card_url = "https://authmanager-agent.intern:8443/.well-known/agent-card.json"
+# enabled = true
+# timeout_seconds = 300
+
 [logging]
 enabled = true
 level = "INFO"
-log_prompts = false
-log_tool_calls = false
-log_model_messages = false
-log_tool_results = false
+debug_trace = false # sensitive local trace; requires admin logging.allow_debug_trace
 max_bytes = 5000000
 backup_count = 3
 
@@ -40,6 +44,17 @@ timeout = 120
 # Authorization headers are rejected; use api_key_env for model credentials.
 # timeout = 120
 # context_length = 262144
+
+# Optional multimodal chat input and workspace image analysis.
+# All unspecified Vision model options inherit the effective [model] settings.
+# An explicitly false value also disables legacy VISION_* environment settings.
+[vision]
+enabled = false
+# model = "specialized-vision-model" # only affects os__analyze_image
+# timeout = 300
+# provider = "openai"
+# base_url = "https://llm.example.org/v1"
+# api_key_env = "LLM_API_KEY"
 
 # -----------------------------------------------------------------------------
 # Optional Agent Skills (user config; project config may restrict and add context)
@@ -116,3 +131,12 @@ timeout = 120
 # max_read_bytes = 2560000
 # compress_min_chars = 20000
 # required = true
+
+# Optional labeling of explicit model output files (default: none).
+# [output]
+# ai_label = "sidecar" # none | sidecar | inline
+# ai_label_position = "end" # start | end
+
+# Optional per-skill model-facing script execution mode (default: both).
+# [skills.script_execution.table-tennis]
+# mode = "bindings_only" # generic_only | both | bindings_only

@@ -56,6 +56,42 @@ base prompt.
 The configured base prompt applies to the main agent and delegated sub-runs.
 Knowledge-specific prompts remain unchanged.
 
+### Optional browser session system-prompt editor
+
+```toml
+# workspace/.cli-agent/project.toml
+[ui]
+allow_system_prompt_override = true
+```
+
+This opt-in defaults to false and is rejected in the global user config.
+The embedded browser UI can edit only the same base prompt that
+`agent.system_prompt` replaces (or the built-in base prompt if no file is
+configured). Harness-generated tool, context and policy instructions are not
+editable through this control. The editor requires the current browser
+session's authenticated tab lease; standalone API clients cannot use it.
+The value must be nonempty UTF-8 text of at most 256 KiB.
+
+Apply affects subsequent requests in the current live session; changes
+during a run or pending approval/frontend handoff are rejected.
+Reset history preserves the prompt; Reset to default restores the original
+base prompt without clearing history. Every new or restored saved session
+starts with the configured default. Overrides are not stored in configuration
+files or saved as session configuration, and are lost at server restart.
+Saved conversation history can still contain responses produced under the
+old prompt. Use separate sessions for controlled comparisons.
+
+The administrative security audit, when enabled, records a metadata-only
+`system_prompt_override` event when a run uses an override. The event does
+not include prompt text or a hash. Existing diagnostic logging and saved
+conversation behavior are unchanged. Only enable editing for trusted UI
+users; this intentionally allows them to change the agent's base instructions,
+not its actual tool permissions.
+
+## Local debug trace
+
+`[logging].debug_trace = true` in project.toml requests content recording for this workspace. The project may also set it to false to override the global setting. It never grants the capability: the machine-wide `[logging].allow_debug_trace = true` is required. See [Debug Trace](debug-trace.md).
+
 ## Optional agent capabilities
 
 ```toml

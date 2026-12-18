@@ -232,7 +232,8 @@ class SandboxRuntime:
         config = container.get("Config") or {}
         image_config = image.get("Config") or {}
         expected_env = dict(e.split("=", 1) for e in image_config.get("Env") or [])
-        expected_env.update(HOME="/tmp")
+        # Container-local private tmpfs; no host temporary directory.
+        expected_env.update(HOME="/tmp")  # nosec B108
         actual_env = config.get("Env") or []
         if (
             container.get("Image") != runtime.image
@@ -286,7 +287,8 @@ class SandboxRuntime:
         name = "cli-agent-sandbox-" + uuid.uuid4().hex
         created = False
         tmpfs = {path: f"rw,nosuid,nodev,noexec,size={runtime.storage_mb}m,uid=65532,gid=65532,mode=0700"
-                 for path in ("/work", "/output", "/tmp")}
+                 # Private container tmpfs mounts, uid/gid 65532, mode 0700.
+                 for path in ("/work", "/output", "/tmp")}  # nosec B108
         async def run():
             nonlocal created
             image = self._inspect(await self._checked("image", "inspect", runtime.image, limit=1_000_000))

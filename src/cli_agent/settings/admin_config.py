@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from cli_agent.settings.a2a_config import A2ACredential, parse_a2a_credentials
+
 import platform
 import re
 import tomllib
@@ -8,9 +10,11 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from cli_agent.security.audit_remote import RemoteAuditConfig, parse_remote_audit_config
 from cli_agent.settings.sandbox_config import SandboxConfig, parse_sandbox_config
 from cli_agent.security.mcp_contracts import validate_tool_contract_fingerprint
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig
+from cli_agent.security.tls import TlsTrustRule
 from cli_agent.platform.workspace_access import is_reserved_workspace_environment_name
 
 
@@ -133,6 +137,13 @@ class AdminConfig:
     web: WebPolicy = WebPolicy()
     mcp: McpPolicy = McpPolicy()
     sandbox: SandboxConfig = SandboxConfig()
+    telemetry_enabled: bool = False
+    allow_debug_trace: bool = False
+    security_audit_enabled: bool = False
+    security_audit_revision: str = "unspecified"
+    security_audit_remote: RemoteAuditConfig = RemoteAuditConfig()
+    minimum_output_ai_label: str = "inline"
+    a2a_credentials: tuple[A2ACredential, ...] = ()
 
 
 def default_admin_config_file() -> Path:
@@ -164,6 +175,26 @@ def _host_list(values: dict[str, Any], key: str, default: tuple[str, ...]) -> tu
     if len(normalized) != len(set(normalized)):
         raise ValueError(f"[network].{key} darf keine doppelten Hosts enthalten.")
     return normalized
+
+
+def _parse_tls_trust(values: Any, allowed_hosts: tuple[str, ...]) -> tuple[TlsTrustRule, ...]:
+    if not isinstance(values, list):
+        raise ValueError("[[network.tls_trust]] must be an array of tables.")
+    rules = []
+    seen = set()
+    for entry in values:
+        if (not isinstance(entry, dict)
+                or set(entry) - {"host", "ca_file", "include_default_cas"}
+                or not {"host", "ca_file"} <= set(entry)):
+            raise ValueError("Invalid [[network.tls_trust]] entry.")
+        rule = TlsTrustRule(**entry)
+        if rule.host in seen:
+            raise ValueError("Duplicate [[network.tls_trust]] host.")
+        if rule.host not in allowed_hosts:
+            raise ValueError("TLS trust host must also be in an administrative network allowlist.")
+        seen.add(rule.host)
+        rules.append(rule)
+    return tuple(rules)
 
 
 def _model_credential_rule(values: dict[str, Any], index: int) -> ModelCredentialRule:
@@ -379,6 +410,38 @@ def _trusted_server(values: dict[str, Any], index: int) -> TrustedMcpServer:
     )
 
 
+def _parse_logging_policy(values: Any) -> bool:
+    if not isinstance(values, dict) or set(values) - {"allow_debug_trace"}:
+        raise ValueError("[logging] in admin_config.toml must contain only allow_debug_trace.")
+    return _bool_value(values, "allow_debug_trace", False, section="Admin logging")
+
+
+def _parse_telemetry_policy(values: Any) -> bool:
+    """Only an explicit Boolean grant in administrative policy enables tracing."""
+    if not isinstance(values, dict):
+        raise ValueError("[telemetry] in admin_config.toml must be a table.")
+    if set(values) - {"enabled"}:
+        raise ValueError("[telemetry] in admin_config.toml contains unknown options.")
+    enabled = values.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("Admin telemetry.enabled must be a boolean.")
+    return enabled
+
+
+def _parse_security_audit_policy(values: Any) -> tuple[bool, str, RemoteAuditConfig]:
+    from cli_agent.security.audit import validate_audit_revision
+
+    if not isinstance(values, dict) or set(values) - {"enabled", "revision", "remote"}:
+        raise ValueError("[security_audit] in admin_config.toml must contain only enabled, revision and remote.")
+    enabled = values.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("Admin security_audit.enabled must be a boolean.")
+    remote = parse_remote_audit_config(values.get("remote", {}))
+    if remote.enabled and not enabled:
+        raise ValueError("Admin security_audit.remote requires security_audit.enabled.")
+    return enabled, validate_audit_revision(values.get("revision", "unspecified")), remote
+
+
 def load_admin_config(path: Path | None = None) -> AdminConfig:
     config_file = default_admin_config_file() if path is None else path.expanduser()
     if not config_file.exists():
@@ -389,10 +452,18 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     network_values = values.get("network", {})
     if not isinstance(network_values, dict):
         raise ValueError("[network] in admin_config.toml muss eine Tabelle sein.")
+    model_hosts = _host_list(network_values, "model_allowed_hosts", LOCAL_HOSTS)
+    mcp_hosts = _host_list(network_values, "mcp_allowed_hosts", LOCAL_HOSTS)
+    web_hosts = _host_list(network_values, "web_allowed_hosts", ())
+    a2a_hosts = _host_list(network_values, "a2a_allowed_hosts", ())
     network = NetworkConfig(
-        model_allowed_hosts=_host_list(network_values, "model_allowed_hosts", LOCAL_HOSTS),
-        mcp_allowed_hosts=_host_list(network_values, "mcp_allowed_hosts", LOCAL_HOSTS),
-        web_allowed_hosts=_host_list(network_values, "web_allowed_hosts", ()),
+        model_allowed_hosts=model_hosts,
+        mcp_allowed_hosts=mcp_hosts,
+        web_allowed_hosts=web_hosts,
+        a2a_allowed_hosts=a2a_hosts,
+        tls_trust=_parse_tls_trust(
+            network_values.get("tls_trust", []), model_hosts + mcp_hosts + web_hosts + a2a_hosts,
+        ),
     )
 
     model_values = values.get("model", {})
@@ -445,10 +516,19 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     if len(names) != len(set(names)):
         raise ValueError("[[mcp.trusted_servers]].name darf nicht doppelt vorkommen.")
 
+    from cli_agent.settings.output_labels import parse_output_policy
+    audit_enabled, audit_revision, audit_remote = _parse_security_audit_policy(values.get("security_audit", {}))
     return AdminConfig(
         network=network,
+        a2a_credentials=parse_a2a_credentials(values.get("a2a", {}), network),
         model_credentials=model_credentials,
         web=WebPolicy(providers=web_providers),
         mcp=McpPolicy(trusted_servers=trusted_servers),
         sandbox=parse_sandbox_config(values.get("sandbox", {})),
+        telemetry_enabled=_parse_telemetry_policy(values.get("telemetry", {})),
+        allow_debug_trace=_parse_logging_policy(values.get("logging", {})),
+        security_audit_enabled=audit_enabled,
+        security_audit_revision=audit_revision,
+        security_audit_remote=audit_remote,
+        minimum_output_ai_label=parse_output_policy(values.get("output", {}), "minimum_ai_label"),
     )

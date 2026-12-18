@@ -1,5 +1,9 @@
 """Bounded and symlink-safe LLM context dump responsibility."""
 from __future__ import annotations
+
+from cli_agent.runtime.debug_trace import trace_event
+
+from cli_agent.models.image_input import redact_image_messages
 import hashlib
 import json
 import os
@@ -167,7 +171,7 @@ class ContextDumpMixin:
 
     def _write_dump_json(self, filename: str, value: Any) -> None:
         self._safe_dump_path(filename).write_text(
-            json.dumps(value, ensure_ascii=False, indent=2),
+            json.dumps(redact_image_messages(value), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
 
@@ -176,7 +180,7 @@ class ContextDumpMixin:
             self._evidence_state.debug_enabled = bool(self.dump_llm_context)
         if not self.dump_llm_context:
             return
-        model_history = messages_for_model(self.history)
+        model_history = redact_image_messages(messages_for_model(self.history))
         history_json = json.dumps(model_history, ensure_ascii=False, indent=2)
         if history_json != self._dumped_history_json:
             self._write_dump_json("history.json", model_history)
@@ -202,6 +206,7 @@ class ContextDumpMixin:
             )
 
     def _dump_value(self, filename: str, value: Any) -> None:
+        trace_event(self, "diagnostic.snapshot", name=filename, value=value)
         if not self.dump_llm_context:
             return
         self._write_dump_json(filename, value)

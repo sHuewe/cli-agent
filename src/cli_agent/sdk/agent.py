@@ -1,6 +1,8 @@
 """Persistent notebook-friendly agent; owns one task for MCP async lifecycle."""
 from __future__ import annotations
 
+from cli_agent.models.image_input import ImageAttachment, normalize_images
+
 import asyncio
 import json
 import inspect
@@ -74,7 +76,8 @@ class Agent:
         self._active_future: asyncio.Future[AgentResult] | None = None
 
     async def _consume_events(self) -> None:
-        assert self._event_queue is not None
+        if not (self._event_queue is not None):
+            raise AssertionError("Runtime invariant failed: self._event_queue is not None")
         while True:
             event = await self._event_queue.get()
             if event is None:
@@ -93,7 +96,7 @@ class Agent:
             except Exception:
                 logging.getLogger(__name__).exception("SDK event callback failed")
 
-    async def _run_with_events(self, runtime: Any, prompt: str) -> AgentResult:
+    async def _run_with_events(self, runtime: Any, prompt: str, images: tuple[ImageAttachment, ...] = ()) -> AgentResult:
         run_id = uuid.uuid4().hex
         events: list[AgentEvent] = []
         starts: dict[str, float] = {}
@@ -192,7 +195,7 @@ class Agent:
         await emit("run_started", {})
         status = "success"
         try:
-            answer = await runtime.ask(prompt)
+            answer = await runtime.ask(prompt, images=images) if images else await runtime.ask(prompt)
         except BaseException:
             status = "error"
             raise
@@ -261,7 +264,8 @@ class Agent:
             raise
 
     async def _worker(self) -> None:
-        assert self._ready is not None and self._queue is not None
+        if not (self._ready is not None and self._queue is not None):
+            raise AssertionError("Runtime invariant failed: self._ready is not None and self._queue is not None")
         try:
             opts = OneShotRunOptions(
                 workspace=Path(self._options.get("workspace", Path.cwd())),
@@ -296,7 +300,7 @@ class Agent:
                         # The worker owns the MCP AnyIO scopes, so the running
                         # ask must execute and be cancelled on this same task.
                         if action == "ask":
-                            result = await self._run_with_events(runtime, payload)
+                            result = await self._run_with_events(runtime, *payload) if isinstance(payload, tuple) else await self._run_with_events(runtime, payload)
                         elif action == "reset_history":
                             runtime.reset_history()
                             result = None
@@ -373,14 +377,16 @@ class Agent:
                     if item is not None and not item[2].done():
                         item[2].set_exception(RuntimeError("Agent beendet."))
 
-    async def ask(self, prompt: str) -> AgentResult:
-        if not isinstance(prompt, str) or not prompt.strip():
+    async def ask(self, prompt: str, *, images: tuple[ImageAttachment, ...] = ()) -> AgentResult:
+        images = tuple(images)
+        normalize_images(images)
+        if not isinstance(prompt, str) or (not prompt.strip() and not images):
             raise ValueError("Prompt darf nicht leer sein.")
         if self._closed or self._worker_task is None or self._queue is None:
             raise RuntimeError("Agent ist nicht gestartet.")
         if self._worker_task.done():
             raise RuntimeError("Agenten-Worker ist beendet.")
-        return await self._request("ask", prompt)
+        return await self._request("ask", (prompt, images) if images else prompt)
 
     async def _request(self, action: str, payload: Any = None) -> Any:
         if self._closed or self._worker_task is None or self._queue is None or self._worker_task.done():
@@ -439,7 +445,8 @@ class Agent:
         self._closed = True
         if self._worker_task is None:
             return
-        assert self._queue is not None
+        if not (self._queue is not None):
+            raise AssertionError("Runtime invariant failed: self._queue is not None")
         starting = self._ready is not None and (
             not self._ready.done() or self._ready.cancelled()
         )
