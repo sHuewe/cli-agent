@@ -17,6 +17,8 @@ Sub-PR 08 adds a native Knowledge agent with typed selection, restricted
 toolset and preserved root / reentry / required-best-effort rules.
 Sub-PR 09 adds native image extraction and evidence validation phases
 with typed outputs, no tool access and no raw-image re-transmission.
+Sub-PR 10 adds native Skills with controlled runtime bindings. Script
+execution remains gated by administrative approval; no host execution.
 """
 
 from .factory import AgentFactory, DefaultRunContext, RunContext, create_poc_agent
@@ -26,6 +28,7 @@ from .main_agent import NativeMainAgent
 from .image_evidence import EvidenceValidation, EvidenceValidationPhase, ImageExtraction, ImageExtractionPhase
 from .knowledge import KnowledgePolicy, KnowledgeRunResult, KnowledgeSelection, NativeKnowledgeAgent, selection_schema
 from .planning import NativePlanningPhase, PhaseBudget, PhaseSequence, PlanningPhaseResult
+from .skills import NativeSkills, SkillBinding, SkillSelection
 from .toolsets import (
     ToolPolicy,
     create_combined_policy_toolset,
@@ -61,4 +64,7 @@ __all__ = [
     "EvidenceValidationPhase",
     "ImageExtraction",
     "ImageExtractionPhase",
+    "NativeSkills",
+    "SkillBinding",
+    "SkillSelection",
 ]
