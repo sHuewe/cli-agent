@@ -6,6 +6,7 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Added
 
+- Native image extraction and evidence validation: `ImageExtractionPhase` and `EvidenceValidationPhase` provide structured, tool-free phases. Raw images are not retained or re-transmitted; the validator receives only source references. Native structured output replaces the custom JSON-parsing/retry engine.
 - Native Knowledge agent: `NativeKnowledgeAgent` and `KnowledgeSelection` replace the custom OKF retrieval loop with a native Agent and typed selection output. Root, tool budget, selection-token and required/best-effort rules are preserved; write and shell tools are rejected.
 - Native planning phase: `NativePlanningPhase` and `PhaseSequence` run a read-only planning phase on native Agent runs, preserve plan handoff and cooperative abort, and enforce a simple per-phase turn budget.
 - Workspace-scoped native FileSystem: `WorkspaceFileSystemPolicy` and `create_workspace_filesystem` map none/read/write scope onto the Harness FileSystem with explicit native tool allowlists and sensitive-file denials. No shell and no legacy `os__` aliases.

@@ -15,12 +15,15 @@ Sub-PR 07 adds a native planning phase with read-only toolset, plan
 handoff, abort and simple phase budgets.
 Sub-PR 08 adds a native Knowledge agent with typed selection, restricted
 toolset and preserved root / reentry / required-best-effort rules.
+Sub-PR 09 adds native image extraction and evidence validation phases
+with typed outputs, no tool access and no raw-image re-transmission.
 """
 
 from .factory import AgentFactory, DefaultRunContext, RunContext, create_poc_agent
 from .models import create_native_model, create_native_vision_model, create_secure_http_client
 from .filesystem import WorkspaceFileSystemPolicy, create_workspace_filesystem
 from .main_agent import NativeMainAgent
+from .image_evidence import EvidenceValidation, EvidenceValidationPhase, ImageExtraction, ImageExtractionPhase
 from .knowledge import KnowledgePolicy, KnowledgeRunResult, KnowledgeSelection, NativeKnowledgeAgent, selection_schema
 from .planning import NativePlanningPhase, PhaseBudget, PhaseSequence, PlanningPhaseResult
 from .toolsets import (
@@ -54,4 +57,8 @@ __all__ = [
     "KnowledgeSelection",
     "NativeKnowledgeAgent",
     "selection_schema",
+    "EvidenceValidation",
+    "EvidenceValidationPhase",
+    "ImageExtraction",
+    "ImageExtractionPhase",
 ]
