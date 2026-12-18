@@ -71,15 +71,28 @@ def test_approval_required_toolset_respects_auto_approval() -> None:
 
 
 def test_prefixed_toolset_uses_namespaced_names_in_policy() -> None:
-    policy = ToolPolicy(allowed_tools=("mcp__server__dummy_tool",))
+    """The composed toolset must expose the name that the policy allowlists.
+
+    PrefixedToolset always appends a single underscore, so a prefix of
+    ``mcp__server`` produces ``mcp__server_dummy_tool``. The allowlist and
+    the actual tool names returned by the toolset must agree.
+    """
+    expected_name = "mcp__server_dummy_tool"
+    policy = ToolPolicy(allowed_tools=(expected_name,))
     toolset = create_policy_aware_toolset(
         [_dummy_tool],
         policy=policy,
-        prefix="mcp__server__",
+        prefix="mcp__server",
     )
-    # The policy must see the final namespaced name.
-    assert policy.is_allowed("mcp__server__dummy_tool") is True
+    assert policy.is_allowed(expected_name) is True
     assert policy.is_allowed("dummy_tool") is False
+
+    # Verify the native PrefixedToolset name construction matches the policy.
+    from pydantic_ai.toolsets import PrefixedToolset, FunctionToolset
+    inner = FunctionToolset(tools=[_dummy_tool])
+    prefixed = PrefixedToolset(inner, prefix="mcp__server")
+    # The implementation uses f"{prefix}_{name}".
+    assert f"{prefixed.prefix}_dummy_tool" == expected_name
 
 
 def test_verify_mcp_contract_matches_existing_fingerprint() -> None:

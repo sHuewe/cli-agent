@@ -126,14 +126,20 @@ def create_policy_aware_toolset(
     policy:
         Effective allowlist and approval rules for this run.
     prefix:
-        Optional namespace prefix (e.g. ``"mcp__server__"``). When set, the
-        prefix is applied before allowlist filtering so that the policy
-        sees the final namespaced name.
+        Optional namespace prefix (e.g. ``"mcp__server"``). The native
+        ``PrefixedToolset`` always appends a single underscore, so the
+        final tool name becomes ``f"{prefix}_{name}"``. Callers must
+        allowlist the resulting name (``"mcp__server_read_file"``).
     """
     function_toolset = FunctionToolset(tools=list(tools))
 
     if prefix:
-        function_toolset = PrefixedToolset(function_toolset, prefix=prefix)
+        # PrefixedToolset constructs names as f"{prefix}_{name}".
+        # Strip a trailing underscore from the caller-supplied prefix so
+        # that "mcp__server" and "mcp__server_" both produce the same
+        # predictable result and do not create a double underscore.
+        normalized = prefix.rstrip("_")
+        function_toolset = PrefixedToolset(function_toolset, prefix=normalized)
 
     filtered = FilteredToolset(
         function_toolset,
