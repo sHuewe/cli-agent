@@ -79,12 +79,33 @@ def _filter_by_allowlist(
 def _approval_predicate(
     policy: ToolPolicy,
 ) -> Callable[[RunContext[Any], ToolDefinition, dict[str, Any]], bool]:
-    """Return a predicate that marks tools requiring approval."""
+    """Return a predicate that marks tools requiring approval.
+
+    Auto-approval is only honored when the live MCP contract matches the
+    pinned fingerprint in ``policy.mcp_contract_hashes``. A missing or
+    mismatched contract forces interactive approval, matching the existing
+    ``_is_admin_auto_approved`` safeguard against contract drift.
+    """
 
     def _needs_approval(
         _ctx: RunContext[Any], tool_def: ToolDefinition, _args: dict[str, Any]
     ) -> bool:
-        return policy.requires_approval(tool_def.name)
+        name = tool_def.name
+        if name in policy.auto_approved:
+            expected = policy.mcp_contract_hashes.get(name)
+            if expected is None:
+                # No pinned contract → do not auto-approve.
+                return True
+            actual = tool_contract_fingerprint(
+                name,
+                tool_def.parameters_json_schema,
+                tool_def.description,
+            )
+            if actual != expected:
+                # Contract drift → require approval.
+                return True
+            return False  # pinned contract matches → auto-approve
+        return name in policy.approval_required
 
     return _needs_approval
 

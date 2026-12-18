@@ -96,3 +96,31 @@ def test_unknown_or_legacy_tool_name_is_rejected() -> None:
     policy = ToolPolicy(allowed_tools=("read_file",))
     assert policy.is_allowed("os__read_file") is False
     assert policy.is_allowed("read_file") is True
+
+
+def test_auto_approval_requires_matching_mcp_contract() -> None:
+    """Auto-approval is revoked when the live contract does not match."""
+    from pydantic_ai.tools import ToolDefinition
+    from cli_agent.native.toolsets import _approval_predicate
+
+    schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+    description = "Read a file"
+    name = "read_file"
+    expected = tool_contract_fingerprint(name, schema, description)
+
+    policy = ToolPolicy(
+        allowed_tools=(name,),
+        auto_approved=(name,),
+        mcp_contract_hashes={name: expected},
+    )
+    pred = _approval_predicate(policy)
+    matching = ToolDefinition(name=name, description=description, parameters_json_schema=schema)
+    assert pred(None, matching, {}) is False  # match → no approval required
+
+    drifted = ToolDefinition(name=name, description="different", parameters_json_schema=schema)
+    assert pred(None, drifted, {}) is True  # drift → approval required
+
+    # Missing hash also forces approval.
+    no_hash = ToolPolicy(allowed_tools=(name,), auto_approved=(name,))
+    pred2 = _approval_predicate(no_hash)
+    assert pred2(None, matching, {}) is True
