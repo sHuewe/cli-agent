@@ -10,6 +10,8 @@
 
 **Einsatzzweck und Abgrenzung:** [docs/einsatzprofil-und-abgrenzung.md](docs/einsatzprofil-und-abgrenzung.md) beschreibt das bewusst begrenzte Capability-Modell von `cli-agent` und ordnet es gegenüber bekannten Open-Source-Agenten ein.
 
+**Architektur ab v1.2.0:** Die [Pydantic-AI-Komponentenübersicht mit detaillierten Datenflussdiagrammen](docs/pydantic-ai-integration.md) zeigt, welche nativen Komponenten eingesetzt und welche Sicherheitsprüfungen durch cli-agent selbst durchgesetzt werden. Sie ergänzt die [Datenfluss- und Trust-Boundary-Dokumentation](docs/data-flow.md).
+
 ```text
 User -> CLI Agent -> [optional: OKF Retrieval] -> LLM <-> MCP Tools -> Antwort
 ```

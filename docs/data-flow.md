@@ -1,6 +1,8 @@
 # Data flows, storage and trust boundaries
 
 This document describes the local runtime and supported optional capabilities.
+For the v1.2 native engine, see the [Pydantic AI component map and detailed
+DFDs 1.1–1.4](pydantic-ai-integration.md).
 It is an architecture and review aid, not a certification or a claim that
 every optional component is approved for a particular organization. Select
 the deployed configuration and release before assessing individual flows.
@@ -19,7 +21,7 @@ flowchart LR
     O["Administrator"] -.-> P["Machine-wide admin policy"]
     A["Trusted Python application"] <--> SDK["Python SDK"]
     subgraph W["Local workstation"]
-        I <--> R["Agent runtime"]
+        I <--> R["Agent runtime / Pydantic AI graph"]
         F["Flow Runner"] <--> R
         P -.-> I
         P -.-> F
@@ -28,16 +30,21 @@ flowchart LR
         R <--> ST[("Session / diagnostic / artifact stores")]
         R <--> MC["Local stdio MCP process"]
         R <--> SB["Optional Docker sandbox"]
-        R --> T["Optional loopback OTLP collector"]
+        R --> T["Optional loopback OTLP telemetry collector"]
+        R --> AUD["Security audit metadata (admin enabled)"]
+        AUD --> STDERR["JSONL on stderr"]
         P -.->|"Telemetry capability grant"| R
     end
     R <-->|"Model request / response"| L["Approved LLM endpoint"]
     R <-->|"JSON-RPC over HTTP(S)"| M["Approved HTTP MCP host"]
     R <-->|"Reference retrieval"| H["Approved web / embedding services"]
+    R <-->|"Text delegation / approved peer"| A2A["Configured A2A peer"]
+    AUD -->|"Optional admin-only OTLP/HTTPS export"| AC["Remote security log collector"]
 ```
 
-Model, HTTP MCP and web host policies are distinct. Core HTTPX model,
-HTTP MCP, web/Confluence and embedding requests use a shared TLS 1.2+
+Model, HTTP MCP, A2A and web policies are distinct. The guarded native
+Pydantic AI model provider (httpx2), HTTP MCP, web/Confluence and embedding
+requests use the product TLS 1.2+
 context with certificate and hostname verification when using HTTPS.
 Approved loopback HTTP remains unchanged. Third-party components, local
 IPC and optional OTLP/gRPC telemetry require their own transport review. The SDK's host application selects its policy; it is not constrained
@@ -49,34 +56,43 @@ control.
 
 ```mermaid
 flowchart TD
-    U["Original user request"] --> C["Context assembly"]
-    K["Selected OKF / vector Knowledge"] --> C
+    U["Original user request"] --> PRE["Product request preparation<br/>optional native Image Extraction, Planning or initial Knowledge"]
+    PRE <-->|"focused or initial retrieval"| K["Native Knowledge Agent<br/>when enabled"]
+    K <--> B["Product OKF / vector Knowledge backend"]
+    PRE --> C["Product context and plan handoff"]
     X["Explicit file / web / SDK context"] --> C
-    Q["Skill instructions and context"] --> C
-    P["Optional adaptive preparation"] <--> K
-    U --> P
-    P --> C
-    C --> L["Main model loop"]
-    L <-->|"Inference context / response"| M["Configured LLM"]
-    L --> G["Tool validation and approval"]
+    Q["Skill instructions rendered with Harness Skills"] --> C
+    C --> L["Native Main Agent.run()"]
+    L <-->|"inference context / response"| M["Guarded native model provider"]
+    L --> F["Native deferred tool requests"]
+    F --> G["Product batch, validation and approval"]
     A["Policy / effective grants"] -.-> G
     G --> T["Enabled tools / MCP / sandbox"]
-    T --> L
-    L <--> E["Plan / Evidence / source registry"]
-    E <-->|"Optional tool-free grounding check"| V["Validator model call"]
-    L <--> S["Bounded sub-runs"]
+    T -->|"deferred tool results"| L
+    L <--> E["Product plan / Evidence / source registry"]
+    E <-->|"optional tool-free grounding check"| EV["Native Evidence Validation Agent"]
+    L <-->|"bounded reentry"| K
+    L <--> S["Bounded native child Agents"]
     S <--> E
     L --> R["Final response"]
-    R --> H["Raw dialogue history"]
+    R --> H["Raw text dialogue history"]
     U --> H
 ```
 
-Knowledge preparation has restricted tools and a separate budget. Evidence
-validation sends the proposed finding, cited available source snapshots
-and active skill instructions to the configured model. It does not prove
-source correctness. The reference payload is transient dialogue context,
-but evidence and explicit snapshots can retain source data. Source
-references and sub-run handoffs are not additional privileges.
+This overview shows logical paths, not unconditional phase execution.
+Image Extraction runs first only for enabled image input. With Planning
+enabled, the preparation Agent requests focused Knowledge as needed; the
+separate initial Knowledge path is used when Planning is disabled and
+Knowledge is enabled. Knowledge preparation has restricted tools and a separate
+budget. Evidence validation sends the proposed finding, cited available source
+snapshots and active skill instructions to the configured model. It does not
+prove source correctness. Reference payloads are transient dialogue context,
+but evidence and explicit snapshots can retain source data. Source references
+and sub-run handoffs are not additional privileges.
+
+For native/extended/product component ownership, actual graph, provider and
+tool effect paths, and standalone reusable capabilities, see the
+[expanded DFDs 1.1–1.4 and component inventory](pydantic-ai-integration.md).
 
 ## DFD 2 — Flow execution
 
@@ -100,7 +116,7 @@ flowchart TD
     G["Selected agent configuration"] -.-> V
     C -->|"Run-start checkpoints"| V
     K -->|"Validated compact completion records"| V
-    V --> R["Agent step / foreach / child flow"]
+    V --> R["Model step / foreach / child flow<br/>native Agent graph for model calls"]
     R <-->|"Inference / permitted MCP calls"| M["Approved model and granted tools"]
     R <-->|"Granted built-in OS access"| D
     D -->|"Declared file context"| V
@@ -143,13 +159,14 @@ transactional side effects or source freshness. See [reusable flows](flow.md#reu
 
 ```mermaid
 flowchart TD
-    P["Protected admin configuration"] -.-> N["Model / MCP / web policy checks"]
+    P["Protected admin configuration"] -.-> N["Model / MCP / A2A / web policy checks"]
     P -.-> E["External stdio launch profiles"]
     P -.-> S["Sandbox runtime authorization"]
     U["User and project configuration"] -.-> G["Effective capability selection"]
-    G -.-> T["Tool dispatch / approvals"]
-    L["Untrusted LLM output"] --> T
-    T --> W["Built-in workspace tools"]
+    G -.-> T["Product batch / tool dispatch / approvals"]
+    L["Untrusted LLM output"] --> F["Native toolset / deferred requests"]
+    F --> T
+    T --> W["Built-in workspace tools<br/>protected Harness FileSystem + product tools"]
     W <--> D[("Contained workspace")]
     T --> E
     E <--> M["Trusted local MCP process"]
@@ -162,6 +179,8 @@ flowchart TD
     H -.-> B
 ```
 
+Pydantic AI manages graph iteration and deferral, not the administrative
+policy or a filesystem/container security boundary. See [DFD 1.3](pydantic-ai-integration.md#dfd-13--tool-execution-native-deferral-product-authorization-and-effects).
 No generic host shell is offered by the core agent. A sandbox is optional,
 offline by default and uses explicit data transfer rather than workspace
 mounts. Installed scripts of specifically authorized network-enabled
@@ -191,8 +210,9 @@ flowchart TD
     subgraph WS["Workspace filesystem"]
         S[(".cli-agent/sessions/ID/session.json")]
         D[(".cli-agent context dump JSON files")]
+        DBG[(".cli-agent/traces/ JSONL diagnostics")]
         A[(".cli-agent/mcp-data-ID/")]
-        W[("User files and explicit output paths")]
+        W[("User files and explicit output paths<br/>+ optional .ai-meta.json")]
         C[(".cli-agent/flow-checkpoints/")]
     end
     subgraph APP["Application filesystem (default outside workspace)"]
@@ -201,6 +221,7 @@ flowchart TD
     U -->|Explicit save or restore request| R
     R <-->|Save and restore dialogue and evidence| S
     R -->|Optional diagnostic dumps| D
+    R -->|"Admin grant + explicit debug opt-in"| DBG
     R <--> A
     R <--> W
     F <-->|Step outputs and ordinary checkpoints| W
@@ -212,6 +233,9 @@ flowchart TD
     P -->|Authorized HTTP download| U
     R -->|Optional operational metadata| T["Loopback OTLP collector"]
     F -->|Optional operational metadata| T
+    R -->|"Admin-enabled, metadata only"| AUD["Sanitized security audit records"]
+    AUD --> STDERR["JSONL on stderr"]
+    AUD -->|"Optional OTLP/HTTPS"| AC["Remote audit collector"]
 ```
 
 The diagram separates physical storage locations from the logical lifetime
@@ -223,13 +247,14 @@ is data generated or retained during execution.
 | --- | --- |
 | Agent memory | Dialogue, working context, active plan, evidence and source registry. Not automatically a saved session. |
 | Saved session | Explicit API/UI save to `.cli-agent/sessions/<id>/session.json`. Contains dialogue, UI history, evidence registry and snapshots of sources referenced by findings. Restore does not reinstate the active plan, approvals, MCP connections or temporary artifacts. Files remain until explicitly deleted. |
-| Context dumps | Optional JSON diagnostics in the workspace's `.cli-agent` directory, including model-visible history, working messages and evidence debug data. Disabled by default; files can survive termination. |
+| Context dumps / debug trace | Optional JSON diagnostics in the workspace's `.cli-agent` directory and JSONL traces under `.cli-agent/traces/`, including model-visible history, model/tool/approval data and evidence diagnostics as applicable. Admin-gated and opt-in; disabled by default; files can survive termination and contain sensitive data. |
 | MCP result files | Registered results and exports under workspace `.cli-agent/mcp-data-<id>/`. Cleanup removes unchanged registered files on the applicable session/turn lifecycle; interrupted or failed cleanup can leave files behind. |
 | Sandbox artifacts | Registered binary output bytes are held in the agent's in-memory artifact registry; explicit publication does not by itself write a permanent workspace file. |
 | Artifact publication | A session-scoped download registration references an existing artifact. Authorized clients can download it until the next question or session close. A client-side downloaded copy is outside the runtime's lifecycle. |
 | Workspace outputs and checkpoints | Explicit agent/one-shot/flow output files are persistent unless deleted or replaced. Ordinary Flow checkpoints reuse declared output files; compact completion markers are separate files under `.cli-agent/flow-checkpoints/`. Compaction can remove selected intermediate outputs. |
 | Application logs | Configurable per-process log files, with rotation and inactive-process cleanup. Default directory is `%LOCALAPPDATA%/cli-agent`, `$XDG_STATE_HOME/cli-agent`, or `~/.cli-agent`, depending on the environment. Prompt, model-message, tool-call and tool-result logging are off by default. |
-| Telemetry | Optional metadata sent to a loopback collector only after administrative authorization and user/project opt-in. Collector retention and forwarding are independent of the runtime. |
+| Telemetry | Optional metadata sent to a loopback collector only after administrative authorization and user/project opt-in. Native Agent automatic instrumentation is disabled; collector retention and forwarding are independent of the runtime. |
+| Security audit | Admin-enabled sanitized JSONL to stderr; optional independent OTLP/HTTPS remote sink. No prompts, raw arguments or model outputs in this stream, no assured delivery or tamper resistance; collector retention is operator-managed. |
 
 The storage and publication mechanisms are documented by
 [session persistence](../src/cli_agent/interfaces/session_persistence.py),
@@ -252,6 +277,7 @@ cross-project OS isolation guarantee is provided.
 | Agent to LLM | System instructions, dialogue, selected context, tool definitions/results, model metadata | HTTP(S) | Model host allowlist; non-loopback HTTPS with TLS 1.2+; endpoint retention deployment-dependent |
 | Agent to validation model | Finding, cited snapshots, active Skill instructions | Same configured model transport | Optional, tool-free, bounded; may expose sensitive source text |
 | Agent to HTTP MCP | Tool metadata, arguments, results | Streamable HTTP / JSON-RPC | Host allowlist, identity-bound privileged profiles and approvals; MCP server's own permissions independent |
+| Agent to A2A peer | Delegated text request, peer responses and task metadata | HTTP(S) / A2A | Configured approved peer, host and transport policy; peer-side behavior outside the local runtime |
 | Agent to stdio MCP | Tool metadata, arguments, results | Child-process stdio / JSON-RPC | Admin launch profile and environment; not a process sandbox |
 | Agent to web provider | URL, response text, approved credentials where configured | HTTP(S) | Web host allowlist, redirect validation and bounded reads; untrusted context |
 | Agent / indexing to embeddings | Search text or document content, vectors | Configured provider HTTP(S) | Review runtime and separate index-builder settings and host policy; local vector index contains potentially sensitive data |
@@ -264,7 +290,8 @@ cross-project OS isolation guarantee is provided.
 | Flow to Python subprocess | Declared JSON inputs, outputs, diagnostics | Stdin/stdout/stderr | Static fingerprinted script/interpreter, timeout; normal OS rights, imports not fingerprinted |
 | Flow to checkpoints | Declared JSON outputs and compact completion records | Workspace filesystem | Run-start validation; ordinary checkpoints do not prove freshness; compact identity includes external root and effective root inputs; persistent |
 | Agent to explicit session snapshot | Dialogue, evidence, referenced source payloads | Workspace `.cli-agent/sessions` | Explicit API save; bounded/validated format; not an encrypted vault |
-| Agent to logs/dumps | Diagnostics; optional model and tool content | Local files | Content logging/dumps off by default; OS access and retention remain operator tasks |
+| Agent to logs/dumps/debug trace | Diagnostics; optional model and tool content | Local files | Content-bearing dumps and trace disabled by default and admin-gated; OS access and retention remain operator tasks |
+| Agent to security log / remote sink | Bounded policy, event/outcome, correlation and optional identifier hash metadata | stderr JSONL / admin-only OTLP/HTTPS | Independent of telemetry; no raw content; delivery, coverage, integrity and retention limitations in [security audit](security-audit.md) |
 | Agent to artifact store | MCP result/export data and sandbox output bytes | Workspace `.cli-agent/mcp-data-<id>/` or in-memory binary registry | Registered artifacts and bounded transfers; cleanup can be incomplete |
 | Artifact publication to API/UI client | Registered artifact bytes and download metadata | Session-scoped authorized HTTP download | Publication does not create permanent workspace storage; downloaded copies are managed by the client |
 | Agent to OTLP collector | Operational metadata, names, duration, status, token counts | Optional loopback OTLP/gRPC | Admin grant AND user/project opt-in, separate extra; disabled before exporter initialization; collector forwarding outside runtime control |
