@@ -39,6 +39,7 @@ def create_model_client(
     *,
     network: NetworkConfig | None = None,
     credential_rules: tuple[ModelCredentialRule, ...] = (),
+    max_response_bytes: int | None = None,
 ) -> ModelClient:
     network = network or NetworkConfig()
     validate_http_url(
@@ -78,4 +79,5 @@ def create_model_client(
         context_length=config.context_length,
         allowed_hosts=network.model_allowed_hosts,
         tls_trust=network.tls_trust,
+        max_response_bytes=max_response_bytes,
     )

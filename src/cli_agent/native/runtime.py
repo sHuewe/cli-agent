@@ -9,7 +9,6 @@ second copy of the user's session.
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import uuid
 from typing import Any
@@ -20,7 +19,7 @@ from pydantic_ai.capabilities import HandleDeferredToolCalls
 from cli_agent.native.factory import AgentFactory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model
-from pydantic_ai.tools import ToolDefinition
+from cli_agent.native.provider import native_tool_definition
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, ExternalToolset
 from pydantic_ai.usage import RequestUsage, UsageLimits
 
@@ -116,12 +115,7 @@ class ProductToolset(AbstractToolset):
         self.phase.offered = self.phase.get_tools()
         result = {}
         for entry in self.phase.offered:
-            function = entry["function"]
-            definition = ToolDefinition(
-                name=function["name"], description=function.get("description"),
-                parameters_json_schema=copy.deepcopy(function.get("parameters") or {}),
-                sequential=True,
-            )
+            definition = native_tool_definition(entry, sequential=True, require_schema=False)
             result[definition.name] = ToolsetTool(
                 toolset=self, tool_def=definition, max_retries=2, args_validator=_ARGS,
             )
@@ -145,13 +139,7 @@ class DeferredProductToolset(ExternalToolset):
 
     async def get_tools(self, ctx: RunContext):
         self.phase.offered = self.phase.get_tools()
-        self.tool_defs = [
-            ToolDefinition(
-                name=f["name"], description=f.get("description"),
-                parameters_json_schema=copy.deepcopy(f.get("parameters") or {}),
-            )
-            for entry in self.phase.offered for f in [entry["function"]]
-        ]
+        self.tool_defs = [native_tool_definition(entry, require_schema=False) for entry in self.phase.offered]
         return await super().get_tools(ctx)
 
 

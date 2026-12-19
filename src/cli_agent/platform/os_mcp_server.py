@@ -15,7 +15,7 @@ from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceEr
 from cli_agent.native.workspace import SecureFileSystem
 from cli_agent.platform.vision_analysis import (
     VisionConfig,
-    analyze_image as analyze_workspace_image, analyze_image_with_model,
+    analyze_image as analyze_workspace_image,
     vision_config_from_environment, vision_config_from_model,
 )
 
@@ -150,7 +150,7 @@ Only write, move or delete a file when the user requested a file change.
 
     if vision_config is not None:
 
-        def analyze_image(path: str, question: str, context: str | None = None, context_path: str | None = None) -> str:
+        async def analyze_image(path: str, question: str, context: str | None = None, context_path: str | None = None) -> str:
             """Analyze one PNG/JPEG/WebP workspace image with a concrete question.
 
             This sends the image and question to an external Vision model and
@@ -164,17 +164,9 @@ Only write, move or delete a file when the user requested a file change.
                 context: Optional short text context (up to 64 KB).
                 context_path: Optional relative workspace Markdown path (up to 2 MB). Both options may be used together.
             """
-            return analyze_workspace_image(workspace, path, question, vision_config, context=context, context_path=context_path)
+            return await analyze_workspace_image(workspace, path, question, vision_config, context=context, context_path=context_path)
 
-        if vision_config.client is not None:
-            async def analyze_image_async(path: str, question: str, context: str | None = None, context_path: str | None = None) -> str:
-                return await analyze_image_with_model(workspace, path, question, vision_config, context=context, context_path=context_path)
-
-            analyze_image_async.__doc__ = analyze_image.__doc__
-            analyze_image_async.__name__ = "analyze_image"
-            mcp.tool()(analyze_image_async)
-        else:
-            mcp.tool()(analyze_image)
+        mcp.tool()(analyze_image)
 
 
     if mcp_config.allow_write_files():

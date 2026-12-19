@@ -6,13 +6,13 @@ from cli_agent.settings.admin_config import ModelCredentialRule
 from cli_agent.settings.config import ModelConfig
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.security.network_policy import NetworkConfig
-from cli_agent.models.openai_client import OpenAIClient
+from cli_agent.native.provider import NativeOpenAIClient
 
 
 def test_openai_client_uses_configured_api_key_env_for_localhost(monkeypatch) -> None:
     monkeypatch.setenv("LLM_API_KEY", "secret")
     client = create_model_client(ModelConfig(provider="openai", model="test-model", base_url="http://localhost:8000/v1", api_key_env="LLM_API_KEY"))
-    assert isinstance(client, OpenAIClient)
+    assert isinstance(client, NativeOpenAIClient)
     assert client.api_key == "secret"
 
 
@@ -96,7 +96,7 @@ def test_model_endpoint_must_be_allowlisted() -> None:
 
 def test_model_endpoint_can_use_an_explicit_internal_host() -> None:
     client = create_model_client(ModelConfig(provider="openai", model="test-model", base_url="https://llm.internal/v1"), network=NetworkConfig(model_allowed_hosts=("llm.internal",)))
-    assert isinstance(client, OpenAIClient)
+    assert isinstance(client, NativeOpenAIClient)
 
 
 def test_model_factory_passes_context_length() -> None:
