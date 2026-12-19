@@ -9,6 +9,9 @@ New code should import from `cli_agent.runtime.product_phase`.
 from __future__ import annotations
 
 from cli_agent.runtime.product_phase import (
+    process_tool_calls,
+    execute_sub_run,
+    register_artifact,
     PhaseRunState as ModelLoopRunState,
     dispatch_batch,
     run_product_phase as run_model_loop,
@@ -20,4 +23,7 @@ __all__ = [
     "dispatch_batch",
     "run_model_loop",
     "_assign_tool_call_ids",
+    "process_tool_calls",
+    "execute_sub_run",
+    "register_artifact",
 ]

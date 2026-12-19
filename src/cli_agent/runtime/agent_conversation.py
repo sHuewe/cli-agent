@@ -205,12 +205,11 @@ class ConversationMixin:
             # The preparation loop owns focused, adaptive requests instead.
             self._last_working_messages = []
             self._last_working_tools = []
-            from cli_agent.runtime.planning import run_planning, build_planning_handoff
+            # Use module-level imports so tests can monkeypatch them.
             preparation = await run_planning(self, prompt)
             planning_handoff = build_planning_handoff(self, preparation)
         else:
-            from cli_agent.runtime.knowledge_trace import trace_observe
-            from cli_agent.context.agent_knowledge import remember_knowledge_sources
+            # Use module-level imports so tests can monkeypatch them.
             trace_observe(self, "begin", origin="initial")
             try:
                 knowledge_prompt = prompt
