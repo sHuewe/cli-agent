@@ -8,7 +8,7 @@ from pathlib import Path
 
 from cli_agent.runtime.agent import BASE_SYSTEM_PROMPT, MCP_TOOL_SYSTEM_RULE, CliAgent
 from cli_agent.data.data_mcp_server import _server_instructions
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "agent_quality_timeseries.json"
@@ -17,7 +17,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "agent_quality_timeseries.json"
 def _agent(tmp_path: Path, *, agent_timezone: str | None = None) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         agent_timezone=agent_timezone,
     )
@@ -27,7 +27,7 @@ def _agent(tmp_path: Path, *, agent_timezone: str | None = None) -> CliAgent:
 @pytest.mark.parametrize("evidence,sub_runs", [(True, True), (True, False), (False, True), (False, False)])
 def test_capability_flags_control_tools_and_generated_prompt(tmp_path, evidence, sub_runs):
     agent = CliAgent(
-        tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"), (),
+        tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None), (),
         evidence_enabled=evidence, sub_runs_enabled=sub_runs,
     )
     agent._active_servers = {"example"}

@@ -18,7 +18,6 @@ from cli_agent.models.image_input import (
     redact_image_messages,
 )
 from cli_agent.models.openai_client import OpenAIClient
-from cli_agent.models.ollama import OllamaClient
 from cli_agent.platform import os_mcp_server, vision_analysis
 from cli_agent.platform.os_operations import Workspace
 from cli_agent.runtime.agent import CliAgent
@@ -82,9 +81,6 @@ def test_image_validation_and_provider_conversion():
     assert openai["content"][1]["image_url"]["url"] == "data:image/png;base64," + attached[0]["data"]
     assert openai["content"][2]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert "images" not in openai
-    ollama = OllamaClient._convert_messages([message])[0]
-    assert ollama["content"] == "What?"
-    assert ollama["images"] == [part["data"] for part in attached]
     assert message == original
     assert redact_image_messages(message)["images"][0]["data"] == "[image payload omitted]"
     with pytest.raises(ValueError, match="disabled"):
@@ -390,17 +386,20 @@ async def test_validation_receives_cited_image_not_description_alone():
 
 
 @pytest.mark.asyncio
-async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
+async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch, provider):
     """Actual built-in subprocess and an in-process OpenAI-compatible test endpoint."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from cli_agent.sdk import AgentBuilder
 
     requests = []
+    authorizations = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
         def do_POST(self):
+            authorizations.append(self.headers.get("Authorization"))
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             body = json.dumps({"id": "chatcmpl-vision", "object": "chat.completion", "created": 1700000000,
                                "model": "vision", "choices": [{"index": 0, "message": {"role": "assistant", "content": "vision answer"},
@@ -416,6 +415,7 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
     thread.start()
     (tmp_path / "picture.png").write_bytes(PNG)
     monkeypatch.setenv("VISION_MODEL", "legacy")
+    monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
     try:
         for enabled in (False, True):
             async def approve(*_args):
@@ -423,7 +423,9 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
             builder = AgentBuilder().with_project_config(
                 workspace=tmp_path, workspace_access="read", provider="openai", model="main",
                 base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
-                vision={"enabled": enabled, "model": "specialized"},
+                vision={"enabled": enabled, "model": "specialized", "provider": provider,
+                        "base_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+                        "api_key_env": "SDK_VISION_TEST_KEY"},
             ).with_approval_callback(approve)
             async with builder.build() as agent:
                 tools = {tool.name: tool for tool in await agent.list_tools()}
@@ -432,6 +434,7 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
                     assert tools["analyze_image"].approval_required
                     result = await agent.mcp.call_tool("analyze_image", path="picture.png", question="Question")
                     assert not result.is_error
+        assert authorizations == ["Bearer fake-test-key"]
         assert len(requests) == 1
         assert requests[0]["model"] == "specialized"
         assert requests[0]["messages"][0]["content"][-1]["image_url"]["url"].startswith("data:image/png;base64,")
@@ -442,8 +445,9 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
 @pytest.mark.parametrize("policy_source", ["python", "file"])
-async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypatch, policy_source):
+async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypatch, policy_source, provider):
     """The actual OS subprocess must not fall back to the machine admin file."""
     from cli_agent.sdk import AgentBuilder
     from cli_agent.settings.admin_config import ModelCredentialRule
@@ -451,20 +455,20 @@ async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypat
     monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
     builder = AgentBuilder().with_project_config(
         workspace=tmp_path, workspace_access="read", vision={
-            "enabled": True, "provider": "openai", "model": "vision",
+            "enabled": True, "provider": provider, "model": "vision",
             "base_url": "https://vision.example.invalid/v1", "api_key_env": "SDK_VISION_TEST_KEY",
         },
     )
     if policy_source == "python":
         builder.with_admin_config(
             model_allowed_hosts=["localhost", "vision.example.invalid"],
-            model_credentials=[ModelCredentialRule("openai", "vision.example.invalid", ("SDK_VISION_TEST_KEY",))],
+            model_credentials=[ModelCredentialRule(provider, "vision.example.invalid", ("SDK_VISION_TEST_KEY",))],
         )
     else:
         path = tmp_path / "admin-policy.toml"
         path.write_text(
             '[network]\nmodel_allowed_hosts=["localhost", "vision.example.invalid"]\n'
-            '[[model.credentials]]\nprovider="openai"\nhost="vision.example.invalid"\n'
+            f'[[model.credentials]]\nprovider="{provider}"\nhost="vision.example.invalid"\n'
             'allowed_api_key_envs=["SDK_VISION_TEST_KEY"]\n', encoding="utf-8",
         )
         builder.with_admin_config(path=path)
@@ -473,21 +477,22 @@ async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypat
         assert "analyze_image" in {tool.name for tool in await agent.list_tools()}
 
 
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
 @pytest.mark.parametrize("allowed_hosts,allowed_credentials,error", [
     (["localhost"], ["SDK_VISION_TEST_KEY"], ValueError),
     (["vision.example.invalid"], ["OTHER_KEY"], PermissionError),
 ])
 def test_subprocess_vision_policy_still_checks_host_and_credential(
-    monkeypatch, allowed_hosts, allowed_credentials, error,
+    monkeypatch, allowed_hosts, allowed_credentials, error, provider,
 ):
     monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
     monkeypatch.setenv("CLI_AGENT_VISION_CONFIG", json.dumps({
         "model_config": {
-            "provider": "openai", "model": "vision",
+            "provider": provider, "model": "vision",
             "base_url": "https://vision.example.invalid/v1", "api_key_env": "SDK_VISION_TEST_KEY",
         },
         "model_allowed_hosts": allowed_hosts,
-        "model_credentials": [{"provider": "openai", "host": "vision.example.invalid",
+        "model_credentials": [{"provider": provider, "host": "vision.example.invalid",
                                "allowed_api_key_envs": allowed_credentials}],
         "tls_trust": [],
     }))

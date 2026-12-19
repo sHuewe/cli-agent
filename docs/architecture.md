@@ -279,10 +279,11 @@ File context is not an LLM tool call. It is validated explicitly by the host bef
                Protocol
               /        \
              /          \
-    OllamaClient     OpenAIClient
-                         |
-                         +-- e.g. OpenRouter or other
-                             OpenAI-compatible endpoints
+    NativeOllamaClient   NativeOpenAIClient
+       (OllamaModel)       (OpenAIChatModel)
+                               |
+                               +-- e.g. OpenRouter or other
+                                   OpenAI-compatible endpoints
 ```
 
 Core interface:

@@ -10,7 +10,7 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 - Run the product Main, Planning and Knowledge phases through the native Agent graph; replace the generic legacy model/tool iteration while retaining the existing secure tool execution and trusted source backends.
 - Use native OpenAI-compatible provider requests with bounded transport, credential isolation and existing policy, timeout and usage contracts.
 - Add native runtime and provider wire-level evidence. Use native deferred tool execution, external MCP lifecycle, protected Harness FileSystem operations, snapshot-backed Harness Skills and separate tool-free image/evidence agents.
-- Add native Ollama support for explicitly configured /v1 endpoints; preserve the /api/chat context semantics.
+- Replace the old Ollama chat adapter with native OllamaModel exclusively. Migrate chat/Vision base URLs to /v1; configure the actual context window in Ollama. Support provider-bound administrative credentials and forward only the authorized credential to the built-in Vision subprocess.
 - Migrate built-in OS tool names without compatibility aliases; see the [migration guide](docs/v1.2.0-migration-guide.md). Remove disconnected capability prototypes. Remaining equivalence and release gates are documented in the [integration notes](docs/v1.2.0-native-integration.md).
 
 

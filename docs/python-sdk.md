@@ -25,7 +25,7 @@ agent = (
         workspace=".",
         model="qwen3.5:9b",
         provider="ollama",
-        base_url="http://localhost:11434",
+        base_url="http://localhost:11434/v1",
         workspace_access="read",
         with_data=True,
     )
@@ -162,7 +162,7 @@ correspond to `ModelConfig` in `cli_agent.settings.config`.
 | --- | --- | --- |
 | `provider` | `str` | `"ollama"` (default) or `"openai"` |
 | `model` | `str` | Model identifier; default `"qwen3.5:9b"` |
-| `base_url` | `str` | Model API root URL; default `"http://localhost:11434"` |
+| `base_url` | `str` | Model API root URL; default `"http://localhost:11434/v1"` |
 | `api_key_env` | `str \| None` | **Environment variable name**, not the secret; default `None` |
 | `timeout` | `float` | Model request timeout in seconds; default `120.0` |
 | `headers` | `dict[str, str]` | Extra model HTTP headers; `Authorization` is not accepted here |
@@ -374,7 +374,7 @@ agent = (
     .with_project_config(
         provider="ollama",
         model="qwen3.5:9b",
-        base_url="http://localhost:11434",
+        base_url="http://localhost:11434/v1",
     )
     .build()
 )

@@ -531,8 +531,7 @@ class McpLifecycleMixin:
                     from urllib.parse import urlsplit
 
                     validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
-                    if vision.provider == "openai":
-                        _validate_api_key_env(vision, self._model_credential_rules)
+                    _validate_api_key_env(vision, self._model_credential_rules)
                     # Pass the effective, already validated admin policy, scoped
                     # to the selected model host. SDK policy may be instance-local.
                     hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
@@ -560,7 +559,7 @@ class McpLifecycleMixin:
                         ],
                         "tls_trust": tls_trust,
                     })
-                    if vision.provider == "openai" and vision.api_key_env:
+                    if vision.api_key_env:
                         credential = os.environ.get(vision.api_key_env)
                         if not credential:
                             raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")

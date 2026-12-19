@@ -17,7 +17,7 @@ IMPLEMENTATIONS = {
         "dataframe_types",
     ),
     "models": (
-        "model", "model_factory", "model_http", "ollama",
+        "model", "model_factory", "model_http",
         "openai_client", "prompt_template",
     ),
     "context": (

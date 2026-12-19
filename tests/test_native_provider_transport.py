@@ -57,8 +57,8 @@ async def test_native_provider_does_not_send_ambient_credentials_or_use_proxy(mo
         thread.join(timeout=3)
 
 
-@pytest.fixture
-def native_provider():
+@pytest.fixture(params=["openai", "ollama"])
+def native_provider(request):
     """Real loopback provider that can return arbitrary HTTP 200 envelopes."""
     responses = []
     requests = []
@@ -68,9 +68,14 @@ def native_provider():
             pass
 
         def do_POST(self):
+            if self.path != "/v1/chat/completions":
+                self.send_error(404)
+                return
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            body = json.dumps(responses.pop(0)).encode()
-            self.send_response(200)
+            response = responses.pop(0)
+            status, payload = response if isinstance(response, tuple) else (200, response)
+            body = json.dumps(payload).encode()
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -81,7 +86,7 @@ def native_provider():
     thread.start()
     try:
         client = create_model_client(ModelConfig(
-            provider="openai", model="contract",
+            provider=request.param, model="contract",
             base_url=f"http://127.0.0.1:{server.server_address[1]}/v1"))
         yield client, responses, requests
     finally:
@@ -167,3 +172,91 @@ async def test_native_embedded_error_classification_respects_response_size_limit
     assert len(requests) == 1
     assert raw.usage_history == []
     assert len(responses) == 1
+
+@pytest.mark.asyncio
+async def test_native_provider_context_guard_does_not_set_server_context(native_provider):
+    from cli_agent.models.model import CONTEXT_LIMIT_MARGIN, ContextLimitReachedError, TokenUsage
+
+    raw, responses, requests = native_provider
+    raw.context_length = 2 + CONTEXT_LIMIT_MARGIN
+    responses.append(_completion())
+    messages = [{"role": "user", "content": "test"}]
+    with pytest.raises(ContextLimitReachedError, match="model response was discarded"):
+        await raw.chat(messages, [])
+    assert raw.usage_history == [TokenUsage(2, 1, 3)]
+    assert "options" not in requests[0] and "num_ctx" not in requests[0]
+    with pytest.raises(ContextLimitReachedError):
+        await raw.chat(messages, [])
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,retryable", [(408, True), (500, True), (504, True), (400, False)])
+async def test_native_provider_http_status_classification(native_provider, status, retryable):
+    from cli_agent.models.model import ModelRequestError
+
+    raw, responses, requests = native_provider
+    responses.append((status, {"error": {"message": "synthetic"}}))
+    with pytest.raises(ModelRequestError, match=f"HTTP {status}") as exc:
+        await raw.chat([{"role": "user", "content": "test"}], [])
+    assert exc.value.retryable is retryable
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_native_provider_sends_json_schema_only_when_requested(native_provider):
+    raw, responses, requests = native_provider
+    responses.extend([_completion(), _completion()])
+    schema = {"type": "object", "properties": {"value": {"type": "string"}},
+              "required": ["value"], "additionalProperties": False}
+    messages = [{"role": "user", "content": "test"}]
+    await raw.chat(messages, [], response_schema=schema)
+    assert requests[0]["response_format"]["json_schema"]["schema"] == schema
+    await raw.chat(messages, [])
+    assert "response_format" not in requests[1]
+
+
+@pytest.mark.asyncio
+async def test_native_provider_passes_images_as_openai_content(native_provider):
+    from cli_agent.models.image_input import ImageAttachment, normalize_images, user_message
+
+    raw, responses, requests = native_provider
+    responses.append(_completion())
+    images = normalize_images([ImageAttachment("image/png", b"\x89PNG\r\n\x1a\nsynthetic")])
+    message = user_message("Inspect", images)
+    await raw.chat([message], [])
+    content = requests[0]["messages"][0]["content"]
+    assert content[0] == {"type": "text", "text": "Inspect"}
+    assert content[1]["image_url"]["url"] == "data:image/png;base64," + images[0]["data"]
+    assert "images" not in requests[0]["messages"][0]
+    assert message["images"] == images
+
+
+@pytest.mark.asyncio
+async def test_native_provider_rejects_missing_completion_message(native_provider):
+    from cli_agent.models.model import ModelRequestError
+
+    raw, responses, requests = native_provider
+    invalid = _completion()
+    invalid["choices"] = []
+    responses.append(invalid)
+    with pytest.raises(ModelRequestError):
+        await raw.chat([{"role": "user", "content": "test"}], [])
+    assert len(requests) == 1
+    assert raw.usage_history == []
+
+
+@pytest.mark.asyncio
+async def test_live_ollama_chat_opt_in():
+    """Opt-in smoke test; requires an already installed local model, never pulls one."""
+    import os
+    from cli_agent.native.provider import NativeOllamaClient
+
+    model = os.getenv("CLI_AGENT_TEST_OLLAMA_MODEL")
+    if not model:
+        pytest.skip("Set CLI_AGENT_TEST_OLLAMA_MODEL to an existing local Ollama model.")
+    client = create_model_client(ModelConfig(provider="ollama", model=model, timeout=120))
+    assert isinstance(client, NativeOllamaClient)
+    answer = await client.chat([{"role": "user", "content": "Reply briefly with the word hello."}], [])
+    assert answer["content"].strip()
+    assert client.last_usage is not None and client.last_usage.input_tokens > 0

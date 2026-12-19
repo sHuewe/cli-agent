@@ -16,7 +16,7 @@ from cli_agent.security.mcp_result_artifacts import (
     ONLY_METADATA_TO_LLM_KEY,
     McpResultArtifacts,
 )
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 from cli_agent.platform.os_operations import WorkspaceError
 
 
@@ -75,7 +75,7 @@ def _agent(
     data_config = McpServerConfig(name="data", command="unused", built_in=True)
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (os_config, data_config) if with_data else (os_config,),
         workspace_access=access,
     )
@@ -264,7 +264,7 @@ def test_artifact_write_failure_does_not_fall_back_to_raw_data(tmp_path: Path) -
     )
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (os_config,), workspace_access="write",
     )
     agent._server_configs["os"] = os_config

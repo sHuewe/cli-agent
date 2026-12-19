@@ -11,7 +11,7 @@ from cli_agent.runtime.agent import CliAgent
 from cli_agent.settings.config import McpServerConfig
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def test_messages_for_model_strips_only_message_envelope_meta() -> None:
@@ -68,14 +68,14 @@ class FakeSession:
 
 
 def make_agent(tmp_path: Path, *, mcp_policy: McpPolicy | None = None) -> CliAgent:
-    return CliAgent(tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"), (), mcp_policy=mcp_policy)
+    return CliAgent(tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None), (), mcp_policy=mcp_policy)
 
 
 def test_stdio_resolves_all_runtime_placeholders(tmp_path: Path) -> None:
     config_file = tmp_path / "config.toml"
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         config_file=config_file,
     )
@@ -771,7 +771,7 @@ def test_stdio_literal_args_bypass_runtime_placeholder_expansion(
     )
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         config_file=tmp_path / "config.toml",
     )
@@ -828,7 +828,7 @@ def test_stdio_literal_args_bypass_runtime_placeholder_expansion(
 def test_json_response_format_adds_german_system_instruction(tmp_path: Path) -> None:
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         response_format="json",
     )
@@ -850,7 +850,7 @@ def test_agent_rejects_unknown_response_format(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="response_format"):
         CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             response_format="yaml",
         )

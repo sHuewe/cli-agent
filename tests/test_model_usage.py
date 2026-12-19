@@ -1,7 +1,6 @@
 import pytest
 
 from cli_agent.models.model import CONTEXT_LIMIT_MARGIN, ContextLimitReachedError, TokenUsage
-from cli_agent.models.ollama import OllamaClient
 from cli_agent.models.openai_client import OpenAIClient
 
 
@@ -37,21 +36,6 @@ def test_openai_token_usage_accepts_input_output_aliases() -> None:
         input_tokens=200,
         output_tokens=30,
         total_tokens=230,
-    )
-
-
-def test_ollama_token_usage_uses_eval_counts() -> None:
-    usage = OllamaClient._token_usage(
-        {
-            "prompt_eval_count": 321,
-            "eval_count": 54,
-        }
-    )
-
-    assert usage == TokenUsage(
-        input_tokens=321,
-        output_tokens=54,
-        total_tokens=375,
     )
 
 

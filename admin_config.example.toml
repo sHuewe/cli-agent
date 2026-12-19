@@ -51,7 +51,7 @@ enabled = false
 # Authorization headers in [model.headers] are rejected, so secrets should be
 # supplied through api_key_env instead of being stored in TOML.
 # [[model.credentials]]
-# provider = "openai"
+# provider = "openai" # or "ollama"; grant must match model provider
 # host = "llm.intern.firma.de"
 # allowed_api_key_envs = ["LLM_API_KEY"]
 

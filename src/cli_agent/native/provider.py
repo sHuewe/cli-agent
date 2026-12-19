@@ -225,11 +225,10 @@ class NativeOpenAIClient(OpenAIClient):
 
 
 class NativeOllamaClient(NativeOpenAIClient):
-    """Explicit OpenAI-compatible Ollama endpoint.
+    """Native OllamaModel on the OpenAI-compatible API.
 
-    Ollama /api/chat has a separate options/num_ctx contract. Do not silently
-    redirect it here; only use this client for a configured /v1 base URL.
-    Context length must be configured on the Ollama model/server itself.
+    Context length is set on the Ollama server/model; the inherited
+    context_length setting is only the product's session usage guard.
     """
 
     def _native_model(self, sdk):

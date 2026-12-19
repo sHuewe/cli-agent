@@ -30,8 +30,9 @@ backup_count = 3
 [model]
 provider = "ollama"
 model = "qwen3.5:9b"
-base_url = "http://localhost:11434"
+base_url = "http://localhost:11434/v1"
 timeout = 120
+# Optional session guard; configure the actual context window in Ollama.
 # context_length = 24576
 
 # OpenAI-compatible model endpoint:

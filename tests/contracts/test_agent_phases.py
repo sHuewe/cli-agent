@@ -161,7 +161,7 @@ async def test_json_response_contract_on_real_engine(contract):
 
 
 async def test_ollama_configuration_and_builtin_data_calculation(contract):
-    contract.project(base_url=contract.provider.url.removesuffix("/v1"))
+    contract.project()
     config = contract.config.read_text().replace('provider = "openai"', 'provider = "ollama"')
     contract.config.write_text(config, encoding="utf-8")
 
