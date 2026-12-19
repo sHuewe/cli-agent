@@ -1,9 +1,17 @@
 """Actual Pydantic AI agents without the cli-agent SDK or session runtime."""
+import sys
+
 import pytest
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.workspaces import LocalWorkspaceBackend, SupportsCommands, SupportsFilesystem, WorkspaceBackend
+from pydantic_ai.workspaces import (
+    LocalWorkspaceBackend,
+    SupportsCommands,
+    SupportsFilesystem,
+    WindowsWorkspaceBackend,
+    WorkspaceBackend,
+)
 
 from cli_agent.native.deferred import resolve_effect_batch
 from cli_agent.native.workspace import SecureFileSystem
@@ -72,8 +80,14 @@ async def test_standalone_native_read_only_and_foreign_workspace(tmp_path):
         return TextPart("read-only")
 
     agent = Agent(scripted_model(verify), capabilities=[fs.capability()])
+    # Both host backends are unrestricted, but their process-lifetime contracts
+    # are platform-specific. Construct the actual host backend before checking
+    # the capability's own rejection, not an unsupported backend constructor.
+    backend_type = WindowsWorkspaceBackend if sys.platform == "win32" else LocalWorkspaceBackend
+    foreign_workspace = backend_type(tmp_path)
+    assert isinstance(foreign_workspace, SupportsCommands)
     with pytest.raises(PermissionError, match="configured workspace"):
-        await agent.run("Try override", workspace=LocalWorkspaceBackend(tmp_path))
+        await agent.run("Try override", workspace=foreign_workspace)
     assert (await agent.run("Inspect")).output == "read-only"
 
 
