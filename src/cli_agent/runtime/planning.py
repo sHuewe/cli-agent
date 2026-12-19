@@ -18,6 +18,8 @@ from cli_agent.runtime.agent_loop import _assign_tool_call_ids
 from cli_agent.runtime.skills import ACTIVATE_SKILL, SKILL_TOOL_NAMES
 from cli_agent.security.mcp_limits import await_mcp_operation
 from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments
+from cli_agent.security.tool_arguments import parse_tool_arguments
+from cli_agent.security.audit import record_security_event
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS
@@ -128,7 +130,7 @@ def _planning_tools(agent: Any) -> list[dict[str, Any]]:
     return tools
 
 
-def _planning_system_prompt(agent: Any, tools: list[dict[str, Any]]) -> str:
+async def _planning_system_prompt(agent: Any, tools: list[dict[str, Any]]) -> str:
     parts = [PLANNING_PROMPT]
     if getattr(agent, "vision_enabled", False):
         from cli_agent.models.image_input import IMAGE_INPUT_RULE
@@ -141,9 +143,10 @@ def _planning_system_prompt(agent: Any, tools: list[dict[str, Any]]) -> str:
         )
     manager = getattr(agent, "_skills", None)
     if manager is not None:
+        from cli_agent.native.skill_snapshots import render_active_skills
         section = manager.prompt_section(
             can_activate=any(t["function"]["name"] == ACTIVATE_SKILL for t in tools),
-            can_execute_scripts=False,
+            can_execute_scripts=False, rendered_skills=await render_active_skills(manager.active),
         )
         if section:
             parts.append(section)
@@ -206,13 +209,15 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
     status = "error"
     question = None
     try:
-        raw = function.get("arguments") or {}
+        raw = function.get("arguments")
         recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
         if recorder is not None:
             recorder(call_id, raw)
-        args = json.loads(raw) if isinstance(raw, str) else raw
-        if not isinstance(args, dict):
-            raise ValueError("Arguments must be an object.")
+        try:
+            args = parse_tool_arguments(raw)
+        except ValueError:
+            record_security_event(agent, "tool_rejected", "invalid_arguments")
+            raise
         error = validate_mcp_tool_arguments(
             tool_name=name, schema=offered[name]["function"]["parameters"], arguments=args,
         )
@@ -272,7 +277,6 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
     agent._planning_active = True
     budget = getattr(agent, "max_planning_tool_calls", DEFAULT_MAX_PLANNING_TOOL_CALLS)
     messages: list[dict[str, Any]] = [{"role": "system", "content": PLANNING_PROMPT}]
-    invalid_final = 0
     try:
         from cli_agent.runtime.image_extraction import text_history
         messages.extend(messages_for_model(text_history(agent.history)))
@@ -288,49 +292,76 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
                 + json.dumps(evidence.model_snapshot(), ensure_ascii=False)})
         from cli_agent.models.image_input import user_message
         messages.append(user_message(prompt))
-        # At most budget research rounds plus two finalization attempts,
-        # including malformed selections and hallucinated tool calls.
-        for _ in range(budget + 3):
-            tools = _planning_tools(agent) if run["tool_calls"] < budget else []
-            messages[0]["content"] = _planning_system_prompt(agent, tools)
-            if not tools:
-                messages[0]["content"] += "\nNo preparation tools are available. Finalize the plan now."
-            message = await _planning_chat(agent, messages, tools, run)
-            messages.append(message)
-            calls = message.get("tool_calls") or []
-            if not isinstance(calls, list) or not all(isinstance(call, dict) for call in calls):
-                raise ValueError("Invalid preparation tool calls.")
-            if calls:
+        # Native graph owns model iteration, tool dispatch and output retries.
+        from cli_agent.native.runtime import ProjectedModel, ProductToolset
+        from pydantic_ai import ModelRetry
+        from cli_agent.native.factory import AgentFactory
+        from pydantic_ai.usage import UsageLimits
+
+        class PreparationPhase:
+            phase = "planning"
+
+            def __init__(self):
+                self.agent = agent
+                self.offered = []
+                self.pending = {}
+                self.invalid_final = 0
+
+            def get_tools(self):
+                return _planning_tools(agent) if run["tool_calls"] < budget else []
+
+            async def request(self, tools):
+                messages[0]["content"] = await _planning_system_prompt(agent, tools)
+                if not tools:
+                    messages[0]["content"] += "\nNo preparation tools are available. Finalize the plan now."
+                message = await _planning_chat(agent, messages, tools, run)
+                messages.append(message)
+                self.pending = {}
                 offered = {t["function"]["name"]: t for t in tools}
-                for call in calls:
+                for call in message.get("tool_calls") or []:
                     name = (call.get("function") or {}).get("name")
-                    if run["tool_calls"] >= budget or not tools:
-                        content = json.dumps({"status": "limit_reached",
-                                              "reason": "Finalize the plan without further tools."})
+                    if name not in offered or run["tool_calls"] >= budget:
+                        messages.append({"role": "tool", "tool_call_id": call["id"],
+                                         "content": json.dumps({"status": "limit_reached" if run["tool_calls"] >= budget else "error",
+                                                                "reason": "Tool not offered in planning or budget reached."})})
                     else:
                         run["tool_calls"] += 1
-                        content = await _execute_planning_tool(agent, call, offered, result)
-                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
-                if not tools:
-                    invalid_final += 1
-                    if invalid_final >= 2:
-                        raise ValueError("Planning finalization repeatedly requested unavailable tools.")
-                continue
-            try:
-                result.plan = _parse_plan(message.get("content"))
-            except (TypeError, ValueError):
-                invalid_final += 1
-                if invalid_final >= 2:
-                    raise
-                # A repair is finalization-only, never a new research round.
-                run["tool_calls"] = budget
-                messages.append({"role": "user", "content":
-                    "Invalid plan JSON. Return only the specified plan object or plan:null. "
-                    "All steps must be pending. No further tools."})
-                continue
-            break
-        else:
-            raise RuntimeError("Planning round limit reached.")
+                        self.pending[call["id"]] = (call, offered)
+                return message
+
+            async def execute(self, call_id, name):
+                item = self.pending.get(call_id)
+                if item is None:
+                    return "Tool not offered in planning or budget reached."
+                call, offered = item
+                if call["function"]["name"] != name:
+                    raise RuntimeError("Native tool request does not match the authorized planning call.")
+                del self.pending[call_id]
+                content = await _execute_planning_tool(agent, call, offered, result)
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+                return content
+
+            def validate(self, output):
+                try:
+                    result.plan = _parse_plan(output)
+                except (TypeError, ValueError) as exc:
+                    self.invalid_final += 1
+                    if self.invalid_final >= 2:
+                        raise
+                    run["tool_calls"] = budget
+                    messages.append({"role": "user", "content":
+                        "Invalid plan JSON. Return only the specified plan object or plan:null. "
+                        "All steps must be pending. No further tools."})
+                    raise ModelRetry("Invalid plan JSON.") from exc
+                return output
+
+        preparation = PreparationPhase()
+        native = AgentFactory(ProjectedModel(preparation)).create(
+            instructions="", deps_type=object, toolsets=[ProductToolset(preparation)],
+            retries=2, end_strategy="exhaustive", max_tool_concurrency=1)
+        native.output_validator(preparation.validate)
+        await native.run("Prepare the authorized task.",
+                         usage_limits=UsageLimits(request_limit=budget + 3))
     except Exception as exc:
         result.status = "failed"
         run["error_type"] = type(exc).__name__

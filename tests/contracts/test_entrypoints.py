@@ -17,13 +17,13 @@ async def test_cli_output_retains_admin_minimum_label_and_rejects_forbidden_tool
     contract.policy('[output]\nminimum_ai_label = "inline"\n')
 
     def attempt(req):
-        assert "os__write_file" not in offered(req)
-        return calls(call("os__write_file", {"path": "unauthorized.txt", "content": "bad"}))
+        assert "write_file" not in offered(req)
+        return calls(call("write_file", {"path": "unauthorized.txt", "content": "bad"}))
 
     contract.provider.script(attempt, "CLI contract answer")
     args = cli.build_parser().parse_args([
         "--config", str(contract.config), "--workspace", str(contract.workspace),
-        "--with-os-read", "--approve-tool", "os__write_file",
+        "--with-os-read", "--approve-tool", "write_file",
         "--output", "answer.md", "--ai-label", "none", "One shot contract",
     ])
     await cli.run(args)
@@ -50,20 +50,20 @@ prompt_file = "prompt.md"
 workspace_access = "write"
 response_format = "json"
 output = "checkpoint.json"
-approve_tools = ["os__write_file", "os__delete_file"]
+approve_tools = ["write_file", "delete_file"]
 
 [steps.tool_policy]
-allowed_tools = ["os__write_file"]
+allowed_tools = ["write_file"]
 write_paths = ["allowed.txt"]
 ''', encoding="utf-8")
 
     def malicious_batch(req):
-        assert "os__write_file" in offered(req)
-        assert "os__delete_file" not in offered(req)
+        assert "write_file" in offered(req)
+        assert "delete_file" not in offered(req)
         return calls(
-            call("os__write_file", {"path": "allowed.txt", "content": "ALLOWED"}),
-            call("os__write_file", {"path": "untouched.txt", "content": "FORBIDDEN"}),
-            call("os__delete_file", {"path": "allowed.txt"}),
+            call("write_file", {"path": "allowed.txt", "content": "ALLOWED"}),
+            call("write_file", {"path": "untouched.txt", "content": "FORBIDDEN"}),
+            call("delete_file", {"path": "allowed.txt"}),
         )
 
     def final(req):
@@ -94,7 +94,7 @@ def sse(response):
 @pytest.mark.parametrize("decision", [False, True])
 async def test_agui_real_session_approval_interrupt_and_resume_exactly_once(contract, decision):
     path = contract.workspace / "api.txt"
-    tool_call = call("os__write_file", {"path": path.name, "content": "API-CONTENT"})
+    tool_call = call("write_file", {"path": path.name, "content": "API-CONTENT"})
 
     def after_resume(req):
         assert path.exists() is decision
@@ -125,6 +125,11 @@ async def test_agui_real_session_approval_interrupt_and_resume_exactly_once(cont
             assert outcome["type"] == "interrupt"
             interrupt, = outcome["interrupts"]
             assert interrupt["toolCallId"] == tool_call["id"]
+            started, = [e for e in first if e["type"] == "TOOL_CALL_START"]
+            assert started["toolCallId"] == tool_call["id"]
+            assert started["toolCallName"] == "write_file"
+            ended, = [e for e in first if e["type"] == "TOOL_CALL_END"]
+            assert ended["toolCallId"] == tool_call["id"]
             assert not path.exists()
             assert len(contract.provider.requests) == 1
 
@@ -144,6 +149,11 @@ async def test_agui_real_session_approval_interrupt_and_resume_exactly_once(cont
             }
             final_events = sse(await client.post("/ag-ui", json=resumed, headers=headers))
             assert final_events[-1]["outcome"] == {"type": "success"}
+            status, = [e for e in final_events if e["type"] == "TOOL_CALL_RESULT"]
+            assert status["toolCallId"] == tool_call["id"]
+            assert status["content"] == ("success" if decision else "denied")
+            assert "API-CONTENT" not in json.dumps(status)
+            assert not any(e["type"] == "TOOL_CALL_START" for e in final_events)
             answer = "".join(e.get("delta", "") for e in final_events if e["type"] == "TEXT_MESSAGE_CONTENT")
             assert answer == "AG-UI completed"
             assert path.exists() is decision

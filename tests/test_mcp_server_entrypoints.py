@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import sys
 from types import SimpleNamespace
 
@@ -174,6 +176,7 @@ def _workspace_stub(calls):
         search_text=lambda path, text, max_results=50: calls.append(("search", path, text, max_results)) or "matches",
         find_files=lambda path, pattern, max_results=100: calls.append(("find", path, pattern, max_results)) or "files",
         file_info=lambda path: calls.append(("info", path)) or "metadata",
+        calls=calls,
         write_file=lambda path, content: calls.append(("write", path, content)) or "written",
         delete_file=lambda path: calls.append(("delete", path)) or "deleted",
         make_directory=lambda path: calls.append(("mkdir", path)) or "created",
@@ -182,20 +185,42 @@ def _workspace_stub(calls):
     )
 
 
+class _NativeWorkspaceStub:
+    def __init__(self, workspace):
+        self.workspace = workspace
+
+    async def list_directory(self, path):
+        return self.workspace.list_files(path)
+
+    async def read_file(self, path, offset, limit):
+        return self.workspace.read_file(path, start_line=offset, end_line=None if limit is None else offset + limit - 1)
+
+    async def edit_file(self, path, old_text, new_text):
+        self.workspace.calls.append(("edit", path, old_text, new_text))
+        return "edited"
+
+    async def write_file(self, path, content):
+        return self.workspace.write_file(path, content)
+
+    async def create_directory(self, path):
+        return self.workspace.make_directory(path)
+
+
 def test_os_create_server_read_only_registers_only_read_tools(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(os_mcp_server, "FastMCP", FakeFastMCP)
+    monkeypatch.setattr(os_mcp_server, "SecureFileSystem", _NativeWorkspaceStub)
     config = McpServerConfig(name="os", config={"allow_write_files": False})
 
     server = os_mcp_server.create_server(_workspace_stub(calls), config)
 
     assert server.name == "Workspace OS Operations"
-    assert set(server.tools) == {"list_files", "read_file", "search_text", "find_files", "file_info"}
-    assert server.tools["list_files"](".") == "listed"
-    assert server.tools["read_file"]("README.md") == "contents"
+    assert set(server.tools) == {"list_directory", "read_file", "read_document", "search_text", "find_workspace_files", "workspace_file_info"}
+    assert asyncio.run(server.tools["list_directory"](".")) == "listed"
+    assert server.tools["read_document"]("README.md") == "contents"
     assert server.tools["search_text"]("src", "needle", 12) == "matches"
-    assert server.tools["find_files"](".", "*.py", 15) == "files"
-    assert server.tools["file_info"]("README.md") == "metadata"
+    assert server.tools["find_workspace_files"](".", "*.py", 15) == "files"
+    assert server.tools["workspace_file_info"]("README.md") == "metadata"
     assert calls == [
         ("list", "."),
         ("read", "README.md", None, None, None, None),
@@ -211,8 +236,9 @@ def test_os_read_file_contract_and_pdf_description(monkeypatch) -> None:
 
     calls = []
     monkeypatch.setattr(os_mcp_server, "FastMCP", FakeFastMCP)
+    monkeypatch.setattr(os_mcp_server, "SecureFileSystem", _NativeWorkspaceStub)
     server = os_mcp_server.create_server(_workspace_stub(calls), McpServerConfig(name="os"))
-    read_file = server.tools["read_file"]
+    read_file = server.tools["read_document"]
     assert list(inspect.signature(read_file).parameters) == [
         "path",
         "start_line",
@@ -243,29 +269,34 @@ def test_os_read_file_contract_and_pdf_description(monkeypatch) -> None:
 def test_os_create_server_write_mode_registers_and_delegates_write_tools(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(os_mcp_server, "FastMCP", FakeFastMCP)
+    monkeypatch.setattr(os_mcp_server, "SecureFileSystem", _NativeWorkspaceStub)
     config = McpServerConfig(name="os", config={"allow_write_files": True})
 
     server = os_mcp_server.create_server(_workspace_stub(calls), config)
 
     assert set(server.tools) == {
-        "list_files",
+        "list_directory",
         "read_file",
+        "read_document",
         "search_text",
-        "find_files",
-        "file_info",
+        "find_workspace_files",
+        "workspace_file_info",
         "write_file",
+        "edit_file",
         "delete_file",
-        "make_directory",
+        "create_directory",
         "copy_file",
         "move_file",
     }
-    assert server.tools["write_file"]("a.txt", "hello") == "written"
+    assert asyncio.run(server.tools["write_file"]("a.txt", "hello")) == "written"
+    assert asyncio.run(server.tools["edit_file"]("a.txt", "hello", "world")) == "edited"
     assert server.tools["delete_file"]("a.txt") == "deleted"
-    assert server.tools["make_directory"]("folder") == "created"
+    assert asyncio.run(server.tools["create_directory"]("folder")) == "created"
     assert server.tools["copy_file"]("src.txt", "dst.txt") == "copied"
     assert server.tools["move_file"]("old.txt", "new.txt") == "moved"
     assert calls == [
         ("write", "a.txt", "hello"),
+        ("edit", "a.txt", "hello", "world"),
         ("delete", "a.txt"),
         ("mkdir", "folder"),
         ("copy", "src.txt", "dst.txt"),

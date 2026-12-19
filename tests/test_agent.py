@@ -11,7 +11,7 @@ from cli_agent.runtime.agent import CliAgent
 from cli_agent.settings.config import McpServerConfig
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def test_messages_for_model_strips_only_message_envelope_meta() -> None:
@@ -68,14 +68,14 @@ class FakeSession:
 
 
 def make_agent(tmp_path: Path, *, mcp_policy: McpPolicy | None = None) -> CliAgent:
-    return CliAgent(tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"), (), mcp_policy=mcp_policy)
+    return CliAgent(tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None), (), mcp_policy=mcp_policy)
 
 
 def test_stdio_resolves_all_runtime_placeholders(tmp_path: Path) -> None:
     config_file = tmp_path / "config.toml"
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         config_file=config_file,
     )
@@ -335,9 +335,9 @@ def test_built_in_os_approval_depends_on_write_capability(tmp_path: Path) -> Non
     agent = make_agent(tmp_path)
     read_only = McpServerConfig(name="os", built_in=True)
     writable = McpServerConfig(name="os", built_in=True, config={"allow_write_files": True})
-    assert agent._requires_approval(read_only, "read_file", "os__read_file") is False
-    assert agent._requires_approval(read_only, "write_file", "os__write_file") is False
-    assert agent._requires_approval(writable, "write_file", "os__write_file") is True
+    assert agent._requires_approval(read_only, "read_file", "read_document") is False
+    assert agent._requires_approval(read_only, "write_file", "write_file") is False
+    assert agent._requires_approval(writable, "write_file", "write_file") is True
 
 
 def test_built_in_data_analysis_never_requires_write_approval(tmp_path: Path) -> None:
@@ -381,7 +381,7 @@ def test_admin_auto_approval_cannot_bypass_built_in_write_approval(tmp_path: Pat
     )
     agent = make_agent(tmp_path, mcp_policy=policy)
     writable = McpServerConfig(name="os", command="unused", built_in=True, config={"allow_write_files": True})
-    assert agent._requires_approval(writable, "write_file", "os__write_file") is True
+    assert agent._requires_approval(writable, "write_file", "write_file") is True
 
 
 def test_external_stdio_server_is_blocked_without_admin_profile(tmp_path: Path) -> None:
@@ -771,7 +771,7 @@ def test_stdio_literal_args_bypass_runtime_placeholder_expansion(
     )
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         config_file=tmp_path / "config.toml",
     )
@@ -828,7 +828,7 @@ def test_stdio_literal_args_bypass_runtime_placeholder_expansion(
 def test_json_response_format_adds_german_system_instruction(tmp_path: Path) -> None:
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         response_format="json",
     )
@@ -850,7 +850,7 @@ def test_agent_rejects_unknown_response_format(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="response_format"):
         CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             response_format="yaml",
         )
@@ -1097,14 +1097,14 @@ def test_system_prompt_with_os_tool_includes_workspace_rule(
 ) -> None:
     agent = make_agent(tmp_path)
     agent._server_tools = {
-        "os": [{"function": {"name": "os__read_file"}}],
+        "os": [{"function": {"name": "read_document"}}],
     }
     agent._active_servers = {"os"}
 
     prompt = agent._build_system_prompt()
 
     assert "Use the provided MCP tools" in prompt
-    assert "os__read_file" in prompt
+    assert "read_document" in prompt
     assert "project workspace" in prompt
     assert "workspace tools" in prompt
     assert "never use absolute" in prompt

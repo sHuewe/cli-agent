@@ -463,7 +463,7 @@ class SkillManager:
         return result
 
     def prompt_section(self, *, can_activate: bool, can_execute_scripts: bool = False,
-                       source_state=None) -> str:
+                       source_state=None, rendered_skills=None) -> str:
         can_activate = can_activate and self.automatic_activation
         if not self.catalog or (not can_activate and not self.active):
             return ""
@@ -485,7 +485,7 @@ class SkillManager:
                                       ensure_ascii=False))
         if self.active:
             parts.append("Active skill instructions (resource paths are relative to the named skill):\n"
-                         + json.dumps(self.active, ensure_ascii=False))
+                         + json.dumps(self.active if rendered_skills is None else rendered_skills, ensure_ascii=False))
             preloaded = {name: self._preloaded_resources[name] for name in self.active
                          if name in self._preloaded_resources}
             if preloaded:

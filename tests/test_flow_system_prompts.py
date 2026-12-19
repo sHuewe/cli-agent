@@ -11,7 +11,7 @@ import cli_agent.workflows.flow as flow_module
 from cli_agent.workflows.flow import load_flow, run_flow, validate_flow
 from cli_agent.platform.execution import _resolve_base_system_prompt
 from cli_agent.runtime.agent import BASE_SYSTEM_PROMPT, CliAgent
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def write(root, name, text):
@@ -78,7 +78,7 @@ def test_base_resolution_fallback_append_replace_and_runtime_rules(tmp_path):
     assert _resolve_base_system_prompt(tmp_path, None, None, (("append", "Extra"),)) == BASE_SYSTEM_PROMPT + "\n\nExtra"
     assert _resolve_base_system_prompt(tmp_path, "system.md", None, (("append", "Extra"),)) == "Project base\n\nExtra"
     base = _resolve_base_system_prompt(tmp_path, "missing.md", None, (("replace", "Custom"), ("append", "Review")))
-    agent = CliAgent(tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"), (),
+    agent = CliAgent(tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None), (),
                      system_prompt=base, response_format="json", output_schema={"type":"object"})
     prompt = agent._build_system_prompt()
     assert prompt.startswith("Custom\n\nReview")

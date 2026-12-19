@@ -10,6 +10,8 @@
 
 **Einsatzzweck und Abgrenzung:** [docs/einsatzprofil-und-abgrenzung.md](docs/einsatzprofil-und-abgrenzung.md) beschreibt das bewusst begrenzte Capability-Modell von `cli-agent` und ordnet es gegenüber bekannten Open-Source-Agenten ein.
 
+**Architektur ab v1.2.0:** Die [Pydantic-AI-Komponentenübersicht mit detaillierten Datenflussdiagrammen](docs/pydantic-ai-integration.md) zeigt, welche nativen Komponenten eingesetzt und welche Sicherheitsprüfungen durch cli-agent selbst durchgesetzt werden. Sie ergänzt die [Datenfluss- und Trust-Boundary-Dokumentation](docs/data-flow.md).
+
 ```text
 User -> CLI Agent -> [optional: OKF Retrieval] -> LLM <-> MCP Tools -> Antwort
 ```
@@ -343,7 +345,7 @@ Solange der neue Block nicht administrativ übernommen wurde, greift die bestehe
 Für vertrauenswürdige Automatisierung kann ein exakter exponierter Toolname mit `--approve-tool` für genau diesen Prozesslauf vorab freigegeben werden:
 
 ```powershell
-cli-agent --with-os-write --approve-tool os__write_file "Schreibe test.txt mit dem Inhalt Hallo"
+cli-agent --with-os-write --approve-tool write_file "Schreibe test.txt mit dem Inhalt Hallo"
 ```
 
 Mehrere Tools werden jeweils explizit angegeben:
@@ -601,7 +603,7 @@ foreach = "steps.discover.output.items"
 output = "result/${item.id}.md"
 overwrite_output = true
 workspace_access = "write"
-approve_tools = ["os__write_file"]
+approve_tools = ["write_file"]
 
 [steps.vars]
 id = "${item.id}"

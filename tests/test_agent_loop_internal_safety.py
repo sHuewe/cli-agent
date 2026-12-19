@@ -8,12 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli_agent.runtime import agent_loop
+from cli_agent.runtime import agent_loop, product_phase
+from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.evidence_state import EvidenceState
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME, PLAN_TOOL_NAME
-from cli_agent.state.sub_runs import START_SUB_RUN
-from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
+from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
+from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
 
 
 class Model:
@@ -53,9 +54,11 @@ async def run_internal(calls, *, monkeypatch=None):
         _dump_context=lambda *a, **k: None,
         _dump_value=lambda *a, **k: None,
     )
+    agent._append_tool_error = ConversationMixin._append_tool_error.__get__(agent)
+    agent._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(agent)
     messages = [{"role": "system", "content": "Rules"}]
     output = await agent_loop.run_model_loop(
-        agent, messages=messages, tools=evidence.tool_definitions(),
+        agent, messages=messages, tools=[*evidence.tool_definitions(), sub_run_tool(agent), PUBLISH_TOOL],
         routes={}, enabled_server_names=None, max_tool_calls=10, phase="main",
     )
     return output, agent, messages, events, model
@@ -101,7 +104,7 @@ async def test_bad_subrun_call_reports_failure_without_running_mcp(monkeypatch):
     async def fake_subrun(*args, **kwargs):
         invoked.append((args, kwargs))
         raise ValueError("No valid evidence IDs")
-    monkeypatch.setattr(agent_loop, "execute_sub_run", fake_subrun)
+    monkeypatch.setattr(product_phase, "execute_sub_run", fake_subrun)
     output, agent, messages, events, model = await run_internal([
         call(START_SUB_RUN, {"task": "Find evidence", "skills": []}, "subrun-1"),
     ])
@@ -117,7 +120,7 @@ async def test_bad_subrun_call_reports_failure_without_running_mcp(monkeypatch):
 async def test_publish_validation_rejects_partial_arguments_without_side_effect(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("register_artifact called with incomplete arguments")
-    monkeypatch.setattr(agent_loop, "register_artifact", unexpected)
+    monkeypatch.setattr(product_phase, "register_artifact", unexpected)
     output, agent, messages, events, model = await run_internal([
         call(PUBLISH_TOOL_NAME, {"path": "data/result.json"}, "publish-1"),
     ])
@@ -131,7 +134,7 @@ async def test_publish_validation_rejects_partial_arguments_without_side_effect(
 async def test_mixed_internal_batch_reports_events_for_each_call(monkeypatch):
     async def fake_subrun(*args, **kwargs):
         return {"status": "partial", "evidence_ids": [], "summary": "No evidence"}
-    monkeypatch.setattr(agent_loop, "execute_sub_run", fake_subrun)
+    monkeypatch.setattr(product_phase, "execute_sub_run", fake_subrun)
     output, agent, messages, events, model = await run_internal([
         call(PLAN_TOOL_NAME, {
             "goal": "Study readings",
@@ -150,3 +153,25 @@ async def test_mixed_internal_batch_reports_events_for_each_call(monkeypatch):
         "tool_started", "tool_finished",
     ]
     assert events[-1][1]["status"] == "error"
+
+
+
+@pytest.mark.asyncio
+async def test_malformed_internal_calls_never_reach_effect_dispatch(monkeypatch):
+    attempted = []
+
+    async def forbidden_dispatch(*args, **kwargs):
+        attempted.append(kwargs)
+        raise AssertionError("Invalid calls must not reach effect dispatch")
+
+    monkeypatch.setattr("cli_agent.native.runtime.dispatch_batch", forbidden_dispatch)
+    output, agent, _, events, model = await run_internal([
+        call(PLAN_TOOL_NAME, None, "plan-invalid"),
+        call(START_SUB_RUN, [], "sub-invalid"),
+        call(PUBLISH_TOOL_NAME, False, "pub-invalid"),
+    ])
+    assert output == "Finished"
+    assert agent._evidence_state.plan is None
+    assert not attempted and not events
+    errors = [message["content"] for message in model.seen[1] if message.get("role") == "tool"]
+    assert len(errors) == 3 and all("JSON object" in error for error in errors)

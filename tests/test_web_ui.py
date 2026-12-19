@@ -18,7 +18,7 @@ def test_web_ui_flag_is_optional_and_defaults_off() -> None:
 def test_web_ui_approval_fails_closed_without_browser() -> None:
     broker = web_ui.WebUiApprovalBroker()
     result = asyncio.run(
-        broker.approve_tool_call("os__write_file", {"path": "test.txt"})
+        broker.approve_tool_call("write_file", {"path": "test.txt"})
     )
     assert result is False
 
@@ -38,7 +38,7 @@ def test_web_ui_approval_round_trip(decision, expected) -> None:
         broker.attach(sender)
         task = asyncio.create_task(
             broker.approve_tool_call(
-                "os__write_file",
+                "write_file",
                 {"path": "test.txt", "content": "hello"},
             )
         )
@@ -47,7 +47,7 @@ def test_web_ui_approval_round_trip(decision, expected) -> None:
 
         request = sent[0]
         assert request["type"] == "approval_required"
-        assert request["tool"] == "os__write_file"
+        assert request["tool"] == "write_file"
         assert "test.txt" in request["arguments"]
         assert broker.resolve(request["id"], decision) is True
         return await task
@@ -276,7 +276,7 @@ def test_write_diff_preview_and_changed_file_rejection(tmp_path):
         broker.attach(sender)
         task = asyncio.create_task(
             broker.approve_tool_call(
-                "os__write_file",
+                "write_file",
                 {"path": "a.properties", "content": "color=blau\n"},
             )
         )
@@ -304,7 +304,7 @@ def test_write_diff_cannot_read_protected_or_external_paths(tmp_path):
     broker = web_ui.WebUiApprovalBroker(workspace=workspace)
     for path in ("private.txt", "../outside.txt"):
         preview, snapshot = broker._write_preview(
-            "os__write_file", {"path": path, "content": "new"}
+            "write_file", {"path": path, "content": "new"}
         )
         assert snapshot is None
         assert "diff_error" in preview
@@ -346,7 +346,7 @@ def test_write_diff_ignores_existing_line_ending_style(tmp_path, newline):
         f"line{i if i != 800 else 'changed'}\n" for i in range(1500)
     )
     preview, snapshot = broker._write_preview(
-        "os__write_file", {"path": "file.txt", "content": proposal}
+        "write_file", {"path": "file.txt", "content": proposal}
     )
     assert snapshot is not None
     assert "diff_error" not in preview
@@ -367,7 +367,7 @@ def test_write_diff_escapes_unicode_controls_in_paths_and_content(tmp_path):
         )
     )
     preview, snapshot = broker._write_preview(
-        "os__write_file",
+        "write_file",
         {"path": filename, "content": "new\u202evalue\u200d"},
     )
     assert snapshot is not None
@@ -397,7 +397,7 @@ def test_write_diff_marks_unterminated_lines(tmp_path, before, after, removed, a
         )
     )
     preview, snapshot = broker._write_preview(
-        "os__write_file", {"path": "file.txt", "content": after}
+        "write_file", {"path": "file.txt", "content": after}
     )
     assert snapshot is not None
     assert removed in preview["diff"]
@@ -415,7 +415,7 @@ def test_write_preview_limits_reads_before_open(tmp_path, monkeypatch):
     )
     broker = web_ui.WebUiApprovalBroker(workspace=workspace)
     preview, snapshot = broker._write_preview(
-        "os__write_file", {"path": "large.txt", "content": "short"}
+        "write_file", {"path": "large.txt", "content": "short"}
     )
     assert snapshot is None
     assert "zu groß" in preview["diff_error"]
@@ -446,7 +446,7 @@ def test_write_preview_rejects_symlink_swap_before_open(tmp_path, monkeypatch):
 
     monkeypatch.setattr(web_ui, "_open_preview_file", swap_and_open)
     preview, snapshot = web_ui.WebUiApprovalBroker(workspace=workspace)._write_preview(
-        "os__write_file", {"path": "a.txt", "content": "new"}
+        "write_file", {"path": "a.txt", "content": "new"}
     )
     assert snapshot is None
     assert "sensitive" not in str(preview)
@@ -473,7 +473,7 @@ def test_write_preview_rejects_file_growth_on_confirm(tmp_path):
         broker.attach(sender)
         task = asyncio.create_task(
             broker.approve_tool_call(
-                "os__write_file", {"path": "a.txt", "content": "changed"}
+                "write_file", {"path": "a.txt", "content": "changed"}
             )
         )
         while not messages:
@@ -507,7 +507,7 @@ def test_blocked_write_approval_can_be_dismissed_without_authorizing(tmp_path, d
         broker.attach(sender)
         task = asyncio.create_task(
             broker.approve_tool_call(
-                "os__write_file", {"path": "huge.txt", "content": "changed"}
+                "write_file", {"path": "huge.txt", "content": "changed"}
             )
         )
         while not messages:
@@ -549,7 +549,7 @@ def test_write_preview_fails_closed_when_inode_unavailable(tmp_path, monkeypatch
         patch.setattr(web_ui.os, "fstat", unavailable_id)
         preview, snapshot = web_ui.WebUiApprovalBroker(
             workspace=workspace
-        )._write_preview("os__write_file", {
+        )._write_preview("write_file", {
             "path": "safe.txt", "content": "replacement"
         })
     assert snapshot is None
@@ -1022,3 +1022,59 @@ def test_default_icon_inner_shape_scales_with_enlarged_header():
     assert "transform: rotate(-14deg);" in block
     # Custom image icons still suppress the CSS shape.
     assert ".app-icon-custom::after { content: none; }" in css
+
+
+def test_native_edit_preview_requires_unique_match_and_rechecks_snapshot(tmp_path):
+    from cli_agent.platform.os_operations import Workspace, WorkspaceOptions
+
+    target = tmp_path / "edit.txt"
+    target.write_bytes(b"old\r\nnext\r\n")
+    workspace = Workspace.from_directory(tmp_path, WorkspaceOptions(writable=True))
+    broker = web_ui.WebUiApprovalBroker(workspace=workspace)
+    assert broker._write_preview("edit_file", {"path": "edit.txt", "old_text": "missing", "new_text": "x"})[1] is None
+    assert broker._write_preview("edit_file", {"path": "edit.txt", "old_text": "", "new_text": "x"})[1] is None
+
+    async def run():
+        messages = []
+
+        async def sender(payload):
+            messages.append(payload)
+
+        broker.attach(sender)
+        task = asyncio.create_task(broker.approve_tool_call(
+            "edit_file", {"path": "edit.txt", "old_text": "old\r\n", "new_text": "new\r\n"}))
+        while not messages:
+            await asyncio.sleep(0)
+        assert not messages[0]["diff_blocked"]
+        assert "-old\n" in messages[0]["diff"] and "+new\n" in messages[0]["diff"]
+        target.write_text("changed after preview")
+        assert broker.resolve(messages[0]["id"], "yes")
+        return await task
+
+    assert asyncio.run(run()) is False
+
+
+def test_native_edit_unrenderable_preview_blocks_approval(tmp_path):
+    from cli_agent.platform.os_operations import Workspace, WorkspaceOptions
+
+    target = tmp_path / "edit.txt"
+    target.write_bytes(b"old\nold\n")
+    workspace = Workspace.from_directory(tmp_path, WorkspaceOptions(writable=True))
+    broker = web_ui.WebUiApprovalBroker(workspace=workspace)
+
+    async def run():
+        messages = []
+
+        async def sender(payload):
+            messages.append(payload)
+
+        broker.attach(sender)
+        task = asyncio.create_task(broker.approve_tool_call(
+            "edit_file", {"path": "edit.txt", "old_text": "old", "new_text": "new"}))
+        while not messages:
+            await asyncio.sleep(0)
+        assert messages[0]["diff_blocked"]
+        assert broker.resolve(messages[0]["id"], "yes")
+        return await task
+
+    assert asyncio.run(run()) is False

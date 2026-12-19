@@ -246,13 +246,13 @@ def test_build_preapproval_callback_matches_exact_tool_name() -> None:
         return False
 
     callback = build_preapproval_callback(
-        ["os__write_file"],
+        ["write_file"],
         fallback=fallback,
     )
 
-    assert asyncio.run(callback("os__write_file", {"path": "a.txt"})) is True
-    assert asyncio.run(callback("os__write_file_extra", {})) is False
-    assert fallback_calls == [("os__write_file_extra", {})]
+    assert asyncio.run(callback("write_file", {"path": "a.txt"})) is True
+    assert asyncio.run(callback("write_file_extra", {})) is False
+    assert fallback_calls == [("write_file_extra", {})]
 
 
 

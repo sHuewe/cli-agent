@@ -30,7 +30,7 @@ With `--with-os-read`, only built-in read-only tools are available and no intera
 
 With `--with-os-write`, mutating tools are also registered and require explicit user approval by default. An exact tool may be approved for the current session or preapproved for the current process using `--approve-tool <exposed_name>`. Administrative auto-approvals for external MCPs cannot bypass built-in write approval.
 
-For built-in `os__write_file`, the Web UI approval dialog additionally shows a bounded unified diff before approval. Changes that are too large, undecodable or impossible to render cannot be approved through that dialog. Approval is rejected if the target file changes while the preview is displayed. Snapshot verification occurs on confirmation, not atomically during the write; external concurrent file modifications in the subsequent window cannot be completely excluded. Session-scoped and preapproved calls bypass the dialog.
+For built-in `write_file` and `edit_file`, the Web UI approval dialog additionally shows a bounded unified diff before approval. Changes that are too large, undecodable or impossible to render cannot be approved through that dialog. Approval is rejected if the target file changes while the preview is displayed. Snapshot verification occurs on confirmation, not atomically during the write; external concurrent file modifications in the subsequent window cannot be completely excluded. Session-scoped and preapproved calls bypass the dialog.
 
 The approval dialog shows a bounded preview of tool arguments. Server-provided argument names are not treated as trusted redaction policy: even names such as `token`, `password`, `authorization` and `api_key` do **not** hide the value to be sent. This lets users see the actual data leaving the host. Long strings and large collections are still limited/truncated. For `write_file`, the preview may include part of the content being written; treat the dialog as a potentially confidential local display.
 
@@ -42,17 +42,19 @@ Always available:
 
 | Tool | Purpose |
 | --- | --- |
-| `list_files(path)` | List immediate files and directories under a relative workspace path. |
-| `read_file(path, start_line=None, end_line=None, start_page=None, end_page=None)` | Read supported UTF-8/ISO-8859-1 text or extract PDF text with page markers. Inclusive one-based line ranges are optional for text. Returns `str`. |
+| `list_directory(path)` | List immediate files and directories under a relative workspace path. |
+| `read_file(path, offset=1, limit=None)` | Harness bounded UTF-8 reader, numbered lines starting at a 1-based offset. |
+| `read_document(path, start_line=None, end_line=None, start_page=None, end_page=None)` | Read supported UTF-8/ISO-8859-1 text or extract PDF text with page markers. Inclusive one-based line ranges are optional for text. Returns `str`. |
 | `search_text(path, text, max_results=50)` | Search recursively for literal text in permitted text files, returning at most 200 matches. |
 
 Available only with write access:
 
 | Tool | Purpose |
 | --- | --- |
-| `write_file(path, content)` | Create UTF-8 text or overwrite an existing text file while preserving detected UTF-8/ISO-8859-1 encoding. |
+| `write_file(path, content)` | Create UTF-8 text or overwrite an existing text file while preserving its supported encoding and line endings. |
+| `edit_file(path, old_text, new_text)` | Native exact single replacement in an authorized bounded UTF-8 text file. The old text must occur exactly once. Separate write approval and the same mutation path scope apply. |
 | `delete_file(path)` | Delete a file. |
-| `make_directory(path)` | Create a directory in the workspace. |
+| `create_directory(path)` | Create a directory in the workspace. |
 | `copy_file(path_src, path_dst)` | Copy a file inside the workspace. |
 
 ## Optional image analysis (Vision)
@@ -75,13 +77,13 @@ enabled = true
 # timeout = 300
 ```
 
-All omitted Vision model fields inherit the effective main model configuration, including CLI/SDK model overrides. The same effective Vision model is used for `os__analyze_image`, extraction of native image attachments and visual evidence validation. The Main and Planning phases receive only derived text. Both OpenAI-compatible and Ollama endpoints are supported. Changing the provider requires an explicit `vision.base_url`. The usual admin model-host allowlist, host-scoped TLS rules and credential environment-variable policy apply, including the effective instance-local admin policy configured through the SDK. The actual API key remains in the selected environment variable, not in TOML. No additional Vision-specific credential is required when the endpoint and credentials are shared.
+All omitted Vision model fields inherit the effective main model configuration, including CLI/SDK model overrides. The same effective Vision model is used for `analyze_image`, extraction of native image attachments and visual evidence validation. The Main and Planning phases receive only derived text. Both OpenAI-compatible and Ollama endpoints are supported. Changing the provider requires an explicit `vision.base_url`. The usual admin model-host allowlist, host-scoped TLS rules and credential environment-variable policy apply, including the effective instance-local admin policy configured through the SDK. The actual API key remains in the selected environment variable, not in TOML. No additional Vision-specific credential is required when the endpoint and credentials are shared.
 
 `vision.enabled = false` removes the built-in image tool and rejects native image input, even when old `VISION_*` environment variables are set. Without a `[vision]` section, the old `VISION_MODEL`, `VISION_BASE_URL`, `VISION_TIMEOUT` and `VISION_API_KEY_ENV` settings remain supported for the workspace tool only. They are deprecated; prefer the TOML configuration. A timeout override is an HTTP inactivity timeout (up to 540 seconds), not the separate outer MCP deadline. Restart sessions after changing configuration.
 
-The configured Vision model uses the shared ModelClient and returns a bounded textual answer or a sanitized error; provider response bodies and raw image data are not included in error messages.
+All workspace Vision configurations (including the deprecated environment variables and a standalone OS MCP server) use the same native Pydantic AI ModelClient and administrative transport policy. The legacy direct HTTP client is removed. Successful HTTP responses are bounded to 256,000 bytes; the tool returns a bounded textual answer or a sanitized error, never provider response bodies or raw image data.
 
-**The call always requires separate tool approval, even with `--with-os-read`.** Approving permits the image content and freely formulated question to be sent to the configured model server. Unlike `read_file`, image bytes do not enter the main agent's textual context. `--approve-tool os__analyze_image` explicitly preapproves it for the current process.
+**The call always requires separate tool approval, even with `--with-os-read`.** Approving permits the image content and freely formulated question to be sent to the configured model server. Unlike `read_file`, image bytes do not enter the main agent's textual context. `--approve-tool analyze_image` explicitly preapproves it for the current process.
 
 Only regular PNG, JPEG and WebP files up to 8,000,000 bytes are supported, not PDF. Workspace path protections, secret/credential exclusions and hardlink/symlink checks also apply. The question is bounded to 4,000 characters; the answer to 32,000 characters. Vision calls do not follow HTTP redirects or proxy environment variables. Responses are **untrusted** and may still be wrong or incomplete.
 

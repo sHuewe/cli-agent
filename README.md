@@ -48,7 +48,7 @@ architectural constraint. The managed CLI, API and Flow entry points apply
 the machine-wide policy. SDK applications have a separate host-application
 trust model.
 
-- [Runtime architecture](docs/architecture.md) and [data flows](docs/data-flow.md)
+- [Runtime architecture](docs/architecture.md), [data flows](docs/data-flow.md) and [Pydantic AI integration / component map](docs/pydantic-ai-integration.md)
 - [Declarative flows](docs/flow.md) and [Python SDK](docs/python-sdk.md)
 - [Planning and project configuration](docs/workspace-project-config.md),
   [evidence and grounding validation](docs/evidence-source-validation.md)
@@ -455,6 +455,7 @@ before enabling external services or persistent tool preapprovals.
 
 - [Architecture](docs/architecture.md)
 - [Data flows, stores and trust boundaries](docs/data-flow.md)
+- [Pydantic AI integration — core, Harness, extensions and detailed DFDs](docs/pydantic-ai-integration.md)
 - [Security control evidence map](docs/security-controls.md)
 - [Security](docs/security.md)
 - [Deployment](docs/deployment.md)

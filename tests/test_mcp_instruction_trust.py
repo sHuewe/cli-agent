@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer, load_admin_config
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 class Session:
@@ -19,7 +19,7 @@ class Session:
 def make_agent(tmp_path: Path, *, policy: McpPolicy) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         mcp_policy=policy,
     )

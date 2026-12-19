@@ -34,11 +34,11 @@ class AgUiAgent:
             # announcing tool_started. It passes the model's original ID.
             self._agui_approval_call_id = "tool-1"
             approved = await self.session.approve(
-                "os__write_file", {"path": "test.txt", "content": "content"}
+                "write_file", {"path": "test.txt", "content": "content"}
             )
             if approved:
                 await self.session.on_agent_event(
-                    "tool_started", {"call_id": "tool-1", "tool": "os__write_file"}
+                    "tool_started", {"call_id": "tool-1", "tool": "write_file"}
                 )
             await self.session.on_agent_event(
                 "tool_finished", {"call_id": "tool-1", "status": "success" if approved else "denied"}
@@ -504,7 +504,7 @@ async def test_agui_mcp_tool_events_keep_consistent_ids_and_only_safe_results():
     try:
         session._pending_tool_id = None
         await session.on_agent_event("tool_started", {
-            "call_id": "model-call", "tool": "os__read_file",
+            "call_id": "model-call", "tool": "read_document",
         })
         await session.on_agent_event("tool_finished", {
             "call_id": "model-call", "status": "success",
@@ -520,7 +520,7 @@ async def test_agui_mcp_tool_events_keep_consistent_ids_and_only_safe_results():
         run.status = "completed"
         before = len(run.events)
         await session.on_agent_event("tool_started", {
-            "call_id": "late", "tool": "os__read_file",
+            "call_id": "late", "tool": "read_document",
         })
         assert len(run.events) == before
     finally:

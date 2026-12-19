@@ -28,10 +28,10 @@ def definition(name="show_view"):
 
 
 def test_frontend_tools_validate_schema_names_bounds_and_collisions():
-    translated = normalize_frontend_tools([definition()], server_names={"os__write_file"})
+    translated = normalize_frontend_tools([definition()], server_names={"write_file"})
     assert translated["show_view"]["function"]["parameters"]["required"] == ["view"]
     with pytest.raises(ValueError, match="MCP"):
-        normalize_frontend_tools([definition("os__write_file")], server_names={"os__write_file"})
+        normalize_frontend_tools([definition("write_file")], server_names={"write_file"})
     with pytest.raises(ValueError, match="Duplicate"):
         normalize_frontend_tools([definition(), definition()], server_names=set())
     for bad in ("", "with space", "symbol!", "é", "a" * 129):
@@ -119,7 +119,7 @@ def test_frontend_results_error_and_content_part_reduction():
     with pytest.raises(ValueError, match="error must be text"):
         checked_frontend_results(messages, pending)
     tampered = completed_messages()
-    tampered[1]["toolCalls"][0]["function"]["name"] = "os__write_file"
+    tampered[1]["toolCalls"][0]["function"]["name"] = "write_file"
     with pytest.raises(ValueError, match="changed"):
         checked_frontend_results(tampered, pending)
     tampered = completed_messages()
@@ -185,7 +185,7 @@ class FrontendFakeAgent:
     def __init__(self, session):
         self.session = session
         self.history = []
-        self._tool_routes = {"os__write_file": None}
+        self._tool_routes = {"write_file": None}
         self._agui_frontend_tools = {}
         self.started = 0
         self.resume_data = []
@@ -213,7 +213,7 @@ class FrontendFakeAgent:
         return "Opened the view"
 
     def tool_states_snapshot(self):
-        return [{"name": "os__write_file", "enabled": True}]
+        return [{"name": "write_file", "enabled": True}]
 
     def reset_history(self):
         self.history.clear()
@@ -427,7 +427,7 @@ async def test_agui_client_tool_rejections_and_pending_reset():
                       "messages": [{"id": "u", "role": "user", "content": "open"}],
                       "tools": [definition()]}
             for tools in (
-                [definition("os__write_file")],
+                [definition("write_file")],
                 [definition(), definition()],
                 [{**definition(), "parameters": {"type": "invalid"}}],
             ):
@@ -448,7 +448,7 @@ async def test_agui_client_tool_rejections_and_pending_reset():
                           *source["messages"],
                           {"id": "a", "role": "assistant", "toolCalls": [
                               {"id": "call-1", "type": "function", "function": {
-                                  "name": "os__write_file", "arguments": '{"view":"energy"}',
+                                  "name": "write_file", "arguments": '{"view":"energy"}',
                               }},
                           ]},
                           {"id": "t", "role": "tool",
@@ -1195,3 +1195,40 @@ async def test_resumed_frontend_results_expose_verified_short_source_refs():
     assert agent.received[-3]["content"].startswith("[Quelle S1: show_view]")
     assert json.loads(agent.received[-2]["content"])["source_ref"] == "S2"
     assert agent.received[-1]["content"] == "ERROR: denied"
+
+
+
+@pytest.mark.asyncio
+async def test_malformed_frontend_arguments_are_rejected_without_handoff():
+    from cli_agent.runtime.agent_conversation import ConversationMixin
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, *, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "invalid", "type": "function",
+                     "function": {"name": "show_view", "arguments": ""}},
+                ]}
+            assert any("valid JSON arguments" in m.get("content", "")
+                       for m in messages if m.get("role") == "tool")
+            return {"role": "assistant", "content": "No handoff"}
+
+    class FakeAgent:
+        model_client = FakeModel()
+        logging_config = SimpleNamespace(log_model_messages=False, log_tool_calls=False)
+        _agui_frontend_tools = normalize_frontend_tools([definition()], server_names=set())
+        _append_tool_error = ConversationMixin._append_tool_error
+        _discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call
+
+        def _dump_context(self, *_args, **_kwargs): pass
+
+    agent = FakeAgent()
+    assert await run_model_loop(
+        agent, messages=[{"role": "system", "content": "trusted"}],
+        tools=list(agent._agui_frontend_tools.values()), routes={}, enabled_server_names=set(),
+        max_tool_calls=4, phase="main",
+    ) == "No handoff"

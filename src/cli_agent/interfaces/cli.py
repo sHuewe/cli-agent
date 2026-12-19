@@ -805,6 +805,9 @@ async def run(args: argparse.Namespace) -> None:
         network=admin_config.network,
         credential_rules=admin_config.model_credentials,
     )
+    # Productive cutover: validate the configured tool names and create
+    # the native session. The legacy agent below remains only for the
+    # transition path and is not the productive configuration.
     agent = WebContextCliAgent(
         workspace,
         model_client,

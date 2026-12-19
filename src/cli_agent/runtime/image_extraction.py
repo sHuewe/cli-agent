@@ -15,7 +15,7 @@ from cli_agent.models.image_input import (
     user_message,
 )
 from cli_agent.models.model_factory import create_model_client
-from cli_agent.runtime.debug_trace import traced_chat
+from cli_agent.native.isolated_phase import run_isolated_phase
 from cli_agent.platform.telemetry import span, set_attribute
 from cli_agent.models.model import RetryingModelClient, log_model_call_diagnostics
 
@@ -221,8 +221,7 @@ async def extract_images(agent: Any, parts: list[dict[str, str]], question: str,
         client = vision_client(agent)
         with span("llm.request", phase=IMAGE_EXTRACTION_PHASE,
                   model=getattr(client, "model", "unknown")) as llm_span:
-            response = await traced_chat(agent, IMAGE_EXTRACTION_PHASE, client=client,
-                                         messages=messages, tools=[])
+            response = await run_isolated_phase(agent, IMAGE_EXTRACTION_PHASE, client=client, messages=messages)
             usage = getattr(client, "last_usage", None)
             for field in ("input_tokens", "output_tokens", "total_tokens"):
                 set_attribute(llm_span, "llm." + field, getattr(usage, field, None))

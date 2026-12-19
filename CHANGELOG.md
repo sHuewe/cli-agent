@@ -4,6 +4,24 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ## [Unreleased]
 
+### Removed
+
+- Remove the obsolete direct OpenAI chat client, separate standalone workspace Vision HTTP transport and their unused message/response conversions. Deprecated Vision environment configuration uses the shared native provider, including administrative TLS/credentials and a bounded response. Keep token/context limits, retry policy, telemetry, audit and AI output labeling; share the native tool-definition projection across product toolsets and provider requests.
+
+### Added
+
+- Reusable native Pydantic AI security components in the existing distribution: protected Workspace/FileSystem capability, strict deferred batch resolver, scoped MCP tools, offline interpreter and immutable skill snapshots; verified against real native Agent runs. Add native exact edit_file with per-tool approval, Flow mutation scope and Web UI diff/snapshot review.
+- Harden the native text reader with the existing descriptor-based bounded read primitive. Record explicit equivalence decisions and residual security assumptions, add opt-in real-provider and SDK acceptance tests, and prepare (without publishing) 1.2.0rc1 metadata. See [component and release acceptance documentation](docs/v1.2.0-secure-components.md).
+
+
+- Introduce pinned Pydantic AI Core and Harness foundation.
+- Run the product Main, Planning and Knowledge phases through the native Agent graph; replace the generic legacy model/tool iteration while retaining the existing secure tool execution and trusted source backends.
+- Use native OpenAI-compatible provider requests with bounded transport, credential isolation and existing policy, timeout and usage contracts.
+- Add native runtime and provider wire-level evidence. Use native deferred tool execution, external MCP lifecycle, protected Harness FileSystem operations, snapshot-backed Harness Skills and separate tool-free image/evidence agents.
+- Replace the old Ollama chat adapter with native OllamaModel exclusively. Migrate chat/Vision base URLs to /v1; configure the actual context window in Ollama. Support provider-bound administrative credentials and forward only the authorized credential to the built-in Vision subprocess.
+- Migrate built-in OS tool names without compatibility aliases; see the [migration guide](docs/v1.2.0-migration-guide.md). Remove disconnected capability prototypes. Remaining equivalence and release gates are documented in the [integration notes](docs/v1.2.0-native-integration.md).
+
+
 Planned for v1.1.0. This release extends cli-agent from a local MCP-enabled CLI and workflow runner into a configurable, model-independent agent harness with embeddable APIs, evidence-based reasoning, isolated execution and reusable workflows. It also establishes a substantially expanded, reproducible security verification baseline.
 
 ### Added

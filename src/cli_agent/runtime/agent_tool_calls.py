@@ -35,6 +35,7 @@ from cli_agent.security.mcp_limits import (
     enforce_mcp_tool_result_limit,
 )
 from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments
+from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.security.mcp_result_artifacts import ArtifactError, ONLY_METADATA_TO_LLM_KEY
 from cli_agent.platform.os_operations import WorkspaceError
 from cli_agent.state.message_visibility import (
@@ -141,35 +142,17 @@ async def process_tool_calls(
 
         function = tool_call.get("function", {})
         exposed_name = function.get("name")
-        arguments = function.get("arguments") or {}
-        trace_event(agent, "tool.requested", phase=phase, tool=exposed_name, call_id=tool_call.get("id"), arguments=arguments)
-        if not isinstance(arguments, dict):
-            try:
-                arguments = json.loads(arguments)
-            except (TypeError, json.JSONDecodeError):
-                record_security_event(agent, "tool_rejected", "invalid_arguments")
-                tool_message = agent._append_tool_error(
-                    messages,
-                    tool_call,
-                    exposed_name,
-                    "The tool call has no valid JSON arguments.",
-                )
-                transient_rejections.append(
-                    (assistant_message, tool_call, tool_message)
-                )
-                continue
-            if not isinstance(arguments, dict):
-                record_security_event(agent, "tool_rejected", "invalid_arguments")
-                tool_message = agent._append_tool_error(
-                    messages,
-                    tool_call,
-                    exposed_name,
-                    "Tool arguments must be a JSON object.",
-                )
-                transient_rejections.append(
-                    (assistant_message, tool_call, tool_message)
-                )
-                continue
+        raw_arguments = function.get("arguments")
+        trace_event(agent, "tool.requested", phase=phase, tool=exposed_name, call_id=tool_call.get("id"), arguments=raw_arguments)
+        try:
+            arguments = parse_tool_arguments(raw_arguments)
+        except ValueError as exc:
+            record_security_event(agent, "tool_rejected", "invalid_arguments")
+            tool_message = agent._append_tool_error(
+                messages, tool_call, exposed_name, str(exc),
+            )
+            transient_rejections.append((assistant_message, tool_call, tool_message))
+            continue
 
         if (
             (phase != "knowledge"

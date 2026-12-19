@@ -194,11 +194,11 @@ async def test_workspace_import_checks_os_permissions_and_exclusions(tmp_path):
                              literal_args=("--protected-path", str(protected)))
     agent = CliAgent(tmp_path, Model(), (config,), workspace_access="read", sandbox_policy=POLICY)
     agent._active_servers.add("os")
-    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
+    agent._server_tools["os"] = [{"function": {"name": "read_document"}}]
     assert SandboxTools._workspace_input(agent, "source.bin", 100) == b"\x00\xff"
     with pytest.raises((ValueError, RuntimeError)):
         SandboxTools._workspace_input(agent, "protected.bin", 100)
-    agent._disabled_tools.add("os__read_file")
+    agent._disabled_tools.add("read_document")
     with pytest.raises(SandboxError):
         SandboxTools._workspace_input(agent, "source.bin", 100)
 

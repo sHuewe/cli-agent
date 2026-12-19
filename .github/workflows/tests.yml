@@ -72,6 +72,29 @@ jobs:
           --cov-fail-under=85
 
 
+  optional-chroma-contracts:
+    name: Optional Chroma runtime contracts / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned uv
+        run: python -m pip install uv==0.12.13
+      - name: Sync locked optional profile
+        run: uv sync --frozen --extra dev --extra telemetry --extra rag
+      - name: Verify Chroma is installed (no optional skip in this job)
+        run: uv run --frozen --extra dev --extra telemetry --extra rag python -c "import chromadb"
+      - name: Run Chroma contracts
+        run: uv run --frozen --extra dev --extra telemetry --extra rag python -m pytest tests/contracts/test_optional_chroma.py tests/test_sdk_vector_rag.py tests/test_chroma_agent_knowledge.py -q
+      - name: Run optimized Chroma contracts
+        run: uv run --frozen --extra dev --extra telemetry --extra rag python -O -m pytest tests/contracts/test_optional_chroma.py -q
+
   branch-coverage:
     name: Audit coverage / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -373,6 +396,7 @@ jobs:
           tests/test_network_policy.py tests/test_os_operations.py
           tests/test_agent_mcp.py tests/test_flow_external_root.py
           tests/test_sandbox_tools.py tests/test_skill_bindings.py
+          tests/test_reusable_native_components.py tests/test_secure_native_workspace.py
           tests/contracts
           --junitxml=adversarial.xml
       - name: Verify security boundaries with Python optimization enabled
@@ -384,6 +408,7 @@ jobs:
           tests/test_agent_tool_calls.py tests/test_network_policy.py
           tests/test_os_operations.py tests/test_agent_mcp.py
           tests/test_flow_external_root.py tests/test_sandbox_tools.py tests/test_skill_bindings.py
+          tests/test_reusable_native_components.py tests/test_secure_native_workspace.py
           tests/contracts
           --junitxml=optimized.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

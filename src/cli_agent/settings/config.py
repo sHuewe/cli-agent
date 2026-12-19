@@ -98,7 +98,7 @@ def ensure_default_config_file() -> Path:
 class ModelConfig:
     provider: str = "ollama"
     model: str = "qwen3.5:9b"
-    base_url: str = "http://localhost:11434"
+    base_url: str = "http://localhost:11434/v1"
     api_key_env: str | None = None
     timeout: float = 120.0
     headers: dict[str, str] = field(default_factory=dict)

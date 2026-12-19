@@ -219,12 +219,12 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     import asyncio
     import json
     from cli_agent.runtime.agent import CliAgent
-    from cli_agent.models.ollama import OllamaClient
+    from cli_agent.native.provider import NativeOllamaClient
     from cli_agent.state.sub_runs import execute_sub_run
     import cli_agent.runtime.agent_loop as agent_loop
 
     agent = CliAgent(
-        tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"),
+        tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (), system_prompt="You are a project analyst.",
     )
     prompt = agent._build_system_prompt()

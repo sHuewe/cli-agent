@@ -13,7 +13,7 @@ callbacks; it is not an immutable machine-wide policy boundary.
 
 ```mermaid
 flowchart TD
-    CLI["CLI / one-shot"] --> R["Agent runtime"]
+    CLI["CLI / one-shot"] --> R["Product session + Pydantic AI graph"]
     UI["Local browser UI / Agent API"] --> R
     F["Flow Runner"] --> R
     SDK["Python SDK (trusted host application)"] --> R
@@ -26,8 +26,10 @@ flowchart TD
     R <--> S["Optional sandbox"]
 ```
 
-See [data-flow.md](data-flow.md) for the actual data movements, persistence
-and trust boundaries; the diagram above is a component overview.
+See [data-flow.md](data-flow.md) for actual data movements, persistence and
+trust boundaries, and the [Pydantic AI component map](pydantic-ai-integration.md)
+for the native engine, extensions and detailed DFDs; the diagram above is a
+component overview.
 
 ## Entry point and composition
 
@@ -78,8 +80,8 @@ This mixin manages MCP connection lifecycle:
 - Resolve external stdio name references to administrative `[[mcp.trusted_servers]]` launch profiles.
 - Discover tools via `list_tools()`.
 - Validate tool metadata and schemas.
-- Generate exposed names in `server__tool` form.
-- Map exposed tools to their `ClientSession` routes.
+- Generate exposed names in `server__tool` form for external servers; built-in OS tools use their native/unprefixed names.
+- Map exposed tools to guarded built-in sessions or raw external `NativeMCPSession` routes; external MCP lifecycle and discovery use native `MCPToolset`.
 - Classify MCP instructions as trusted/untrusted.
 - Enable or disable servers during a session.
 - Start the separate internal OKF MCP server.
@@ -90,7 +92,7 @@ A conceptual tool route looks like:
 "search__start_search"
         |
         v
-(ClientSession, "start_search", ServerConfig)
+(NativeMCPSession, "start_search", ServerConfig)
 ```
 
 External stdio servers have an additional launch boundary:
@@ -127,23 +129,22 @@ This mixin orchestrates one user request. Simplified flow of `ask(prompt)`:
 ```text
 ask(prompt)
    |
-   +-- optional Knowledge/OKF pre-run
-   |      +-- _collect_knowledge(prompt)
+   +-- optional image extraction (native tool-free Agent; text observations)
+   |
+   +-- if Planning enabled: separate native Planning Agent
+   |      +-- focused Knowledge Agent calls within the shared budget
+   |      +-- validated preparation handoff
+   |
+   +-- otherwise: optional initial Knowledge Agent
    |
    +-- assemble transient reference context
-   |      +-- untrusted MCP instructions
-   |      +-- optional OKF knowledge
-   |      +-- optional web context
-   |      +-- optional local file context
+   |      +-- untrusted MCP instructions / selected Knowledge
+   |      +-- explicit web and local file context
    |
-   +-- assemble working_messages
-   |      +-- system
-   |      +-- persistent history
-   |      +-- optional synthetic user reference message
-   |      +-- user: exact current prompt
+   +-- assemble product working_messages (text dialogue, context, prompt)
    |
-   +-- start model/tool loop
-          +-- _run_model_loop(...)
+   +-- _run_model_loop(...) -> native ProductPhase -> Agent.run()
+          +-- optional scoped Knowledge reentry, sub-runs, evidence validation
 ```
 
 The synthetic reference message is **not** persisted in `self.history`.
@@ -196,32 +197,42 @@ and [flow-python-script.md](flow-python-script.md).
 
 ## Model/tool loop
 
-The actual model/tool loop is implemented in `agent_loop.py` rather than the agent class:
+The production model/tool iteration is owned by Pydantic AI Core
+`Agent.run()`, not by the former custom loop. The product entry
+`runtime/product_phase.py::run_product_phase()` (via compatibility shim `agent_loop.py::run_model_loop()`) creates
+`native/runtime.py::ProductPhase`, which uses `AgentFactory` to run a graph
+with `ProjectedModel`, `DeferredProductToolset` and
+`HandleDeferredToolCalls`. Planning uses a separate read-only native graph;
+image extraction and evidence validation use isolated tool-free native graphs.
 
 ```text
-run_model_loop()
+ProductPhase.run()
       |
       v
-model_client.chat(messages, tools)
+Pydantic AI Agent.run()  <--> ProjectedModel -> guarded native model provider
       |
-      +-- final text response
-      |      +-- return
+      +-- final output / validation -> product answer
       |
-      +-- tool_calls
+      +-- ExternalToolset -> HandleDeferredToolCalls
              |
              v
-       process_tool_calls()
+       resolve_effect_batch() -> dispatch_batch() -> approved effects
              |
-             +-- add tool results to messages
-                    |
-                    +-- next model call
+             +-- DeferredToolResults -> native graph continues
 ```
 
-`agent_loop.py` controls iteration: call the model, classify its answer, dispatch tools, and continue conversation. For the Knowledge loop, it also guards against premature/invalid OKF selections and defines fallback behavior for repeated malformed responses.
+`product_phase.py` is the product batch/effect dispatcher (`agent_loop.py` is a compatibility shim); the canonical
+product transcript, exact approvals, budgets, evidence/Knowledge selection
+and source registry remain authoritative. There is no separate legacy
+iteration fallback. See [DFD 1.2 and DFD 1.3](pydantic-ai-integration.md) for
+the native model/provider adapter and actual effect paths.
 
 ## Tool calls and guardrails
 
-Individual tool calls are processed by `agent_tool_calls.py`. They undergo checks including:
+External and built-in MCP effect calls are processed by
+`agent_tool_calls.py` after native deferral and product batch matching.
+Other internal effects have their dedicated product policy checks. MCP
+calls undergo checks including:
 
 ```text
 LLM requests tool
@@ -254,7 +265,11 @@ Result size limit / optional compression
 Tool message returned to model context
 ```
 
-Responsibilities are intentionally separated: `agent_loop.py` decides **when** models and tools run, while `agent_tool_calls.py` decides **whether and how** an individual tool call may execute.
+Responsibilities are intentionally separated: the native graph decides the
+model/tool iteration; the product batch dispatcher controls budget and effect
+ordering; the per-effect policy and backend decide **whether and how** a
+requested effect may execute. The product does not treat native deferral as
+permission.
 
 ## Specialized agents
 
@@ -279,16 +294,17 @@ File context is not an LLM tool call. It is validated explicitly by the host bef
                Protocol
               /        \
              /          \
-    OllamaClient     OpenAIClient
-                         |
-                         +-- e.g. OpenRouter or other
-                             OpenAI-compatible endpoints
+    NativeOllamaClient   NativeOpenAIClient
+       (OllamaModel)       (OpenAIChatModel)
+                               |
+                               +-- e.g. OpenRouter or other
+                                   OpenAI-compatible endpoints
 ```
 
 Core interface:
 
 ```python
-async def chat(messages, tools, *, think=None) -> dict
+async def chat(messages, tools, *, think=None, response_schema=None) -> dict
 ```
 
 `model_factory.py` constructs the client based on `ModelConfig.provider`, checking allowed model hosts and credential variable policies. Model credentials are supplied through `api_key_env`; static `Authorization` headers in `[model.headers]` are rejected when user configuration loads. Administrator credential policy restricts the allowed **environment variable name** for a remote provider/host, not the secret value supplied by the user.
@@ -369,7 +385,7 @@ A useful reading order:
 1. `cli.py` — entry point and wiring.
 2. `agent.py` — shared state and central policy helpers.
 3. `agent_conversation.py` — `ask()` orchestration.
-4. `agent_loop.py` — model/tool loop.
+4. `product_phase.py` — product phase runner and effect dispatch (`agent_loop.py` is the compatibility shim).
 5. `agent_mcp.py` — MCP lifecycle/tool registration.
 6. `agent_tool_calls.py` — concrete tool execution and guards.
 7. `web_context_agent.py` and `file_context.py` — specialized context.
@@ -394,7 +410,7 @@ Supporting modules such as `network_policy.py`, `mcp_limits.py`, `mcp_contracts.
           MCP Lifecycle      Conversation
                 |                 |
                 |                 v
-                |          run_model_loop()
+                |          run_product_phase()  (shim: run_model_loop)
                 |                 |
                 +--------> process_tool_calls()
                                   |

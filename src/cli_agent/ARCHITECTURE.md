@@ -9,7 +9,7 @@ interfaces/cli.py, interfaces/agent_api.py
              |
         runtime/agent.py
              |
-    runtime/agent_loop.py ----- models/ (OpenAI/Ollama)
+    runtime/product_phase.py ----- models/ (OpenAI/Ollama)
           |        |
        context/    state/ (evidence, plan, sub-runs)
           |
@@ -23,7 +23,7 @@ interfaces/cli.py, interfaces/agent_api.py
 
 ## Source packages
 
-- [`runtime/`](runtime/README.md): agent execution, conversations, tool dispatch and model loop
+- [`runtime/`](runtime/README.md): agent execution, conversations, preparation phases, product phase dispatch and model loop
 - [`models/`](models/README.md): LLM clients, HTTP transport and templates
 - [`context/`](context/README.md): lower-trust file/web/PDF content, vector knowledge and knowledge CLIs
 - [`state/`](state/README.md): session evidence, task plans, sub-runs and related types

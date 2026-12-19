@@ -6,7 +6,7 @@ from cli_agent.platform.workspace_io import WorkspaceIoMixin
 @dataclass(frozen=True)
 class Workspace(WorkspaceIoMixin):
     directory: Path
-    config: McpServerConfig
+    config: WorkspaceConfiguration
     protected_paths: frozenset[Path] = frozenset()
     mutation_protected_paths: frozenset[Path] = frozenset()
     allowed_paths: tuple[AllowedPath, ...] = ()
@@ -17,7 +17,7 @@ class Workspace(WorkspaceIoMixin):
     def from_directory(
         cls,
         directory: Path,
-        config: McpServerConfig,
+        config: WorkspaceConfiguration,
         *,
         protected_paths: tuple[Path, ...] = (),
         mutation_protected_paths: tuple[Path, ...] = (),
@@ -148,6 +148,26 @@ class Workspace(WorkspaceIoMixin):
                 "Symlinks or junctions are not allowed for this file operation."
             )
         return resolved
+
+    @property
+    def writable(self) -> bool:
+        return self.config.allow_write_files() is True
+
+    def resolve_metadata_path(self, path: str, *, must_exist: bool = False) -> Path:
+        """Check the common metadata and directory-listing policy."""
+        target = self.resolve_direct_path(path, must_exist=must_exist)
+        self._reject_protected_read(target)
+        if target.is_file():
+            self._reject_hardlinked_file(target)
+        return target
+
+    def check_directory_write(self, path: str) -> Path:
+        target = self.resolve_direct_path(path, must_exist=False)
+        self._reject_protected_mutation(target, directory=True)
+        return target
+
+    def is_text_file(self, path: Path) -> bool:
+        return self._is_text_file(path)
 
     @staticmethod
     def _is_text_file(path: Path) -> bool:

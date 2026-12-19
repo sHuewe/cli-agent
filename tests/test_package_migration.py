@@ -17,9 +17,10 @@ IMPLEMENTATIONS = {
         "dataframe_types",
     ),
     "models": (
-        "model", "model_factory", "model_http", "ollama",
-        "openai_client", "prompt_template",
+        "model", "model_factory", "model_http",
+        "prompt_template",
     ),
+    "native": ("provider", "runtime"),
     "context": (
         "file_context", "web_context", "web_context_agent",
         "pdf_text", "knowledge_vector", "agent_knowledge",
