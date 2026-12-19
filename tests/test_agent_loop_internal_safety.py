@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli_agent.runtime import agent_loop
+from cli_agent.runtime import agent_loop, product_phase
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.evidence_state import EvidenceState
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME, PLAN_TOOL_NAME
@@ -101,7 +101,7 @@ async def test_bad_subrun_call_reports_failure_without_running_mcp(monkeypatch):
     async def fake_subrun(*args, **kwargs):
         invoked.append((args, kwargs))
         raise ValueError("No valid evidence IDs")
-    monkeypatch.setattr(agent_loop, "execute_sub_run", fake_subrun)
+    monkeypatch.setattr(product_phase, "execute_sub_run", fake_subrun)
     output, agent, messages, events, model = await run_internal([
         call(START_SUB_RUN, {"task": "Find evidence", "skills": []}, "subrun-1"),
     ])
@@ -117,7 +117,7 @@ async def test_bad_subrun_call_reports_failure_without_running_mcp(monkeypatch):
 async def test_publish_validation_rejects_partial_arguments_without_side_effect(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("register_artifact called with incomplete arguments")
-    monkeypatch.setattr(agent_loop, "register_artifact", unexpected)
+    monkeypatch.setattr(product_phase, "register_artifact", unexpected)
     output, agent, messages, events, model = await run_internal([
         call(PUBLISH_TOOL_NAME, {"path": "data/result.json"}, "publish-1"),
     ])
@@ -131,7 +131,7 @@ async def test_publish_validation_rejects_partial_arguments_without_side_effect(
 async def test_mixed_internal_batch_reports_events_for_each_call(monkeypatch):
     async def fake_subrun(*args, **kwargs):
         return {"status": "partial", "evidence_ids": [], "summary": "No evidence"}
-    monkeypatch.setattr(agent_loop, "execute_sub_run", fake_subrun)
+    monkeypatch.setattr(product_phase, "execute_sub_run", fake_subrun)
     output, agent, messages, events, model = await run_internal([
         call(PLAN_TOOL_NAME, {
             "goal": "Study readings",

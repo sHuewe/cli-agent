@@ -199,7 +199,7 @@ and [flow-python-script.md](flow-python-script.md).
 
 The production model/tool iteration is owned by Pydantic AI Core
 `Agent.run()`, not by the former custom loop. The product entry
-`runtime/agent_loop.py::run_model_loop()` creates
+`runtime/product_phase.py::run_product_phase()` (via compatibility shim `agent_loop.py::run_model_loop()`) creates
 `native/runtime.py::ProductPhase`, which uses `AgentFactory` to run a graph
 with `ProjectedModel`, `DeferredProductToolset` and
 `HandleDeferredToolCalls`. Planning uses a separate read-only native graph;
@@ -221,7 +221,7 @@ Pydantic AI Agent.run()  <--> ProjectedModel -> guarded native model provider
              +-- DeferredToolResults -> native graph continues
 ```
 
-`agent_loop.py` remains the product batch/effect dispatcher; the canonical
+`product_phase.py` is the product batch/effect dispatcher (`agent_loop.py` is a compatibility shim); the canonical
 product transcript, exact approvals, budgets, evidence/Knowledge selection
 and source registry remain authoritative. There is no separate legacy
 iteration fallback. See [DFD 1.2 and DFD 1.3](pydantic-ai-integration.md) for
@@ -385,7 +385,7 @@ A useful reading order:
 1. `cli.py` — entry point and wiring.
 2. `agent.py` — shared state and central policy helpers.
 3. `agent_conversation.py` — `ask()` orchestration.
-4. `agent_loop.py` — model/tool loop.
+4. `product_phase.py` — product phase runner and effect dispatch (`agent_loop.py` is the compatibility shim).
 5. `agent_mcp.py` — MCP lifecycle/tool registration.
 6. `agent_tool_calls.py` — concrete tool execution and guards.
 7. `web_context_agent.py` and `file_context.py` — specialized context.
@@ -410,7 +410,7 @@ Supporting modules such as `network_policy.py`, `mcp_limits.py`, `mcp_contracts.
           MCP Lifecycle      Conversation
                 |                 |
                 |                 v
-                |          run_model_loop()
+                |          run_product_phase()  (shim: run_model_loop)
                 |                 |
                 +--------> process_tool_calls()
                                   |
