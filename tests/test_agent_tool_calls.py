@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from cli_agent.security.tool_arguments import parse_tool_arguments
+
 import cli_agent.runtime.agent_tool_calls as agent_tool_calls_module
 from cli_agent.context.agent_knowledge import _KnowledgeRunState
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
@@ -117,6 +119,29 @@ def test_non_object_json_arguments_are_rejected() -> None:
     assert transient
     assert "JSON object" in messages[-1]["content"]
 
+
+
+@pytest.mark.parametrize("raw", [
+    None, False, 0, [], "", " ", "null", "false", "0", "[]", '""',
+    '{"x":', '{"x": NaN}', '{"x": 1, "x": 2}',
+])
+def test_invalid_argument_envelope_never_reaches_noarg_tool(raw) -> None:
+    agent = ToolAgent(approval=True)
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    call = _tool_call("external__run", raw)
+    (_, _), messages, transient = _run(
+        agent=agent, tool_calls=[call], routes={"external__run": (session, "run", config)},
+    )
+    assert session.calls == []
+    assert agent.approvals == []
+    assert transient
+    assert "JSON" in messages[-1]["content"]
+
+
+@pytest.mark.parametrize("raw", [{}, "{}", '{"nested": [true, null, 0]}'])
+def test_valid_object_arguments_are_accepted(raw):
+    assert isinstance(parse_tool_arguments(raw), dict)
 
 def test_disabled_server_tool_is_rejected() -> None:
     agent = ToolAgent()

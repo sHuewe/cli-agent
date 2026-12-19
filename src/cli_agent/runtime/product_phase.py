@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cli_agent.runtime.debug_trace import trace_event
+from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.knowledge_diagnostics import knowledge_stage
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
@@ -104,9 +105,10 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
                     PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME,
                     UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME, START_SUB_RUN,
                 }:
-                    arguments = function.get("arguments") or {}
-                    arguments = (arguments if isinstance(arguments, str)
-                                 else json.dumps(arguments, ensure_ascii=False))
+                    raw_arguments = function.get("arguments")
+                    args = parse_tool_arguments(raw_arguments)
+                    arguments = (raw_arguments if isinstance(raw_arguments, str)
+                                 else json.dumps(args, ensure_ascii=False))
                     frontend_calls.append(
                         FrontendToolCall(
                             id=str(call.get("id") or uuid.uuid4().hex),
@@ -186,8 +188,7 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
         previous_compacted = len(evidence.compacted)
         checked = False
         try:
-            raw_args = (internal_call.get("function") or {}).get("arguments") or {}
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            args = parse_tool_arguments(internal_call["function"].get("arguments"))
             if tool_name == PLAN_TOOL_NAME:
                 before_plan = copy.deepcopy(evidence.plan)
                 plan_result = evidence.update_plan(args)
@@ -287,9 +288,7 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             recorder(event_id, sub_call["function"].get("arguments"))
         status = "success"
         try:
-            args = sub_call["function"].get("arguments") or {}
-            if isinstance(args, str):
-                args = json.loads(args)
+            args = parse_tool_arguments(sub_call["function"].get("arguments"))
             result_text = json.dumps(await execute_sub_run(agent, args, coordinator_messages=messages), ensure_ascii=False)
         except (ValueError, RuntimeError, TypeError) as exc:
             status = "error"
@@ -311,9 +310,8 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             recorder(event_id, (publish_call.get("function") or {}).get("arguments"))
         status = "success"
         try:
-            raw_args = (publish_call.get("function") or {}).get("arguments") or {}
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-            if not isinstance(args, dict) or set(args) != {"path", "filename"}:
+            args = parse_tool_arguments(publish_call["function"].get("arguments"))
+            if set(args) != {"path", "filename"}:
                 raise ValueError("path und filename sind erforderlich.")
             artifact_id, published = register_artifact(
                 agent._result_artifacts, args["path"], args["filename"],

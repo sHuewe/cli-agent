@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cli_agent.runtime import agent_loop, product_phase
+from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.evidence_state import EvidenceState
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME, PLAN_TOOL_NAME
@@ -53,6 +54,8 @@ async def run_internal(calls, *, monkeypatch=None):
         _dump_context=lambda *a, **k: None,
         _dump_value=lambda *a, **k: None,
     )
+    agent._append_tool_error = ConversationMixin._append_tool_error.__get__(agent)
+    agent._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(agent)
     messages = [{"role": "system", "content": "Rules"}]
     output = await agent_loop.run_model_loop(
         agent, messages=messages, tools=[*evidence.tool_definitions(), sub_run_tool(agent), PUBLISH_TOOL],
@@ -150,3 +153,25 @@ async def test_mixed_internal_batch_reports_events_for_each_call(monkeypatch):
         "tool_started", "tool_finished",
     ]
     assert events[-1][1]["status"] == "error"
+
+
+
+@pytest.mark.asyncio
+async def test_malformed_internal_calls_never_reach_effect_dispatch(monkeypatch):
+    attempted = []
+
+    async def forbidden_dispatch(*args, **kwargs):
+        attempted.append(kwargs)
+        raise AssertionError("Invalid calls must not reach effect dispatch")
+
+    monkeypatch.setattr("cli_agent.native.runtime.dispatch_batch", forbidden_dispatch)
+    output, agent, _, events, model = await run_internal([
+        call(PLAN_TOOL_NAME, None, "plan-invalid"),
+        call(START_SUB_RUN, [], "sub-invalid"),
+        call(PUBLISH_TOOL_NAME, False, "pub-invalid"),
+    ])
+    assert output == "Finished"
+    assert agent._evidence_state.plan is None
+    assert not attempted and not events
+    errors = [message["content"] for message in model.seen[1] if message.get("role") == "tool"]
+    assert len(errors) == 3 and all("JSON object" in error for error in errors)

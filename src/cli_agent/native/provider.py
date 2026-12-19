@@ -169,7 +169,10 @@ def native_messages(messages: list[dict[str, Any]]):
             for call in message.get("tool_calls") or []:
                 f = call["function"]
                 calls[call["id"]] = f["name"]
-                parts.append(ToolCallPart(f["name"], f.get("arguments") or {}, call["id"]))
+                # This is model-visible history only, not effect dispatch.
+                # Preserve the raw argument text for the native adapter's
+                # history encoding rather than substituting an empty object.
+                parts.append(ToolCallPart(f["name"], f.get("arguments"), call["id"]))
             if parts:
                 result.append(ModelResponse(parts=parts))
         elif role == "tool":
