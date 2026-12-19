@@ -2211,12 +2211,12 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
                 tool_policy.get("write_paths") or tool_policy.get("mkdir_paths")
             ):
                 raise ValueError("tool_policy write paths require workspace_access=write.")
-            if tool_policy.get("write_paths") and "write_file" not in tool_policy["allowed_tools"]:
-                raise ValueError("tool_policy.write_paths require write_file.")
+            if tool_policy.get("write_paths") and not {"write_file", "edit_file"} & set(tool_policy["allowed_tools"]):
+                raise ValueError("tool_policy.write_paths require write_file or edit_file.")
             if tool_policy.get("mkdir_paths") and "create_directory" not in tool_policy["allowed_tools"]:
                 raise ValueError("tool_policy.mkdir_paths require create_directory.")
             if workspace_access == "write" and (
-                {"write_file", "create_directory"} & set(tool_policy["allowed_tools"])
+                {"write_file", "edit_file", "create_directory"} & set(tool_policy["allowed_tools"])
             ) and "write_paths" not in tool_policy:
                 raise ValueError("tool_policy scoped writes must explicitly declare write_paths.")
 

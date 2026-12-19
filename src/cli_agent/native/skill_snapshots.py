@@ -6,6 +6,8 @@ bindings, or scripts. Those are governed by SkillManager and the sandbox.
 from __future__ import annotations
 
 from pathlib import PurePosixPath
+import re
+from types import MappingProxyType
 
 from pydantic_ai.workspaces import FileEntry, WorkspaceReadOnlyError
 from pydantic_ai_harness.skills import Skills
@@ -15,9 +17,15 @@ class SkillSnapshotWorkspace:
     ref = None
 
     def __init__(self, active):
-        self.files = {f"/skills/{name}/SKILL.md": content.encode("utf-8")
-                      for name, content in active.items()}
-        self.dirs = {"/skills", *(str(PurePosixPath(path).parent) for path in self.files)}
+        # The host provides authorized snapshots, never a path to load. Freeze
+        # them and validate names independently of cli-agent's SkillManager.
+        if any(not isinstance(name, str) or len(name) > 64
+               or re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) is None
+               or not isinstance(content, str) for name, content in active.items()):
+            raise ValueError("Invalid authorized skill snapshot.")
+        self.files = MappingProxyType({f"/skills/{name}/SKILL.md": content.encode("utf-8")
+                                       for name, content in active.items()})
+        self.dirs = frozenset({"/skills", *(str(PurePosixPath(path).parent) for path in self.files)})
 
     async def working_dir(self):
         return "/skills"
@@ -57,12 +65,17 @@ class SkillSnapshotWorkspace:
         raise WorkspaceReadOnlyError("Skill snapshots are read-only.")
 
 
+def snapshot_skills(active):
+    """Native Skills capability backed exclusively by host-authorized text."""
+    workspace = SkillSnapshotWorkspace(active)
+    return Skills("/skills", include=tuple(active), workspace=workspace,
+                  read_files=False, missing_directories="error")
+
+
 async def render_active_skills(active):
     if not active:
         return {}
-    workspace = SkillSnapshotWorkspace(active)
-    catalog = await Skills("/skills", include=tuple(active), workspace=workspace,
-                           read_files=False, missing_directories="error").load()
+    catalog = await snapshot_skills(active).load()
     if {s.name for s in catalog.skills} != set(active):
         raise ValueError("An active skill could not be loaded by Harness.")
     return {s.name: s.render() for s in catalog.skills}

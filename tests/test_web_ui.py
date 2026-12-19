@@ -1022,3 +1022,59 @@ def test_default_icon_inner_shape_scales_with_enlarged_header():
     assert "transform: rotate(-14deg);" in block
     # Custom image icons still suppress the CSS shape.
     assert ".app-icon-custom::after { content: none; }" in css
+
+
+def test_native_edit_preview_requires_unique_match_and_rechecks_snapshot(tmp_path):
+    from cli_agent.platform.os_operations import Workspace, WorkspaceOptions
+
+    target = tmp_path / "edit.txt"
+    target.write_bytes(b"old\r\nnext\r\n")
+    workspace = Workspace.from_directory(tmp_path, WorkspaceOptions(writable=True))
+    broker = web_ui.WebUiApprovalBroker(workspace=workspace)
+    assert broker._write_preview("edit_file", {"path": "edit.txt", "old_text": "missing", "new_text": "x"})[1] is None
+    assert broker._write_preview("edit_file", {"path": "edit.txt", "old_text": "", "new_text": "x"})[1] is None
+
+    async def run():
+        messages = []
+
+        async def sender(payload):
+            messages.append(payload)
+
+        broker.attach(sender)
+        task = asyncio.create_task(broker.approve_tool_call(
+            "edit_file", {"path": "edit.txt", "old_text": "old\r\n", "new_text": "new\r\n"}))
+        while not messages:
+            await asyncio.sleep(0)
+        assert not messages[0]["diff_blocked"]
+        assert "-old\n" in messages[0]["diff"] and "+new\n" in messages[0]["diff"]
+        target.write_text("changed after preview")
+        assert broker.resolve(messages[0]["id"], "yes")
+        return await task
+
+    assert asyncio.run(run()) is False
+
+
+def test_native_edit_unrenderable_preview_blocks_approval(tmp_path):
+    from cli_agent.platform.os_operations import Workspace, WorkspaceOptions
+
+    target = tmp_path / "edit.txt"
+    target.write_bytes(b"old\nold\n")
+    workspace = Workspace.from_directory(tmp_path, WorkspaceOptions(writable=True))
+    broker = web_ui.WebUiApprovalBroker(workspace=workspace)
+
+    async def run():
+        messages = []
+
+        async def sender(payload):
+            messages.append(payload)
+
+        broker.attach(sender)
+        task = asyncio.create_task(broker.approve_tool_call(
+            "edit_file", {"path": "edit.txt", "old_text": "old", "new_text": "new"}))
+        while not messages:
+            await asyncio.sleep(0)
+        assert messages[0]["diff_blocked"]
+        assert broker.resolve(messages[0]["id"], "yes")
+        return await task
+
+    assert asyncio.run(run()) is False

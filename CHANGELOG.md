@@ -6,6 +6,10 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Added
 
+- Reusable native Pydantic AI security components in the existing distribution: protected Workspace/FileSystem capability, strict deferred batch resolver, scoped MCP tools, offline interpreter and immutable skill snapshots; verified against real native Agent runs. Add native exact edit_file with per-tool approval, Flow mutation scope and Web UI diff/snapshot review.
+- Harden the native text reader with the existing descriptor-based bounded read primitive. Record explicit equivalence decisions and residual security assumptions, add opt-in real-provider and SDK acceptance tests, and prepare (without publishing) 1.2.0rc1 metadata. See [component and release acceptance documentation](docs/v1.2.0-secure-components.md).
+
+
 - Introduce pinned Pydantic AI Core and Harness foundation.
 - Run the product Main, Planning and Knowledge phases through the native Agent graph; replace the generic legacy model/tool iteration while retaining the existing secure tool execution and trusted source backends.
 - Use native OpenAI-compatible provider requests with bounded transport, credential isolation and existing policy, timeout and usage contracts.

@@ -30,7 +30,7 @@ With `--with-os-read`, only built-in read-only tools are available and no intera
 
 With `--with-os-write`, mutating tools are also registered and require explicit user approval by default. An exact tool may be approved for the current session or preapproved for the current process using `--approve-tool <exposed_name>`. Administrative auto-approvals for external MCPs cannot bypass built-in write approval.
 
-For built-in `write_file`, the Web UI approval dialog additionally shows a bounded unified diff before approval. Changes that are too large, undecodable or impossible to render cannot be approved through that dialog. Approval is rejected if the target file changes while the preview is displayed. Snapshot verification occurs on confirmation, not atomically during the write; external concurrent file modifications in the subsequent window cannot be completely excluded. Session-scoped and preapproved calls bypass the dialog.
+For built-in `write_file` and `edit_file`, the Web UI approval dialog additionally shows a bounded unified diff before approval. Changes that are too large, undecodable or impossible to render cannot be approved through that dialog. Approval is rejected if the target file changes while the preview is displayed. Snapshot verification occurs on confirmation, not atomically during the write; external concurrent file modifications in the subsequent window cannot be completely excluded. Session-scoped and preapproved calls bypass the dialog.
 
 The approval dialog shows a bounded preview of tool arguments. Server-provided argument names are not treated as trusted redaction policy: even names such as `token`, `password`, `authorization` and `api_key` do **not** hide the value to be sent. This lets users see the actual data leaving the host. Long strings and large collections are still limited/truncated. For `write_file`, the preview may include part of the content being written; treat the dialog as a potentially confidential local display.
 
@@ -51,7 +51,8 @@ Available only with write access:
 
 | Tool | Purpose |
 | --- | --- |
-| `write_file(path, content)` | Create UTF-8 text or overwrite an existing text file while preserving detected UTF-8/ISO-8859-1 encoding. |
+| `write_file(path, content)` | Create UTF-8 text or overwrite an existing text file while preserving its supported encoding and line endings. |
+| `edit_file(path, old_text, new_text)` | Native exact single replacement in an authorized bounded UTF-8 text file. The old text must occur exactly once. Separate write approval and the same mutation path scope apply. |
 | `delete_file(path)` | Delete a file. |
 | `create_directory(path)` | Create a directory in the workspace. |
 | `copy_file(path_src, path_dst)` | Copy a file inside the workspace. |
