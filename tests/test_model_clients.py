@@ -10,7 +10,6 @@ import httpx
 import pytest
 
 from cli_agent.models.model import CONTEXT_LIMIT_MARGIN, ContextLimitReachedError, TokenUsage
-from cli_agent.models.ollama import OllamaClient, OllamaError, ctx_large
 from cli_agent.models.openai_client import OpenAIClient, OpenAIError
 
 
@@ -327,146 +326,6 @@ def test_openai_chat_discards_response_when_usage_reaches_context_limit(monkeypa
     assert client.usage_history == [TokenUsage(1500, 10, 1510)]
 
 
-def test_ollama_convert_messages_removes_only_tool_call_id() -> None:
-    messages = [{"role": "tool", "tool_call_id": "abc", "content": "result", "extra": 1}]
-    converted = OllamaClient._convert_messages(messages)
-
-    assert converted == [{"role": "tool", "content": "result", "extra": 1}]
-    assert messages[0]["tool_call_id"] == "abc"
-
-
-@pytest.mark.parametrize(
-    "data",
-    [
-        {},
-        {"prompt_eval_count": "1", "eval_count": 2},
-        {"prompt_eval_count": 1, "eval_count": None},
-    ],
-)
-def test_ollama_token_usage_rejects_invalid_counts(data) -> None:
-    assert OllamaClient._token_usage(data) is None
-
-
-def test_ollama_context_limit_error_without_usage_is_generic() -> None:
-    client = OllamaClient(
-        base_url="http://localhost:11434",
-        model="m",
-        context_length=1000,
-    )
-    client._context_limit_reached = True
-
-    with pytest.raises(ContextLimitReachedError) as exc_info:
-        client._check_context_limit()
-
-    assert "Input des letzten Modellaufrufs" not in str(exc_info.value)
-
-
-def test_ollama_chat_builds_secure_request_and_tracks_usage(monkeypatch) -> None:
-    monkeypatch.setattr("cli_agent.models.ollama.httpx.AsyncClient", FakeAsyncClient)
-    FakeAsyncClient.response = FakeResponse(
-        {
-            "prompt_eval_count": 22,
-            "eval_count": 4,
-            "message": {"role": "assistant", "content": "done"},
-        }
-    )
-    client = OllamaClient(base_url="http://localhost:11434/", model="m", timeout=9.0)
-
-    result = asyncio.run(
-        client.chat(
-            [{"role": "tool", "tool_call_id": "abc", "content": "result"}],
-            [{"type": "function", "function": {"name": "search"}}],
-        )
-    )
-
-    instance = FakeAsyncClient.instances[0]
-    tls_context = instance.kwargs["verify"]
-    assert isinstance(tls_context, ssl.SSLContext)
-    assert tls_context.minimum_version == ssl.TLSVersion.TLSv1_2
-    assert tls_context.verify_mode == ssl.CERT_REQUIRED
-    assert tls_context.check_hostname
-    assert {key: value for key, value in instance.kwargs.items() if key != "verify"} == {
-        "timeout": 9.0,
-        "follow_redirects": False,
-        "trust_env": False,
-    }
-    url, kwargs = instance.posts[0]
-    assert url == "http://localhost:11434/api/chat"
-    assert kwargs["json"]["options"] == {"num_ctx": ctx_large}
-    assert kwargs["json"]["messages"] == [{"role": "tool", "content": "result"}]
-    assert result == {"role": "assistant", "content": "done"}
-    assert client.last_usage == TokenUsage(22, 4, 26)
-    assert client.usage_history == [TokenUsage(22, 4, 26)]
-
-
-def test_ollama_chat_wraps_http_error(monkeypatch) -> None:
-    monkeypatch.setattr("cli_agent.models.ollama.httpx.AsyncClient", FakeAsyncClient)
-    FakeAsyncClient.response = FakeResponse(
-        {},
-        error=httpx.HTTPStatusError(
-            "500",
-            request=SimpleNamespace(),
-            response=SimpleNamespace(status_code=500),
-        ),
-    )
-    client = OllamaClient(base_url="http://localhost:11434", model="m")
-
-    with pytest.raises(OllamaError, match="HTTP 500") as exc_info:
-        asyncio.run(client.chat([], []))
-
-    assert exc_info.value.retryable is True
-
-
-def test_ollama_chat_rejects_missing_message(monkeypatch) -> None:
-    monkeypatch.setattr("cli_agent.models.ollama.httpx.AsyncClient", FakeAsyncClient)
-    FakeAsyncClient.response = FakeResponse({"prompt_eval_count": 1, "eval_count": 1})
-    client = OllamaClient(base_url="http://localhost:11434", model="m")
-
-    with pytest.raises(OllamaError, match="Unerwartete Ollama-Antwort"):
-        asyncio.run(client.chat([], []))
-
-
-def test_ollama_chat_discards_response_at_context_limit(monkeypatch) -> None:
-    monkeypatch.setattr("cli_agent.models.ollama.httpx.AsyncClient", FakeAsyncClient)
-    FakeAsyncClient.response = FakeResponse(
-        {
-            "prompt_eval_count": 2000,
-            "eval_count": 1,
-            "message": {"content": "discard"},
-        }
-    )
-    client = OllamaClient(
-        base_url="http://localhost:11434",
-        model="m",
-        context_length=2000 + CONTEXT_LIMIT_MARGIN,
-    )
-
-    with pytest.raises(ContextLimitReachedError, match="model response was discarded"):
-        asyncio.run(client.chat([], []))
-
-    assert client._context_limit_reached is True
-
-
-
-@pytest.mark.parametrize("status,expected", [(408, True), (504, True), (400, False)])
-def test_ollama_server_timeout_status_classification(monkeypatch, status, expected):
-    monkeypatch.setattr("cli_agent.models.ollama.httpx.AsyncClient", FakeAsyncClient)
-    FakeAsyncClient.response = FakeResponse(
-        {},
-        error=httpx.HTTPStatusError(
-            str(status),
-            request=SimpleNamespace(),
-            response=SimpleNamespace(status_code=status),
-        ),
-    )
-    client = OllamaClient(base_url="http://localhost:11434", model="m")
-
-    with pytest.raises(OllamaError, match=f"HTTP {status}") as exc:
-        asyncio.run(client.chat([], []))
-
-    assert exc.value.retryable is expected
-
-
 def test_optional_native_json_schema_is_sent_only_when_requested(monkeypatch) -> None:
     schema = {"type": "object", "properties": {"value": {"type": "string"}}}
     monkeypatch.setattr("cli_agent.models.openai_client.httpx.AsyncClient", FakeAsyncClient)
@@ -477,11 +336,3 @@ def test_optional_native_json_schema_is_sent_only_when_requested(monkeypatch) ->
     assert payload["response_format"]["json_schema"]["schema"] == schema
     asyncio.run(client.chat([], []))
     assert "response_format" not in FakeAsyncClient.instances[-1].posts[0][1]["json"]
-
-    monkeypatch.setattr("cli_agent.models.ollama.httpx.AsyncClient", FakeAsyncClient)
-    FakeAsyncClient.response = FakeResponse({"message": {"role": "assistant", "content": "{}"}})
-    ollama = OllamaClient(base_url="http://localhost:11434", model="m")
-    asyncio.run(ollama.chat([], [], response_schema=schema))
-    assert FakeAsyncClient.instances[-1].posts[0][1]["json"]["format"] == schema
-    asyncio.run(ollama.chat([], []))
-    assert "format" not in FakeAsyncClient.instances[-1].posts[0][1]["json"]

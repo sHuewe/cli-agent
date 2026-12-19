@@ -458,7 +458,7 @@ def test_invalid_admin_telemetry_fails_closed(tmp_path, body):
     ('[[web.providers]]\ntype = "confluence"\nbase_url = "https:///wiki"\ntoken_env = "PAT"', "hostname"),
     ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://user:pw@localhost/wiki"\ntoken_env = "PAT"', "Credentials"),
     ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://localhost/wiki?q=x"\ntoken_env = "PAT"', "query or fragment"),
-    ('[[model.credentials]]\nprovider = "ollama"\nhost = "localhost"', "openai"),
+    ('[[model.credentials]]\nprovider = "unsupported"\nhost = "localhost"', "openai"),
     ('[[model.credentials]]\nprovider = "openai"\nhost = "https://localhost"', "Hostname"),
     ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://user:pw@localhost/mcp"', "Credentials"),
     ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://localhost/mcp#fragment"', "fragment"),

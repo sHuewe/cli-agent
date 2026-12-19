@@ -750,7 +750,7 @@ def test_flow_preloaded_resource_selection_forwarded(tmp_path, monkeypatch, conv
     (workspace / "prompt.md").write_text("Summarize.", encoding="utf-8")
     config_path = workspace / "config.toml"
     config_path.write_text(
-        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434"\n'
+        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434/v1"\n'
         '[skills]\nenabled = true\npaths = ' + json.dumps([str(root)]) + '\n',
         encoding="utf-8",
     )

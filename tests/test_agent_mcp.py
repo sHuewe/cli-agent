@@ -10,13 +10,13 @@ import pytest
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.context.agent_knowledge import _OkfOptions
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def _agent(tmp_path: Path, servers=()) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         tuple(servers),
     )
 
@@ -130,9 +130,9 @@ def test_start_server_closes_transport_on_exposed_tool_collision(
         command="unused",
         built_in=True,
     )
-    agent._tool_routes["os__read_file"] = (
+    agent._tool_routes["read_document"] = (
         object(),
-        "read_file",
+        "read_document",
         existing_server,
     )
 
@@ -141,7 +141,7 @@ def test_start_server_closes_transport_on_exposed_tool_collision(
             return SimpleNamespace(
                 tools=[
                     SimpleNamespace(
-                        name="read_file",
+                        name="read_document",
                         description="read",
                         inputSchema={"type": "object"},
                     )
@@ -159,7 +159,7 @@ def test_start_server_closes_transport_on_exposed_tool_collision(
         parent = AsyncExitStack()
         await parent.__aenter__()
         try:
-            with pytest.raises(RuntimeError, match="Duplicate tool name: os__read_file"):
+            with pytest.raises(RuntimeError, match="Duplicate tool name: read_document"):
                 await agent._start_server(server, parent)
         finally:
             await parent.aclose()

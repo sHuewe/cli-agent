@@ -1,7 +1,7 @@
 """One isolated, tool-free grounding check before committing an evidence."""
 from __future__ import annotations
 
-from cli_agent.runtime.debug_trace import traced_chat
+from cli_agent.native.isolated_phase import run_isolated_phase
 
 import asyncio
 import copy
@@ -144,7 +144,7 @@ async def validate_record(agent: Any, state: Any, record: dict) -> None:
             diagnostic["model"] = getattr(client, "model", "unknown")
             with span("llm.request", phase=VALIDATION_PHASE,
                       model=getattr(client, "model", "unknown")) as llm_span:
-                response = await traced_chat(agent, VALIDATION_PHASE, client=client, messages=request, tools=[])
+                response = await run_isolated_phase(agent, VALIDATION_PHASE, client=client, messages=request)
                 usage = getattr(client, "last_usage", None)
                 for field in ("input_tokens", "output_tokens", "total_tokens"):
                     set_attribute(llm_span, "llm." + field, getattr(usage, field, None))

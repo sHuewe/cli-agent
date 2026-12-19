@@ -128,7 +128,7 @@ def _planning_tools(agent: Any) -> list[dict[str, Any]]:
     return tools
 
 
-def _planning_system_prompt(agent: Any, tools: list[dict[str, Any]]) -> str:
+async def _planning_system_prompt(agent: Any, tools: list[dict[str, Any]]) -> str:
     parts = [PLANNING_PROMPT]
     if getattr(agent, "vision_enabled", False):
         from cli_agent.models.image_input import IMAGE_INPUT_RULE
@@ -141,9 +141,10 @@ def _planning_system_prompt(agent: Any, tools: list[dict[str, Any]]) -> str:
         )
     manager = getattr(agent, "_skills", None)
     if manager is not None:
+        from cli_agent.native.skill_snapshots import render_active_skills
         section = manager.prompt_section(
             can_activate=any(t["function"]["name"] == ACTIVATE_SKILL for t in tools),
-            can_execute_scripts=False,
+            can_execute_scripts=False, rendered_skills=await render_active_skills(manager.active),
         )
         if section:
             parts.append(section)
@@ -306,7 +307,7 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
                 return _planning_tools(agent) if run["tool_calls"] < budget else []
 
             async def request(self, tools):
-                messages[0]["content"] = _planning_system_prompt(agent, tools)
+                messages[0]["content"] = await _planning_system_prompt(agent, tools)
                 if not tools:
                     messages[0]["content"] += "\nNo preparation tools are available. Finalize the plan now."
                 message = await _planning_chat(agent, messages, tools, run)

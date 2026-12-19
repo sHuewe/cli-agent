@@ -422,10 +422,11 @@ async def execute_sub_run(
             )
         )
     if child_skills is not None and child_skills.active:
+        from cli_agent.native.skill_snapshots import render_active_skills
         parts.append(child_skills.prompt_section(
             can_activate=False,
             can_execute_scripts=any(is_skill_binding_name(n) for n in names),
-            source_state=local,
+            source_state=local, rendered_skills=await render_active_skills(child_skills.active),
         ))
         guidance = child_skills.execution_prompt(set(names))
         if guidance:

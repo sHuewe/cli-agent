@@ -30,8 +30,9 @@ backup_count = 3
 [model]
 provider = "ollama"
 model = "qwen3.5:9b"
-base_url = "http://localhost:11434"
+base_url = "http://localhost:11434/v1"
 timeout = 120
+# Optional session guard; configure the actual context window in Ollama.
 # context_length = 24576
 
 # OpenAI-compatible model endpoint:
@@ -50,7 +51,7 @@ timeout = 120
 # An explicitly false value also disables legacy VISION_* environment settings.
 [vision]
 enabled = false
-# model = "specialized-vision-model" # used for image extraction, visual validation and os__analyze_image
+# model = "specialized-vision-model" # used for image extraction, visual validation and analyze_image
 # timeout = 300
 # provider = "openai"
 # base_url = "https://llm.example.org/v1"

@@ -201,8 +201,8 @@ def _model_credential_rule(values: dict[str, Any], index: int) -> ModelCredentia
     section = f"[[model.credentials]] #{index + 1}"
     provider = str(values.get("provider", "")).strip().lower()
     host = str(values.get("host", "")).strip().lower().rstrip(".")
-    if provider != "openai":
-        raise ValueError(f"{section}.provider muss derzeit 'openai' sein.")
+    if provider not in {"openai", "ollama"}:
+        raise ValueError(f"{section}.provider muss 'openai' oder 'ollama' sein.")
     if not host or "://" in host or "/" in host:
         raise ValueError(f"{section}.host muss ein einzelner Hostname ohne Schema oder Pfad sein.")
     allowed = _string_list(values, "allowed_api_key_envs", (), section=section)

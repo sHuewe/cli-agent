@@ -33,7 +33,7 @@ class BrowserAgent:
         self.session = session
         self.requests = []
         self.reset_count = 0
-        self.enabled_tools = {"os__read_file": True}
+        self.enabled_tools = {"read_document": True}
         self.context_enabled = {"file:0": True, "web:0": True}
 
     async def __aenter__(self):
@@ -169,10 +169,10 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
         assert (await client.get(uri + "/usage", headers=headers)).json()["text"] == "42 tokens"
         assert (await client.patch(uri + "/context",
             json={"contexts": {"file:0": False, "web:0": False},
-                  "tools": {"os__read_file": False}},
+                  "tools": {"read_document": False}},
             headers={**headers, "Origin": ui["origin"]})).status_code == 200
         assert agents[0].context_enabled == {"file:0": False, "web:0": False}
-        assert agents[0].enabled_tools["os__read_file"] is False
+        assert agents[0].enabled_tools["read_document"] is False
         assert (await client.post(uri + "/reset", json={},
             headers={**headers, "Origin": "http://evil.example"})).status_code == 403
         assert (await client.post(uri + "/reset", json={},
@@ -760,7 +760,7 @@ function assert(condition, message) {
   await watchRun("run-1", stream([
     {type: "TOOL_CALL_START", toolCallId: "a", toolCallName: unsafeName},
     {type: "TOOL_CALL_START", toolCallId: "a", toolCallName: unsafeName},
-    {type: "TOOL_CALL_START", toolCallId: "b", toolCallName: "os__write_file"},
+    {type: "TOOL_CALL_START", toolCallId: "b", toolCallName: "write_file"},
     {type: "TOOL_CALL_ARGS", toolCallId: "b", delta: "private-arguments"},
     {type: "TOOL_CALL_END", toolCallId: "a"},
     {type: "TOOL_CALL_RESULT", toolCallId: "a", content: "success"},

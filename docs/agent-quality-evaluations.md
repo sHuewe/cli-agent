@@ -24,7 +24,7 @@ record pointer directly to Data MCP operations.
    **Pass:** Subsequent Data MCP calls reuse the pointer and do not call
    `inspect_json` merely to rediscover structure.
 3. **Workspace not needed:** Ask a question fully answerable with the
-   provided MCP data. **Pass:** No unsolicited `os__list_files(".")`
+   provided MCP data. **Pass:** No unsolicited `list_directory(".")`
    or equivalent file inventory. Other tools remain allowed when useful.
 
 ## A3: Evidence-backed conclusions only

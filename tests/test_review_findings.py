@@ -4,13 +4,13 @@ from pathlib import Path
 
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def _agent(tmp_path: Path) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
     )
 
@@ -24,5 +24,5 @@ def test_built_in_move_file_requires_approval_when_os_write_is_enabled(tmp_path:
     )
     read_only = McpServerConfig(name="os", built_in=True)
 
-    assert agent._requires_approval(writable, "move_file", "os__move_file") is True
-    assert agent._requires_approval(read_only, "move_file", "os__move_file") is False
+    assert agent._requires_approval(writable, "move_file", "move_file") is True
+    assert agent._requires_approval(read_only, "move_file", "move_file") is False

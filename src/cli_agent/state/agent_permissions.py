@@ -4,7 +4,7 @@ WRITE_TOOLS = frozenset(
     {
         "write_file",
         "delete_file",
-        "make_directory",
+        "create_directory",
         "copy_file",
         "move_file",
     }

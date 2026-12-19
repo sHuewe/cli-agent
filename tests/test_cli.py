@@ -132,7 +132,7 @@ def test_cli_automation_options_are_repeatable() -> None:
     args = build_parser().parse_args(
         [
             "--approve-tool",
-            "os__write_file",
+            "write_file",
             "--approve-tool",
             "external__run",
             "--add-file-context",
@@ -146,7 +146,7 @@ def test_cli_automation_options_are_repeatable() -> None:
             "prompt",
         ]
     )
-    assert args.approve_tool == ["os__write_file", "external__run"]
+    assert args.approve_tool == ["write_file", "external__run"]
     assert args.context_files == [Path("one.txt"), Path("two.txt")]
     assert args.add_web_context == ["https://docs.example/a", "https://docs.example/b"]
     assert args.prompt == ["prompt"]
@@ -157,8 +157,8 @@ def test_cli_preapproval_matches_exact_tool_name(monkeypatch) -> None:
         raise AssertionError("interactive approval must not be used")
 
     monkeypatch.setattr(cli_module, "approve_tool_call", fail_if_called)
-    callback = build_approval_callback(["os__write_file"])
-    assert asyncio.run(callback("os__write_file", {"path": "a.txt"})) is True
+    callback = build_approval_callback(["write_file"])
+    assert asyncio.run(callback("write_file", {"path": "a.txt"})) is True
 
 
 def test_cli_preapproval_does_not_match_other_tool(monkeypatch) -> None:
@@ -169,9 +169,9 @@ def test_cli_preapproval_does_not_match_other_tool(monkeypatch) -> None:
         return False
 
     monkeypatch.setattr(cli_module, "approve_tool_call", interactive)
-    callback = build_approval_callback(["os__write_file"])
-    assert asyncio.run(callback("os__delete_file", {"path": "a.txt"})) is False
-    assert seen == [("os__delete_file", {"path": "a.txt"})]
+    callback = build_approval_callback(["write_file"])
+    assert asyncio.run(callback("delete_file", {"path": "a.txt"})) is False
+    assert seen == [("delete_file", {"path": "a.txt"})]
 
 
 def test_validator_cli_option_is_no_longer_available() -> None:
@@ -312,7 +312,7 @@ def test_run_sanitizes_dynamic_startup_status_values(
         model=ModelConfig(
             provider="ollama",
             model="model\x1b[2J\u202eevil",
-            base_url="http://localhost:11434",
+            base_url="http://localhost:11434/v1",
         ),
         mcp_servers=(
             McpServerConfig(

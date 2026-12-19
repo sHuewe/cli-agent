@@ -7,8 +7,7 @@ from cli_agent.settings.admin_config import ModelCredentialRule
 from cli_agent.settings.config import ModelConfig
 from cli_agent.models.model import ModelClient
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig, validate_http_url
-from cli_agent.models.ollama import OllamaClient
-from cli_agent.native.provider import NativeOpenAIClient
+from cli_agent.native.provider import NativeOpenAIClient, NativeOllamaClient
 
 
 def _validate_api_key_env(
@@ -48,35 +47,35 @@ def create_model_client(
         purpose="Model",
     )
     if config.provider == "ollama":
-        return OllamaClient(
-            base_url=config.base_url,
-            model=config.model,
-            timeout=config.timeout,
-            context_length=config.context_length,
-            allowed_hosts=network.model_allowed_hosts,
-            tls_trust=network.tls_trust,
-        )
+        if not urlsplit(config.base_url).path.rstrip("/").endswith("/v1"):
+            raise ValueError(
+                "Ollama now uses its OpenAI-compatible API. Set [model].base_url "
+                "to the /v1 endpoint (e.g. http://localhost:11434/v1); "
+                "configure context size on the Ollama server."
+            )
+        client_type = NativeOllamaClient
+    elif config.provider == "openai":
+        client_type = NativeOpenAIClient
+    else:
+        raise ValueError(f"Unbekannter Modell-Provider: {config.provider!r}")
 
-    if config.provider == "openai":
-        _validate_api_key_env(config, credential_rules)
-        api_key = None
-        if config.api_key_env:
-            api_key = os.getenv(config.api_key_env)
-            if not api_key:
-                raise ValueError(
-                    "The configured credential environment variable "
-                    f"{config.api_key_env!r} is not set or is empty."
-                )
+    _validate_api_key_env(config, credential_rules)
+    api_key = None
+    if config.api_key_env:
+        api_key = os.getenv(config.api_key_env)
+        if not api_key:
+            raise ValueError(
+                "The configured credential environment variable "
+                f"{config.api_key_env!r} is not set or is empty."
+            )
 
-        return NativeOpenAIClient(
-            base_url=config.base_url,
-            model=config.model,
-            api_key=api_key,
-            timeout=config.timeout,
-            headers=config.headers,
-            context_length=config.context_length,
-            allowed_hosts=network.model_allowed_hosts,
-            tls_trust=network.tls_trust,
-        )
-
-    raise ValueError(f"Unbekannter Modell-Provider: {config.provider!r}")
+    return client_type(
+        base_url=config.base_url,
+        model=config.model,
+        api_key=api_key,
+        timeout=config.timeout,
+        headers=config.headers,
+        context_length=config.context_length,
+        allowed_hosts=network.model_allowed_hosts,
+        tls_trust=network.tls_trust,
+    )

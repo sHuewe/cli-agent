@@ -57,14 +57,18 @@ class SkillHarness:
         self.active = {}
         self.calls = []
 
-    def prompt_section(self, *, can_activate, can_execute_scripts):
+    def prompt_section(self, *, can_activate, can_execute_scripts, rendered_skills):
         assert can_execute_scripts is False
-        return "Active skill guidance: " + json.dumps(self.active)
+        assert set(rendered_skills) == set(self.active)
+        return "Active skill guidance: " + json.dumps(rendered_skills)
 
     def call(self, name, args):
         self.calls.append((name, args))
         if name == "agent__activate_skill":
-            self.active[args["name"]] = "Use documented prerequisites."
+            self.active[args["name"]] = (
+                f"---\nname: {args['name']}\ndescription: Documented prerequisites\n---\n"
+                "Use documented prerequisites."
+            )
             return '{"status":"active"}'
         return "Original skill resource."
 
@@ -97,7 +101,7 @@ class PlanningHarness:
         tools = [
             _tool(REENTRY, {"question": {"type": "string"}}),
             _tool("agent__activate_skill", {"name": {"type": "string"}}),
-            _tool("os__write_file"), _tool("agent__execute_code"),
+            _tool("write_file"), _tool("agent__execute_code"),
             _tool("agent__add_evidence"), _tool(PLAN_TOOL_NAME),
         ]
         if self._skills.active:
@@ -181,7 +185,7 @@ def test_adaptive_planning_handoff_preserves_sources_and_reuses_plan_state():
 
 def test_planning_reserves_reentry_and_never_executes_unoffered_tools():
     agent = PlanningHarness([
-        _call("os__write_file", {}),
+        _call("write_file", {}),
         _call(REENTRY, {"question": "First"}),
         _call(REENTRY, {"question": "Should not run"}),
         _answer(PLAN),

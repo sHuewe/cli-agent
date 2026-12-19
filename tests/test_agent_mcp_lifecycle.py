@@ -12,7 +12,7 @@ from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.context.agent_knowledge import _OkfOptions
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def make_agent(
@@ -23,7 +23,7 @@ def make_agent(
 ) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         tuple(servers),
         mcp_policy=mcp_policy,
     )
@@ -143,6 +143,13 @@ def test_start_server_rejects_duplicate_connection(tmp_path: Path) -> None:
     asyncio.run(exercise())
 
 
+
+def _initialized_mcp():
+    from mcp.types import InitializeResult, ServerCapabilities, Implementation
+    return InitializeResult(protocolVersion="2024-11-05", capabilities=ServerCapabilities(),
+                            serverInfo=Implementation(name="test", version="1"))
+
+
 def test_connect_server_times_out_during_initialize(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -150,7 +157,7 @@ def test_connect_server_times_out_during_initialize(
     class SlowSession:
         async def initialize(self):
             await asyncio.sleep(1)
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(_parameters, *, errlog):
@@ -425,7 +432,7 @@ def test_external_stdio_requiring_read_is_not_started_without_workspace_access(
         server = McpServerConfig(name="validator")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (server,),
             mcp_policy=McpPolicy(
                 trusted_servers=(
@@ -470,7 +477,7 @@ def test_external_stdio_requiring_read_starts_with_write_workspace_access(
         server = McpServerConfig(name="validator")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (server,),
             mcp_policy=McpPolicy(
                 trusted_servers=(
@@ -508,7 +515,7 @@ def test_external_stdio_receives_core_owned_workspace_access_environment(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -523,7 +530,7 @@ def test_external_stdio_receives_core_owned_workspace_access_environment(
     async def exercise() -> None:
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             workspace_access="read",
         )
@@ -554,7 +561,7 @@ def test_enable_cannot_bypass_workspace_access_requirement(tmp_path: Path) -> No
         server = McpServerConfig(name="validator")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (server,),
             mcp_policy=McpPolicy(
                 trusted_servers=(
@@ -590,7 +597,7 @@ def test_external_stdio_receives_core_owned_workspace_directory_environment(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -606,7 +613,7 @@ def test_external_stdio_receives_core_owned_workspace_directory_environment(
         monkeypatch.setenv("CLI_AGENT_WORKSPACE_DIRECTORY", "/host/attacker")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             workspace_access=workspace_access,
         )
@@ -646,7 +653,7 @@ def test_external_stdio_omits_workspace_directory_without_workspace_access(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -662,7 +669,7 @@ def test_external_stdio_omits_workspace_directory_without_workspace_access(
         monkeypatch.setenv("CLI_AGENT_WORKSPACE_DIRECTORY", "/host/attacker")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             workspace_access="none",
         )

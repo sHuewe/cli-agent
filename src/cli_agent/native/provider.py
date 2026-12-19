@@ -20,6 +20,8 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.ollama import OllamaModel
+from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.output import OutputObjectDefinition
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.tools import ToolDefinition
@@ -141,6 +143,9 @@ def native_messages(messages: list[dict[str, Any]]):
 class NativeOpenAIClient(OpenAIClient):
     """No fallback to the old HTTP chat implementation."""
 
+    def _native_model(self, sdk):
+        return OpenAIChatModel(self.model, provider=OpenAIProvider(openai_client=sdk))
+
     async def chat(self, messages, tools, *, think=None, response_schema=None):
         self._check_context_limit()
         self.last_usage = None
@@ -178,7 +183,7 @@ class NativeOpenAIClient(OpenAIClient):
                     base_url=self.base_url, api_key=self.api_key or "cli-agent-no-key",
                     max_retries=0, timeout=self.timeout, http_client=http_client,
                 )
-                model = OpenAIChatModel(self.model, provider=OpenAIProvider(openai_client=sdk))
+                model = self._native_model(sdk)
                 params = ModelRequestParameters(
                     function_tools=[ToolDefinition(
                         name=t["function"]["name"],
@@ -217,3 +222,14 @@ class NativeOpenAIClient(OpenAIClient):
         if calls:
             message["tool_calls"] = calls
         return message
+
+
+class NativeOllamaClient(NativeOpenAIClient):
+    """Native OllamaModel on the OpenAI-compatible API.
+
+    Context length is set on the Ollama server/model; the inherited
+    context_length setting is only the product's session usage guard.
+    """
+
+    def _native_model(self, sdk):
+        return OllamaModel(self.model, provider=OllamaProvider(openai_client=sdk))

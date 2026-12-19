@@ -283,7 +283,8 @@ class McpLifecycleMixin:
                         and tool.name == "analyze_image" and getattr(self, "_vision_explicit", False)
                         and not getattr(self, "vision_enabled", False)):
                     continue
-                exposed_name = f"{server_config.name}__{tool.name}"
+                exposed_name = (tool.name if server_config.name == "os" and getattr(server_config, "built_in", False)
+                                else f"{server_config.name}__{tool.name}")
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
                 # before committing routes, tool definitions or identity state.
@@ -530,8 +531,7 @@ class McpLifecycleMixin:
                     from urllib.parse import urlsplit
 
                     validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
-                    if vision.provider == "openai":
-                        _validate_api_key_env(vision, self._model_credential_rules)
+                    _validate_api_key_env(vision, self._model_credential_rules)
                     # Pass the effective, already validated admin policy, scoped
                     # to the selected model host. SDK policy may be instance-local.
                     hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
@@ -559,7 +559,7 @@ class McpLifecycleMixin:
                         ],
                         "tls_trust": tls_trust,
                     })
-                    if vision.provider == "openai" and vision.api_key_env:
+                    if vision.api_key_env:
                         credential = os.environ.get(vision.api_key_env)
                         if not credential:
                             raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")
@@ -658,6 +658,21 @@ class McpLifecycleMixin:
             )
             connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection
         else: raise ValueError(f"Unsupported MCP transport: {server_config.transport!r}")
+        if not getattr(server_config, "built_in", False):
+            from cli_agent.native.mcp import create_native_mcp, NativeMCPSession
+            toolset = create_native_mcp(
+                read_stream, write_stream, CancellableClientSession,
+                timeout=MCP_INITIALIZE_TIMEOUT_SECONDS + 1,
+            )
+            await await_mcp_operation(
+                stack.enter_async_context(toolset),
+                timeout_seconds=MCP_INITIALIZE_TIMEOUT_SECONDS,
+                operation=f"MCP-Server {server_config.name!r}: initialize",
+            )
+            return NativeMCPSession(toolset), toolset.instructions
+        # Built-in subprocesses use the explicitly versioned product protocol
+        # and already have the guarded lifecycle. External servers now use the
+        # native MCPToolset on the very same authorized transport.
         session = await stack.enter_async_context(CancellableClientSession(read_stream, write_stream))
         initialize_result = await await_mcp_operation(
             session.initialize(),

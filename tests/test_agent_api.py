@@ -98,9 +98,9 @@ def test_cli_no_host_override():
     assert parser.parse_args(["--with-os-read"]).os_access == "read"
     assert parser.parse_args([]).approve_tool == []
     assert parser.parse_args([
-        "--approve-tool", "os__write_file",
+        "--approve-tool", "write_file",
         "--approve-tool", "external__search",
-    ]).approve_tool == ["os__write_file", "external__search"]
+    ]).approve_tool == ["write_file", "external__search"]
     with pytest.raises(SystemExit):
         parser.parse_args(["--host", "0.0.0.0"])
 
@@ -111,7 +111,7 @@ async def test_context_is_bounded_to_existing_tools():
     async with await client_for(service) as client:
         sid = (await client.post("/sessions", headers=headers(service))).json()["session_id"]
         url = f"/sessions/{sid}/context"
-        assert (await client.patch(url, json={"tools": {"os__write_file": True}}, headers=headers(service))).status_code == 400
+        assert (await client.patch(url, json={"tools": {"write_file": True}}, headers=headers(service))).status_code == 400
         assert (await client.patch(url, json={"okf": True}, headers=headers(service))).status_code == 400
         assert (await client.patch(url, json={"tools": {"read": "true"}}, headers=headers(service))).status_code == 400
         assert (await client.patch(url, json={"tools": {"read": False}}, headers=headers(service))).status_code == 200
@@ -216,7 +216,7 @@ async def test_factory_configuration_uses_server_owned_capabilities(
 
     args = build_parser().parse_args([
         "--workspace", str(tmp_path), "--model", "override", "--with-os-read",
-        "--approve-tool", "os__write_file", "--approve-tool", "external__search",
+        "--approve-tool", "write_file", "--approve-tool", "external__search",
     ])
     service = build_service(args)
     session = await service.create()
@@ -229,13 +229,13 @@ async def test_factory_configuration_uses_server_owned_capabilities(
     assert telemetry_started == [session.agent.telemetry_config]
     assert fake_config.telemetry.enabled is True
     callback = captured[0][1]["approval_callback"]
-    assert await callback("os__write_file", {"path": "a.txt"}) is True
+    assert await callback("write_file", {"path": "a.txt"}) is True
     assert await callback("external__search", {"query": "q"}) is True
-    assert await callback("os__write_file_extra", {"path": "b.txt"}) == "session"
+    assert await callback("write_file_extra", {"path": "b.txt"}) == "session"
     assert await callback("OS__write_file", {}) == "session"
     assert await callback("os__*", {}) == "session"
     assert approval_fallbacks == [
-        (session, "os__write_file_extra", {"path": "b.txt"}),
+        (session, "write_file_extra", {"path": "b.txt"}),
         (session, "OS__write_file", {}),
         (session, "os__*", {}),
     ]

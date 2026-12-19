@@ -14,7 +14,7 @@ from cli_agent.workflows.flow_output_validator import (
 def make_flow(root, *, script=None):
     (root / "prompt.md").write_text("Produce JSON.", encoding="utf-8")
     (root / "config.toml").write_text(
-        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434"\n',
+        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434/v1"\n',
         encoding="utf-8",
     )
     (root / "validator.py").write_text(

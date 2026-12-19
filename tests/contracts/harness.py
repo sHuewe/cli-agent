@@ -52,7 +52,7 @@ class ScriptedProvider:
         with self.lock:
             self.pending.extend(replies)
 
-    def respond(self, request: dict, *, ollama: bool = False, embedding: bool = False) -> tuple[int, dict, dict]:
+    def respond(self, request: dict, *, embedding: bool = False) -> tuple[int, dict, dict]:
         with self.lock:
             self.requests.append(request)
             try:
@@ -68,18 +68,6 @@ class ScriptedProvider:
                     return 200, {}, reply
                 message = ({"role": "assistant", "content": reply}
                            if isinstance(reply, str) else reply)
-                if ollama:
-                    # Native Ollama uses object arguments rather than JSON strings.
-                    if message.get("tool_calls"):
-                        message = {**message, "tool_calls": [
-                            {"function": {**item["function"], "arguments": json.loads(item["function"]["arguments"])}}
-                            for item in message["tool_calls"]
-                        ]}
-                    return 200, {}, {
-                        "model": request.get("model", "contract-model"), "message": message,
-                        "done": True, "done_reason": "stop",
-                        "prompt_eval_count": 10, "eval_count": 5,
-                    }
                 return 200, {}, {
                     "id": "chatcmpl-" + uuid4().hex,
                     "object": "chat.completion",
@@ -110,14 +98,14 @@ def serve_provider():
             pass
 
         def do_POST(self):
-            if self.path not in {"/v1/chat/completions", "/api/chat", "/api/embed"}:
+            if self.path not in {"/v1/chat/completions", "/api/embed"}:
                 provider.failures.append(f"Unexpected POST {self.path}")
                 self.send_error(404)
                 return
             try:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 status, headers, payload = provider.respond(
-                    request, ollama=self.path == "/api/chat", embedding=self.path == "/api/embed",
+                    request, embedding=self.path == "/api/embed",
                 )
                 encoded = json.dumps(payload).encode()
                 self.send_response(status)

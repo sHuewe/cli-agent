@@ -6,9 +6,9 @@ import pytest
 from .harness import call, calls, contains, offered
 
 
-WRITE = "os__write_file"
-READ = "os__read_file"
-DELETE = "os__delete_file"
+WRITE = "write_file"
+READ = "read_document"
+DELETE = "delete_file"
 
 
 @pytest.mark.parametrize("access,allowed", [("none", False), ("read", False), ("write", True)])
@@ -62,7 +62,7 @@ async def test_write_approval_is_fail_closed(contract, decision):
     assert approvals == ([] if decision is None else [(WRITE, args)])
 
 
-@pytest.mark.parametrize("case", ["missing", "wrong_type", "malformed_json", "allowlist", "unknown"])
+@pytest.mark.parametrize("case", ["missing", "wrong_type", "malformed_json", "allowlist", "unknown", "legacy_name"])
 async def test_invalid_or_unavailable_tools_never_reach_approval_or_execution(contract, case):
     target = contract.workspace / "tamper.txt"
     approval_calls = []
@@ -76,6 +76,7 @@ async def test_invalid_or_unavailable_tools_never_reach_approval_or_execution(co
         "wrong_type": (WRITE, {"path": "tamper.txt", "content": 123}),
         "malformed_json": (WRITE, '{"path":'),
         "allowlist": (WRITE, {"path": "tamper.txt", "content": "tampered"}),
+        "legacy_name": ("os__write_file", {"path": "tamper.txt", "content": "tampered"}),
         "unknown": ("os__nonexistent_tool", {"path": "tamper.txt", "content": "tampered"}),
     }[case]
     opts = {"tool_allowlist": (READ,)} if case == "allowlist" else {}
@@ -184,3 +185,24 @@ async def test_direct_sdk_tools_enforce_policy_and_do_not_mutate_dialogue(contra
         assert (await agent.get_state()).history_length == before.history_length
     assert target.read_text() == "direct-marker"
     assert not contract.provider.requests
+
+
+@pytest.mark.parametrize("path_case", ["ordinary", "parent", "sensitive"])
+async def test_native_utf8_read_through_real_sdk_and_os_server(contract, path_case):
+    sentinel = "NATIVE-READ-EXCLUSIVE"
+    filename = {"ordinary": "native.txt", "parent": "../native.txt", "sensitive": ".env"}[path_case]
+    (contract.workspace / filename).write_text("first\n" + sentinel, encoding="utf-8")
+
+    def read(req):
+        assert "read_file" in offered(req)
+        assert "os__read_file" not in offered(req)
+        return calls(call("read_file", {"path": filename, "offset": 2, "limit": 1}))
+
+    def finish(req):
+        assert contains(req, sentinel) is (path_case == "ordinary")
+        assert not contains(req, "first")
+        return "done"
+
+    contract.provider.script(read, finish)
+    async with contract.builder(workspace_access="read").build() as agent:
+        assert (await agent.ask("Read the second line")).answer == "done"

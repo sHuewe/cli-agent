@@ -11,7 +11,7 @@ from cli_agent.sdk import ImageAttachment
 from .harness import call, calls, contains, offered
 
 ADD = "agent__add_evidence"
-WRITE = "os__write_file"
+WRITE = "write_file"
 
 
 async def test_history_is_persistent_until_reset_and_events_are_balanced(contract):
@@ -161,14 +161,14 @@ async def test_json_response_contract_on_real_engine(contract):
 
 
 async def test_ollama_configuration_and_builtin_data_calculation(contract):
-    contract.project(base_url=contract.provider.url.removesuffix("/v1"))
+    contract.project()
     config = contract.config.read_text().replace('provider = "openai"', 'provider = "ollama"')
     contract.config.write_text(config, encoding="utf-8")
 
     def calculate(req):
         assert "data__calculate" in offered(req)
-        assert "os__read_file" not in offered(req)
-        assert "os__write_file" not in offered(req)
+        assert "read_document" not in offered(req)
+        assert "write_file" not in offered(req)
         return calls(call("data__calculate", {"expression": "123 * 456"}))
 
     def result(req):
