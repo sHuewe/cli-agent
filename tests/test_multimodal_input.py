@@ -17,7 +17,8 @@ from cli_agent.models.image_input import (
     ImageAttachment, MAX_IMAGE_BYTES, normalize_images, user_message, validate_history_images,
     redact_image_messages,
 )
-from cli_agent.models.openai_client import OpenAIClient
+from cli_agent.native.provider import native_messages
+from pydantic_ai.messages import BinaryContent
 from cli_agent.platform import os_mcp_server, vision_analysis
 from cli_agent.platform.os_operations import Workspace
 from cli_agent.runtime.agent import CliAgent
@@ -76,11 +77,10 @@ def test_image_validation_and_provider_conversion():
     message = user_message("What?", attached)
     validate_history_images([message], enabled=True)
     original = copy.deepcopy(message)
-    openai = OpenAIClient._convert_messages([message])[0]
-    assert openai["content"][0] == {"type": "text", "text": "What?"}
-    assert openai["content"][1]["image_url"]["url"] == "data:image/png;base64," + attached[0]["data"]
-    assert openai["content"][2]["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    assert "images" not in openai
+    native = native_messages([message])[0].parts[0].content
+    assert native[0] == "What?"
+    assert isinstance(native[1], BinaryContent) and native[1].data == PNG and native[1].media_type == "image/png"
+    assert isinstance(native[2], BinaryContent) and native[2].data == JPEG and native[2].media_type == "image/jpeg"
     assert message == original
     assert redact_image_messages(message)["images"][0]["data"] == "[image payload omitted]"
     with pytest.raises(ValueError, match="disabled"):
@@ -305,8 +305,8 @@ async def test_shared_model_tool_and_disabled_registration(tmp_path, monkeypatch
     config = McpServerConfig(name="os")
     workspace = Workspace.from_directory(tmp_path, config)
     model = Model()
-    vision = vision_analysis.VisionConfig("fake", "http://localhost:9000", None, client=model)
-    result = await vision_analysis.analyze_image_with_model(
+    vision = vision_analysis.VisionConfig(model)
+    result = await vision_analysis.analyze_image(
         workspace, "picture.png", "Question", vision, context="context"
     )
     assert result == "answer"

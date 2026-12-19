@@ -4,6 +4,10 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ## [Unreleased]
 
+### Removed
+
+- Remove the obsolete direct OpenAI chat client, separate standalone workspace Vision HTTP transport and their unused message/response conversions. Deprecated Vision environment configuration uses the shared native provider, including administrative TLS/credentials and a bounded response. Keep token/context limits, retry policy, telemetry, audit and AI output labeling; share the native tool-definition projection across product toolsets and provider requests.
+
 ### Added
 
 - Reusable native Pydantic AI security components in the existing distribution: protected Workspace/FileSystem capability, strict deferred batch resolver, scoped MCP tools, offline interpreter and immutable skill snapshots; verified against real native Agent runs. Add native exact edit_file with per-tool approval, Flow mutation scope and Web UI diff/snapshot review.

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 import base64
+import copy
 import json
 from urllib.parse import urlsplit
 
@@ -27,15 +28,21 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.tools import ToolDefinition
 
 from cli_agent.models.image_input import image_mime
-from cli_agent.models.model import TokenUsage
+from cli_agent.models.model import (
+    CONTEXT_LIMIT_MARGIN, ContextLimitReachedError, ModelRequestError, TokenUsage,
+)
 from cli_agent.models.model_http import (
     MAX_MODEL_RESPONSE_BYTES,
     MAX_MODEL_ERROR_BODY_BYTES,
     is_retryable_model_http_status,
     is_retryable_provider_error,
 )
-from cli_agent.models.openai_client import OpenAIClient, OpenAIError
-from cli_agent.security.tls import create_tls_context
+from cli_agent.security.network_policy import LOCAL_HOSTS, validate_http_url
+from cli_agent.security.tls import TlsTrustRule, create_tls_context
+
+
+class OpenAIError(ModelRequestError):
+    pass
 
 
 class _BoundedStream(httpx2.AsyncByteStream):
@@ -55,6 +62,10 @@ class _BoundedStream(httpx2.AsyncByteStream):
 
 
 class _BoundedTransport(httpx2.AsyncHTTPTransport):
+    def __init__(self, *, max_response_bytes: int | None = None, **kwargs):
+        super().__init__(**kwargs)
+        self.max_response_bytes = max_response_bytes
+
     async def handle_async_request(self, request):
         response = await super().handle_async_request(request)
         # Compressed payloads could inflate beyond the raw-stream limit; the
@@ -63,6 +74,17 @@ class _BoundedTransport(httpx2.AsyncHTTPTransport):
             await response.aclose()
             raise OpenAIError("Unexpected compressed model response.", retryable=False)
         limit = MAX_MODEL_RESPONSE_BYTES if response.is_success else MAX_MODEL_ERROR_BODY_BYTES
+        if response.is_success and self.max_response_bytes is not None:
+            limit = min(limit, self.max_response_bytes)
+        # Reject a declared oversized body early, and count actual streamed
+        # bytes regardless of the declaration or transfer encoding.
+        try:
+            declared = int(response.headers.get("content-length", ""))
+        except ValueError:
+            declared = None
+        if declared is not None and declared > limit:
+            await response.aclose()
+            raise OpenAIError("Model response exceeded the configured byte limit.", retryable=False)
         response.stream = _BoundedStream(response.stream, limit)
         return response
 
@@ -99,6 +121,23 @@ def _transport_policy_error(exc: BaseException) -> OpenAIError | None:
             return cause
         cause = cause.__cause__
     return None
+
+
+def native_tool_definition(
+    tool: dict[str, Any], *, sequential: bool = False, require_schema: bool = True,
+) -> ToolDefinition:
+    """Project the policy-owned catalog into a native tool definition once.
+
+    Copy the schema: native model/profile processing must not mutate the
+    trusted catalog shared by approval and effect validation.
+    """
+    function = tool["function"]
+    schema = function["parameters"] if require_schema else (function.get("parameters") or {})
+    return ToolDefinition(
+        name=function["name"], description=function.get("description"),
+        parameters_json_schema=copy.deepcopy(schema),
+        sequential=sequential,
+    )
 
 
 def native_messages(messages: list[dict[str, Any]]):
@@ -140,8 +179,71 @@ def native_messages(messages: list[dict[str, Any]]):
     return result
 
 
-class NativeOpenAIClient(OpenAIClient):
-    """No fallback to the old HTTP chat implementation."""
+class NativeOpenAIClient:
+    """Guarded Pydantic AI provider implementing the product ModelClient protocol."""
+
+    supports_structured_output = True
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        api_key: str | None,
+        timeout: float = 120.0,
+        headers: dict[str, str] | None = None,
+        context_length: int | None = None,
+        allowed_hosts: tuple[str, ...] = LOCAL_HOSTS,
+        tls_trust: tuple[TlsTrustRule, ...] = (),
+        max_response_bytes: int | None = None,
+    ) -> None:
+        self.base_url = validate_http_url(
+            base_url,
+            allowed_hosts=allowed_hosts,
+            purpose="OpenAI-Modell",
+        ).rstrip("/")
+        if max_response_bytes is not None and (type(max_response_bytes) is not int or max_response_bytes < 1):
+            raise ValueError("max_response_bytes must be a positive integer.")
+        self.max_response_bytes = max_response_bytes
+        self.tls_trust = tls_trust
+        self.model = model
+        self.api_key = api_key
+        self.timeout = timeout
+        self.headers = dict(headers or {})
+        self.context_length = context_length
+        self.last_usage: TokenUsage | None = None
+        self.last_finish_reason: str | None = None
+        self.usage_history: list[TokenUsage | None] = []
+        self._context_limit_reached = False
+
+    def _context_limit_error(self) -> ContextLimitReachedError:
+        usage = self.last_usage
+        if usage is None or self.context_length is None:
+            return ContextLimitReachedError(
+                "The current session's context limit was reached. "
+                "Es werden keine weiteren Modellanfragen gesendet. Bitte starte "
+                "eine neue Sitzung."
+            )
+        return ContextLimitReachedError(
+            "The current session's context limit was reached. "
+            f"Input of the most recent model call: {usage.input_tokens} Tokens; "
+            f"configured limit: {self.context_length} Tokens; "
+            f"safety margin: {CONTEXT_LIMIT_MARGIN} Tokens. "
+            "The model response was discarded. No more "
+            "model requests will be sent. Start a new session."
+        )
+
+    def _check_context_limit(self) -> None:
+        if self._context_limit_reached:
+            raise self._context_limit_error()
+        if (
+            self.context_length is not None
+            and self.last_usage is not None
+            and self.last_usage.input_tokens + CONTEXT_LIMIT_MARGIN
+            >= self.context_length
+        ):
+            self._context_limit_reached = True
+            raise self._context_limit_error()
 
     def _native_model(self, sdk):
         return OpenAIChatModel(self.model, provider=OpenAIProvider(openai_client=sdk))
@@ -170,7 +272,7 @@ class NativeOpenAIClient(OpenAIClient):
 
         transport = _BoundedTransport(
             verify=create_tls_context(self.base_url, self.tls_trust),
-            trust_env=False, retries=0,
+            max_response_bytes=self.max_response_bytes, trust_env=False, retries=0,
         )
         try:
             async with httpx2.AsyncClient(
@@ -185,11 +287,7 @@ class NativeOpenAIClient(OpenAIClient):
                 )
                 model = self._native_model(sdk)
                 params = ModelRequestParameters(
-                    function_tools=[ToolDefinition(
-                        name=t["function"]["name"],
-                        description=t["function"].get("description"),
-                        parameters_json_schema=t["function"]["parameters"],
-                    ) for t in tools],
+                    function_tools=[native_tool_definition(t) for t in tools],
                     output_mode="native" if response_schema is not None else "text",
                     output_object=(OutputObjectDefinition(response_schema, name="agent_response", strict=True)
                                    if response_schema is not None else None),

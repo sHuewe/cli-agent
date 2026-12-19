@@ -1,6 +1,8 @@
 # Model integrations
 
-`model.py` defines model-client interfaces and retry policy. `model_factory.py` selects providers; `native/provider.py` implements the native Pydantic AI chat providers and guarded transport. `model_http.py` contains request handling; `prompt_template.py` renders templates and variables.
+`model.py` defines model-client interfaces and retry policy. `model_factory.py` selects providers; `native/provider.py` implements the native Pydantic AI chat providers and guarded transport. `model_http.py` contains response limits and retry classifiers; `prompt_template.py` renders templates and variables.
+
+All chat and workspace Vision requests use the same guarded native provider. The old direct HTTP chat and Vision implementations are removed; the deprecated Vision environment variables still select the native provider.
 
 The agent runtime owns conversations, permissions and MCP execution. Model providers do not own workspace state and must enforce the configured transport/network constraints.
 

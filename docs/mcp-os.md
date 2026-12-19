@@ -81,7 +81,7 @@ All omitted Vision model fields inherit the effective main model configuration, 
 
 `vision.enabled = false` removes the built-in image tool and rejects native image input, even when old `VISION_*` environment variables are set. Without a `[vision]` section, the old `VISION_MODEL`, `VISION_BASE_URL`, `VISION_TIMEOUT` and `VISION_API_KEY_ENV` settings remain supported for the workspace tool only. They are deprecated; prefer the TOML configuration. A timeout override is an HTTP inactivity timeout (up to 540 seconds), not the separate outer MCP deadline. Restart sessions after changing configuration.
 
-The configured Vision model uses the shared ModelClient and returns a bounded textual answer or a sanitized error; provider response bodies and raw image data are not included in error messages.
+All workspace Vision configurations (including the deprecated environment variables and a standalone OS MCP server) use the same native Pydantic AI ModelClient and administrative transport policy. The legacy direct HTTP client is removed. Successful HTTP responses are bounded to 256,000 bytes; the tool returns a bounded textual answer or a sanitized error, never provider response bodies or raw image data.
 
 **The call always requires separate tool approval, even with `--with-os-read`.** Approving permits the image content and freely formulated question to be sent to the configured model server. Unlike `read_file`, image bytes do not enter the main agent's textual context. `--approve-tool analyze_image` explicitly preapproves it for the current process.
 

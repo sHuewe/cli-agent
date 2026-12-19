@@ -18,8 +18,9 @@ IMPLEMENTATIONS = {
     ),
     "models": (
         "model", "model_factory", "model_http",
-        "openai_client", "prompt_template",
+        "prompt_template",
     ),
+    "native": ("provider", "runtime"),
     "context": (
         "file_context", "web_context", "web_context_agent",
         "pdf_text", "knowledge_vector", "agent_knowledge",
