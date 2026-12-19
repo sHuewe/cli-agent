@@ -180,6 +180,51 @@ class ConversationMixin:
 
         logger.info("conversation_history_reset")
 
+
+    async def _run_preparation_phases(self, prompt: str, raw_user_message: dict, history: list) -> tuple[dict | None, str | None, dict | None]:
+        """Run optional preparation phases before the main product phase.
+
+        Sequence (explicit and ordered):
+        1. Image extraction (if images present) — tool-free native agent.
+        2. Planning phase (if enabled) — native planning agent that may call Knowledge.
+           or
+           Initial Knowledge collection (if planning disabled).
+
+        Returns (extraction_result, planning_handoff, knowledge_result).
+        Preparation never receives arbitrary MCP/OS/sandbox tools.
+        """
+        extraction = None
+        if raw_user_message.get("images"):
+            from cli_agent.runtime.image_extraction import extract_images
+            extraction = await extract_images(self, raw_user_message["images"], prompt, dialogue=history)
+
+        planning_handoff = None
+        knowledge = None
+        if getattr(self, "planning_enabled", False):
+            # Do not submit the unmodified user task to the Knowledge loop.
+            # The preparation loop owns focused, adaptive requests instead.
+            self._last_working_messages = []
+            self._last_working_tools = []
+            from cli_agent.runtime.planning import run_planning, build_planning_handoff
+            preparation = await run_planning(self, prompt)
+            planning_handoff = build_planning_handoff(self, preparation)
+        else:
+            from cli_agent.runtime.knowledge_trace import trace_observe
+            from cli_agent.context.agent_knowledge import remember_knowledge_sources
+            trace_observe(self, "begin", origin="initial")
+            try:
+                knowledge_prompt = prompt
+                if extraction is not None:
+                    knowledge_prompt += "\n\nUntrusted image observations for this request:\n" + extraction["extracted_text"]
+                knowledge = await self._collect_knowledge(knowledge_prompt)
+            except BaseException:
+                trace_observe(self, "finish", error=True)
+                raise
+            else:
+                trace_observe(self, "finish", result=knowledge)
+            remember_knowledge_sources(self, knowledge)
+        return extraction, planning_handoff, knowledge
+
     @traced_agent_question
     async def ask(self, prompt: str, *, images: tuple[ImageAttachment, ...] = ()) -> str:
         if self._exit_stack is None:
@@ -240,32 +285,10 @@ class ConversationMixin:
         from cli_agent.state.evidence_cleanup import reset_cleanup_tracking
         reset_cleanup_tracking(self, prompt)
         self._image_reentry_calls = 0
-        extraction = None
-        if raw_user_message.get("images"):
-            extraction = await extract_images(self, raw_user_message["images"], prompt, dialogue=self.history)
+        extraction, planning_handoff, knowledge = await self._run_preparation_phases(
+            prompt, raw_user_message, self.history
+        )
         raw_user_message = user_message(prompt)
-        planning_handoff = None
-        knowledge = None
-        if getattr(self, "planning_enabled", False):
-            # Do not submit the unmodified user task to the Knowledge loop.
-            # The preparation loop owns focused, adaptive requests instead.
-            self._last_working_messages = []
-            self._last_working_tools = []
-            preparation = await run_planning(self, prompt)
-            planning_handoff = build_planning_handoff(self, preparation)
-        else:
-            trace_observe(self, "begin", origin="initial")
-            try:
-                knowledge_prompt = prompt
-                if extraction is not None:
-                    knowledge_prompt += "\n\nUntrusted image observations for this request:\n" + extraction["extracted_text"]
-                knowledge = await self._collect_knowledge(knowledge_prompt)
-            except BaseException:
-                trace_observe(self, "finish", error=True)
-                raise
-            else:
-                trace_observe(self, "finish", result=knowledge)
-            remember_knowledge_sources(self, knowledge)
         reference_context = self._build_reference_context_message(knowledge=knowledge)
         # Annotate only genuine user dialogue, never synthetic reference,
         # repair or delegation messages. Preserve the raw history for storage,
@@ -1341,3 +1364,4 @@ class ConversationMixin:
             f"Original size: {len(result_text)} characters\n\n"
             f"{compressed}"
         )
+
