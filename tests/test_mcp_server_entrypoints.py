@@ -176,6 +176,7 @@ def _workspace_stub(calls):
         search_text=lambda path, text, max_results=50: calls.append(("search", path, text, max_results)) or "matches",
         find_files=lambda path, pattern, max_results=100: calls.append(("find", path, pattern, max_results)) or "files",
         file_info=lambda path: calls.append(("info", path)) or "metadata",
+        calls=calls,
         write_file=lambda path, content: calls.append(("write", path, content)) or "written",
         delete_file=lambda path: calls.append(("delete", path)) or "deleted",
         make_directory=lambda path: calls.append(("mkdir", path)) or "created",
@@ -193,6 +194,10 @@ class _NativeWorkspaceStub:
 
     async def read_file(self, path, offset, limit):
         return self.workspace.read_file(path, start_line=offset, end_line=None if limit is None else offset + limit - 1)
+
+    async def edit_file(self, path, old_text, new_text):
+        self.workspace.calls.append(("edit", path, old_text, new_text))
+        return "edited"
 
     async def write_file(self, path, content):
         return self.workspace.write_file(path, content)
@@ -277,18 +282,21 @@ def test_os_create_server_write_mode_registers_and_delegates_write_tools(monkeyp
         "find_workspace_files",
         "workspace_file_info",
         "write_file",
+        "edit_file",
         "delete_file",
         "create_directory",
         "copy_file",
         "move_file",
     }
     assert asyncio.run(server.tools["write_file"]("a.txt", "hello")) == "written"
+    assert asyncio.run(server.tools["edit_file"]("a.txt", "hello", "world")) == "edited"
     assert server.tools["delete_file"]("a.txt") == "deleted"
     assert asyncio.run(server.tools["create_directory"]("folder")) == "created"
     assert server.tools["copy_file"]("src.txt", "dst.txt") == "copied"
     assert server.tools["move_file"]("old.txt", "new.txt") == "moved"
     assert calls == [
         ("write", "a.txt", "hello"),
+        ("edit", "a.txt", "hello", "world"),
         ("delete", "a.txt"),
         ("mkdir", "folder"),
         ("copy", "src.txt", "dst.txt"),

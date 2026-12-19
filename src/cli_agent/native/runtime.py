@@ -420,19 +420,14 @@ class ProductPhase:
         # All authorization, including arguments and per-call approval, remains
         # at the effect boundary. Match native IDs and names against the exact
         # batch captured from the provider, before any effect is attempted.
+        from cli_agent.native.deferred import resolve_effect_batch
         expected = {c["id"]: c["function"]["name"] for c in self.accepted}
-        rejected = set(self.results)
-        if requests.approvals:
-            raise RuntimeError("Unexpected native approval kind in product effect batch.")
-        pending = {c.tool_call_id: c.tool_name for c in requests.calls}
-        if (len(pending) != len(requests.calls)
-                or set(expected) - set(pending)
-                or any(expected.get(i) != n and i not in rejected for i, n in pending.items())):
-            raise RuntimeError("Deferred tool requests do not match the authorized response batch.")
-        results = {}
-        for call in requests.calls:
-            results[call.tool_call_id] = await self.execute(call.tool_call_id, call.tool_name)
-        return requests.build_results(calls=results)
+        rejected = {c["id"]: c["function"]["name"]
+                    for c in (self.pending or {}).get("tool_calls", ())
+                    if c["id"] in self.results and c["id"] not in expected}
+        return await resolve_effect_batch(
+            requests, accepted=expected, rejected=rejected, execute=self.execute,
+        )
 
     def fallback(self, selection, reason):
         result = _fallback_knowledge_selection(selection, self.knowledge_state, reason=reason)

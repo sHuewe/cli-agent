@@ -206,3 +206,25 @@ async def test_native_utf8_read_through_real_sdk_and_os_server(contract, path_ca
     contract.provider.script(read, finish)
     async with contract.builder(workspace_access="read").build() as agent:
         assert (await agent.ask("Read the second line")).answer == "done"
+
+
+@pytest.mark.parametrize("access,approved", [("read", True), ("write", False), ("write", True)])
+async def test_native_edit_is_a_separately_approved_mutation(contract, access, approved):
+    target = contract.workspace / "edit.txt"
+    target.write_text("before", encoding="utf-8")
+    decisions = []
+
+    async def approve(name, arguments):
+        decisions.append(name)
+        assert target.read_text(encoding="utf-8") == "before"
+        return approved
+
+    def request(req):
+        assert ("edit_file" in offered(req)) is (access == "write")
+        return calls(call("edit_file", {"path": "edit.txt", "old_text": "before", "new_text": "after"}))
+
+    contract.provider.script(request, "done")
+    async with contract.builder(workspace_access=access).with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Change the text")).answer == "done"
+    assert decisions == (["edit_file"] if access == "write" else [])
+    assert target.read_text(encoding="utf-8") == ("after" if access == "write" and approved else "before")

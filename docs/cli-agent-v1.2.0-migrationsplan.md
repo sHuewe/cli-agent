@@ -164,3 +164,15 @@ Bei einer Änderung der internen Modell-Wire-Protokolle (z. B. native Output-Too
 - [Pydantic-AI-Experiment](https://github.com/sHuewe/pydantic-ai-experimental)
 
 Die nativen Bausteine sind dokumentierte Kandidaten, keine bereits verifizierte Kompatibilität mit cli-agent. Der Plan ist eine Reihenfolge für die Migration; die genaue API der zum Release gepinnten Version und die technische Sicherheitsgleichwertigkeit werden jeweils im betreffenden Sub-PR belegt.
+
+
+## 6. Abschlussarbeiten nach dem produktiven Cutover
+
+Die Architekturentscheidungen aus PR22 und die Vorbereitung von PR24/25
+werden in [v1.2.0-secure-components.md](v1.2.0-secure-components.md)
+dokumentiert. Native Erweiterungspunkte bleiben Bestandteil von cli-agent
+und können in gewöhnlichen Pydantic-AI-Projekten verwendet werden; kein
+separates Repository oder Paket. Die Gleichwertigkeitsprüfung hat Vorrang
+vor einer bloßen Umstellung auf native Komponenten. Der Live-/Qualitäts-
+und Sicherheitsnachweis, die CI-Gates, die separate Utils-Migration und
+die explizite Release-Freigabe bleiben verbindlich.

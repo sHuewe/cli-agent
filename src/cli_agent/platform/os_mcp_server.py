@@ -196,6 +196,16 @@ Only write, move or delete a file when the user requested a file change.
             return await filesystem.write_file(path, content)
 
         @mcp.tool()
+        async def edit_file(path: str, old_text: str, new_text: str) -> str:
+            """Replace one unique exact text occurrence in an authorized UTF-8 file.
+
+            Read the file first. The original text must occur exactly once.
+            Only modify a file if the user requested the change. The path
+            must be relative to the workspace; absolute paths and '..' are forbidden.
+            """
+            return await filesystem.edit_file(path, old_text, new_text)
+
+        @mcp.tool()
         def delete_file(path: str) -> str:
             """
             Delete a file from the project workspace.
