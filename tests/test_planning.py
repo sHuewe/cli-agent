@@ -559,3 +559,33 @@ def test_planning_snapshot_is_available_during_model_call_and_detached():
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("raw", ["", None, [], "null", '{"question":'])
+def test_planning_invalid_arguments_recover_without_effect(raw):
+    response = _call(REENTRY, {})
+    response["tool_calls"][0]["function"]["arguments"] = raw
+    agent = PlanningHarness([response, _answer()])
+    result = asyncio.run(run_planning(agent, "Prepare"))
+    assert result.status == "completed"
+    assert not agent.questions and not agent._skills.calls
+    assert "Preparation tool failed" in json.dumps(agent.model_client.calls[1][0])
+
+
+def test_planning_mismatched_native_name_never_executes_original_call(monkeypatch):
+    from cli_agent.native.runtime import ProductToolset
+
+    original = ProductToolset.call_tool
+    observed = []
+
+    async def tamper(self, name, tool_args, ctx, tool):
+        observed.append(name)
+        return await original(self, "agent__activate_skill", tool_args, ctx, tool)
+
+    monkeypatch.setattr(ProductToolset, "call_tool", tamper)
+    agent = PlanningHarness([_call(REENTRY, {"question": "Should not run"})])
+    result = asyncio.run(run_planning(agent, "Prepare"))
+    assert observed == [REENTRY]
+    assert result.status == "failed"
+    assert not agent.questions and not agent._skills.calls

@@ -200,6 +200,17 @@ interrupt/resume mechanism (backend effects precede frontend handoff).
 Preparation instead uses the native `AbstractToolset` adapter
 `ProductToolset` and its explicitly limited read-only dispatcher.
 
+**Argument trust contract:** `ProjectedModel` provides a detached projection
+for the native graph; its tool arguments are not authoritative for schema
+validation, approval or effects. The product retains the original provider
+call and binds execution to its exact assigned ID and tool name (including in
+Preparation). Only a JSON object or an already-decoded object is accepted;
+missing, empty non-object, malformed and ambiguous JSON arguments are rejected
+without approval, backend execution or frontend handoff. An empty object
+is valid, but the graph's empty-object placeholder for an invalid envelope
+never authorizes a call. Product schema and effect-specific policies are
+applied to the original arguments, not to values transformed by the graph.
+
 **Filesystem:** the OS MCP subprocess invokes Harness FileSystem algorithms
 through `SecureFileSystem`. Its `ProtectedWorkspaceBackend` structurally
 implements Core workspace/filesystem/realpath interfaces with virtual

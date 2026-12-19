@@ -9,6 +9,7 @@ second copy of the user's session.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import uuid
 from typing import Any
@@ -42,6 +43,7 @@ from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_T
 from cli_agent.platform.telemetry import span, set_attribute
 from cli_agent.models.model import ModelRequestError, log_model_call_diagnostics
 from cli_agent.security.audit import record_security_event
+from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
 
@@ -83,16 +85,19 @@ class ProjectedModel(Model):
             parts.append(TextPart(str(message["content"])))
         for call in message.get("tool_calls") or ():
             function = call.get("function") or {}
-            # Pydantic dispatches only object arguments. The trusted backend
-            # validates the original arguments (including malformed JSON) and
-            # records its denial; never replace the original call in history.
-            raw = function.get("arguments") or {}
+            # This is only a graph projection, never the arguments for an
+            # effect. Even for decoded SDK dictionaries, the native graph
+            # must not share mutable objects with the product-owned call.
+            # An invalid envelope gets an inert placeholder for routing its
+            # rejection; product admission rejects the original arguments.
             try:
-                parsed = json.loads(raw) if isinstance(raw, str) else raw
-            except (TypeError, ValueError):
-                parsed = None
+                parsed = parse_tool_arguments(function.get("arguments"))
+            except ValueError:
+                projected = {}
+            else:
+                projected = copy.deepcopy(parsed)
             parts.append(ToolCallPart(
-                str(function.get("name") or ""), parsed if isinstance(parsed, dict) else {}, call["id"],
+                str(function.get("name") or ""), projected, call["id"],
             ))
         usage = getattr(self.phase.agent.model_client, "last_usage", None)
         return ModelResponse(parts=parts, model_name=self.model_name, usage=RequestUsage(
@@ -366,14 +371,23 @@ class ProductPhase:
             name = call.get("function", {}).get("name")
             flow_allowed = getattr(agent, "_flow_tool_allowlist", None)
             flow_denied = flow_allowed is not None and name not in flow_allowed
+            reason = None
+            outcome = "not_offered"
             if index >= remaining or name not in permitted or flow_denied or (phase == "knowledge" and index > 0):
+                reason = ("Tool-call limit reached." if index >= remaining else
+                          "Tool is not allowed by this Flow step." if flow_denied else
+                          "Tool does not exist in this phase or is disabled by policy.")
+            else:
+                try:
+                    parse_tool_arguments(call["function"].get("arguments"))
+                except ValueError as exc:
+                    reason = str(exc)
+                    outcome = "invalid_arguments"
+            if reason is not None:
                 if self.request_limit is None:
                     self.state.tool_calls += 1
-                record_security_event(agent, "tool_rejected", "not_offered")
-                error = agent._append_tool_error(messages, call, name,
-                    "Tool-call limit reached." if index >= remaining else
-                    "Tool is not allowed by this Flow step." if flow_denied else
-                    "Tool does not exist in this phase or is disabled by policy.")
+                record_security_event(agent, "tool_rejected", outcome)
+                error = agent._append_tool_error(messages, call, name, reason)
                 self.results[call["id"]] = error["content"]
                 self.rejections.append((message, call, error))
             else:
@@ -382,10 +396,14 @@ class ProductPhase:
 
     async def execute(self, call_id, name):
         async with self.lock:
+            # Require exact identity even for previously rejected/resolved
+            # calls. A native caller cannot retrieve or execute another call
+            # by presenting its ID with a different name.
+            if not any(c["id"] == call_id and c["function"]["name"] == name
+                       for c in (self.pending or {}).get("tool_calls", ())):
+                raise ModelRetry("Tool was not authorized in this phase.")
             if call_id in self.results:
                 return self.results[call_id]
-            # Require exact identity from the response whose offered catalog is
-            # recorded above. A native tool handler cannot invent a new call.
             if not any(c["id"] == call_id and c["function"]["name"] == name for c in self.accepted):
                 raise ModelRetry("Tool was not authorized in this phase.")
             if not self.dispatched:

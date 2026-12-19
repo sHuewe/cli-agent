@@ -18,6 +18,8 @@ from cli_agent.runtime.agent_loop import _assign_tool_call_ids
 from cli_agent.runtime.skills import ACTIVATE_SKILL, SKILL_TOOL_NAMES
 from cli_agent.security.mcp_limits import await_mcp_operation
 from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments
+from cli_agent.security.tool_arguments import parse_tool_arguments
+from cli_agent.security.audit import record_security_event
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS
@@ -207,13 +209,15 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
     status = "error"
     question = None
     try:
-        raw = function.get("arguments") or {}
+        raw = function.get("arguments")
         recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
         if recorder is not None:
             recorder(call_id, raw)
-        args = json.loads(raw) if isinstance(raw, str) else raw
-        if not isinstance(args, dict):
-            raise ValueError("Arguments must be an object.")
+        try:
+            args = parse_tool_arguments(raw)
+        except ValueError:
+            record_security_event(agent, "tool_rejected", "invalid_arguments")
+            raise
         error = validate_mcp_tool_arguments(
             tool_name=name, schema=offered[name]["function"]["parameters"], arguments=args,
         )
@@ -326,10 +330,13 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
                 return message
 
             async def execute(self, call_id, name):
-                item = self.pending.pop(call_id, None)
+                item = self.pending.get(call_id)
                 if item is None:
                     return "Tool not offered in planning or budget reached."
                 call, offered = item
+                if call["function"]["name"] != name:
+                    raise RuntimeError("Native tool request does not match the authorized planning call.")
+                del self.pending[call_id]
                 content = await _execute_planning_tool(agent, call, offered, result)
                 messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
                 return content

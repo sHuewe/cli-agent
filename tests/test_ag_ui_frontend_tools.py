@@ -1195,3 +1195,40 @@ async def test_resumed_frontend_results_expose_verified_short_source_refs():
     assert agent.received[-3]["content"].startswith("[Quelle S1: show_view]")
     assert json.loads(agent.received[-2]["content"])["source_ref"] == "S2"
     assert agent.received[-1]["content"] == "ERROR: denied"
+
+
+
+@pytest.mark.asyncio
+async def test_malformed_frontend_arguments_are_rejected_without_handoff():
+    from cli_agent.runtime.agent_conversation import ConversationMixin
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, *, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "invalid", "type": "function",
+                     "function": {"name": "show_view", "arguments": ""}},
+                ]}
+            assert any("valid JSON arguments" in m.get("content", "")
+                       for m in messages if m.get("role") == "tool")
+            return {"role": "assistant", "content": "No handoff"}
+
+    class FakeAgent:
+        model_client = FakeModel()
+        logging_config = SimpleNamespace(log_model_messages=False, log_tool_calls=False)
+        _agui_frontend_tools = normalize_frontend_tools([definition()], server_names=set())
+        _append_tool_error = ConversationMixin._append_tool_error
+        _discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call
+
+        def _dump_context(self, *_args, **_kwargs): pass
+
+    agent = FakeAgent()
+    assert await run_model_loop(
+        agent, messages=[{"role": "system", "content": "trusted"}],
+        tools=list(agent._agui_frontend_tools.values()), routes={}, enabled_server_names=set(),
+        max_tool_calls=4, phase="main",
+    ) == "No handoff"
