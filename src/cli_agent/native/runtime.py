@@ -372,7 +372,7 @@ class ProductPhase:
             flow_allowed = getattr(agent, "_flow_tool_allowlist", None)
             flow_denied = flow_allowed is not None and name not in flow_allowed
             reason = None
-            outcome = "not_offered"
+            outcome = "blocked"
             if index >= remaining or name not in permitted or flow_denied or (phase == "knowledge" and index > 0):
                 reason = ("Tool-call limit reached." if index >= remaining else
                           "Tool is not allowed by this Flow step." if flow_denied else

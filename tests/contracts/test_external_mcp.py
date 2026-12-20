@@ -126,3 +126,91 @@ contract_sha256 = "{fingerprint}"
         assert info.approval_required is (not valid_pin)
         assert (await agent.ask("Use pinned peer")).answer == "done"
     assert journal.read_text().splitlines() == ["started"] + (["pinned-call"] if valid_pin else [])
+
+
+@pytest.mark.parametrize("change", ["disable-tool", "disable-server", "replace-connection"])
+async def test_revocation_during_approval_prevents_external_dispatch(contract, monkeypatch, change):
+    from cli_agent.runtime.agent import CliAgent
+    journal = configure_probe(contract)
+    owners = []
+    original = CliAgent._approve_tool_call
+
+    async def capture(self, name, arguments):
+        owners.append(self)
+        return await original(self, name, arguments)
+
+    monkeypatch.setattr(CliAgent, "_approve_tool_call", capture)
+    async def approve(name, arguments):
+        assert name == NAME
+        assert journal.read_text().splitlines() == ["started"]
+        if change == "disable-tool":
+            owners[0].set_tool_enabled(NAME, enabled=False)
+        elif change == "disable-server":
+            # Lifecycle changes clear the active grant before awaiting teardown.
+            owners[0]._active_servers.discard("probe")
+        else:
+            # Simulate the published replacement route without closing an AnyIO
+            # transport from a different task. The original peer is still live.
+            _, tool_name, config = owners[0]._tool_routes[NAME]
+            owners[0]._tool_routes[NAME] = (object(), tool_name, config)
+        return True
+
+    def verify(req):
+        assert contains(req, "no longer authorized")
+        assert not contains(req, "external-result:should-not-run")
+        return "denied"
+
+    contract.provider.script(calls(call(NAME, {"value": "should-not-run"})), verify)
+    async with contract.builder().with_approval_callback(approve).build() as agent:
+        result = await agent.ask("Request a tool")
+        assert result.answer == "denied"
+        assert any(e.type == "tool_finished" and e.status == "denied" for e in result.events)
+    assert journal.read_text().splitlines() == ["started"]
+
+
+@pytest.mark.parametrize("access,failure,compress", [
+    ("none", None, True), ("none", None, False),
+    ("read", None, True), ("read", "declined", True), ("write", "error", True),
+])
+async def test_metadata_only_results_never_reach_provider_as_raw_data(contract, monkeypatch, access, failure, compress):
+    from cli_agent.security.mcp_result_artifacts import McpResultArtifacts, ArtifactError
+    configure_probe(contract)
+    if compress:
+        # External stdio profiles intentionally do not accept project-side
+        # compression settings. Exercise the compression branch with the real
+        # peer and an otherwise unchanged, admin-resolved server config.
+        from dataclasses import replace
+        from cli_agent.runtime.agent import CliAgent
+        original = CliAgent._resolve_external_stdio_server
+
+        def resolve(self, config):
+            resolved = original(self, config)
+            if resolved.name == "probe":
+                return replace(resolved, compress_result=True, compress_min_chars=1)
+            return resolved
+
+        monkeypatch.setattr(CliAgent, "_resolve_external_stdio_server", resolve)
+    if failure == "declined":
+        monkeypatch.setattr(McpResultArtifacts, "metadata_result", lambda *args: None)
+    elif failure == "error":
+        def fail(*args):
+            raise ArtifactError("SYNTHETIC_METADATA_ONLY_RAW_MARKER")
+        monkeypatch.setattr(McpResultArtifacts, "metadata_result", fail)
+
+    async def approve(*args):
+        return True
+
+    def verify(req):
+        assert not contains(req, "SYNTHETIC_METADATA_ONLY_RAW_MARKER")
+        if access == "read" and failure is None:
+            assert contains(req, "SYNTHETIC_ALLOWED_SUMMARY")
+        else:
+            assert contains(req, "mcp_result_artifact_failed")
+        return "complete"
+
+    contract.provider.script(calls(call("probe__metadata_only", {})), verify)
+    async with contract.builder(workspace_access=access).with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Retrieve the dataset")).answer == "complete"
+    # No extra compression or evidence-validation request with the raw payload.
+    assert len(contract.provider.requests) == 2
+    assert not any(contains(req, "SYNTHETIC_METADATA_ONLY_RAW_MARKER") for req in contract.provider.requests)

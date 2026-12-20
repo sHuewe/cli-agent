@@ -175,3 +175,40 @@ async def test_malformed_internal_calls_never_reach_effect_dispatch(monkeypatch)
     assert not attempted and not events
     errors = [message["content"] for message in model.seen[1] if message.get("role") == "tool"]
     assert len(errors) == 3 and all("JSON object" in error for error in errors)
+
+
+
+@pytest.mark.parametrize("preceding_result", [False, True])
+async def test_evidence_validation_cancellation_is_never_masked_or_reported_as_success(monkeypatch, preceding_result):
+    from cli_agent.state import evidence_validation
+    entered = asyncio.Event()
+    evidence_states = []
+    trace = []
+    async def pause(agent, evidence, operation, args):
+        evidence_states.append(evidence)
+        entered.set()
+        await asyncio.Event().wait()
+
+    def record(agent, event, **payload):
+        if event == "tool.result":
+            trace.append(payload)
+
+    monkeypatch.setattr(evidence_validation, "validate_operation", pause)
+    monkeypatch.setattr(product_phase, "trace_event", record)
+    calls = []
+    if preceding_result:
+        calls.append(call(PLAN_TOOL_NAME, {
+            "goal": "Check evidence",
+            "steps": [{"id": "read", "description": "Read source", "status": "in_progress"}],
+        }, "plan-first"))
+    calls.append(call(ADD_EVIDENCE_TOOL_NAME, {"id": "cancelled"}, "evidence-cancelled"))
+    task = asyncio.create_task(run_internal(calls))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not evidence_states[0].evidences
+    cancelled = [item for item in trace if item.get("call_id") == "evidence-cancelled"]
+    assert len(cancelled) == 1
+    assert cancelled[0]["status"] == "cancelled"
+    assert "result" not in cancelled[0]

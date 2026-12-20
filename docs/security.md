@@ -53,6 +53,13 @@ The agent resolves runtime placeholders such as `{workspace_directory}` itself, 
 
 **Mitigation:** Static Authorization headers are rejected case-insensitively in `[model.headers]`; other non-sensitive headers remain possible. OpenAI-compatible authentication uses `model.api_key_env`, with administrator constraints on **which environment-variable names** are permitted for nonlocal providers/hosts.
 
+For the built-in OS MCP Vision client (both explicit and legacy Vision configuration),
+the parent validates the **original** credential name against its effective host and
+credential policy, then forwards the value only under a fixed internal credential
+variable. The original name never becomes a child environment setting (in particular
+it cannot override Python startup settings). The child receives only the selected
+host, remapped credential binding and host-scoped TLS snapshot.
+
 This does not validate the concrete secret value—users may change their environment variable's contents. It prevents project configuration from forwarding arbitrary existing process secret variables to permitted model hosts. This is credential hygiene, **not** an additional host/identity authorization mechanism. Tests: `tests/test_http_header_policy.py`.
 
 ### HTTP MCP credentials
@@ -70,6 +77,16 @@ External MCP tool names are untrusted metadata and are limited to **512 characte
 A compromised or malfunctioning **already approved** MCP may therefore consume substantial memory/CPU with very large messages before later metadata/result caps can reject them. Operation timeouts bound elapsed time, **not** a rapidly received response's size.
 
 The residual risk is currently accepted rather than adding a fork, private SDK hook or custom replacement transport. External stdio needs an approved launch profile, HTTP destinations need an approved host, and built-in MCPs come from project source. The known impact is primarily availability/resource exhaustion within an already authorized MCP boundary; no corresponding privilege escalation or data exfiltration is known. Current limits still bound subsequent agent/prompt/log processing but are **not transport/preparse DoS limits**. Prefer a future official client-side response-size limit in the MCP Python SDK when available.
+
+### MCP metadata-only confidentiality
+
+A result explicitly marked `only_metadata_to_llm = true` is never forwarded as raw
+tool data, sent to a compression model or registered as raw knowledge/evidence.
+Only bounded metadata and a product-managed artifact reference are delivered to
+the model. If the workspace grant or artifact store is unavailable, the store
+declines the result or storage fails, the model receives a fixed error without
+raw data or exception details; no evidence source is registered for that failure.
+Explicitly enabled local debug traces remain a separate privileged diagnostic channel.
 
 ### MCP lifecycle and timeouts
 
@@ -127,6 +144,11 @@ External MCP tools require explicit interactive approval by default. Permanent a
 
 Interactive users may approve an exact exposed tool for the running process with `[s]`. Trusted automation can preapprove exact names via repeatable `--approve-tool <exposed_name>`. No wildcard or `approve-all` is provided. Preapproval replaces only interactive confirmation, not server activation, admin rules, network, workspace or sensitive-path restrictions. Noninteractive execution without appropriate preapproval fails closed. Unknown tools, invalid JSON arguments and disabled-server tools are rejected before execution.
 
+After approval and asynchronous tool-start callbacks, the dispatcher rechecks
+tool enablement, server enablement and the exact live MCP route immediately before
+sending the call. A revoked or replaced route fails closed; an already sent effect
+cannot be rolled back by revocation.
+
 ### Approval preview and argument redaction
 
 **Risk:** A malicious external server controls argument names/schemas. Hiding values in approval previews merely because parameters are named `token`, `password`, `authorization` or `api_key` would let it conceal what data leave the host.
@@ -170,6 +192,18 @@ Knowledge retrieval receives **only** internal `knowledge_index` and `knowledge_
 ### PDF worker environment
 
 The isolated PDF parser receives a minimal environment allowlist and `PYTHONSAFEPATH=1`; cloud credentials, `PYTHONPATH` and other arbitrary parent environment variables are not inherited. The process provides timeout/lifecycle isolation, **not a full sandbox**.
+
+### Scoped directory creation and native dispatch failures
+
+Scoped directory creation authorizes every missing ancestor before creating any
+directory. Existing parents need no creation grant; an implicit missing parent may
+not be created outside the approved scope. This is not a guarantee against
+concurrent hostile filesystem mutation.
+
+Native deferred tool calls that are not offered are rejected with an admitted
+security-audit outcome (`blocked`), not an unsupported audit enum that interrupts
+the run. Cancelling an internal evidence validation propagates cancellation without
+a stale or fabricated tool result.
 
 ### Logging, dumps and local artifacts
 
