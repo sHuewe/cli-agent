@@ -501,8 +501,11 @@ async def test_agui_tool_result_from_another_thread_is_rejected():
                     *inp["messages"], *completed_messages()[1:],
                 ],
             }, headers=headers)
-            assert second.status_code == 200
+            assert second.status_code == 409
             assert len(service.sessions) == 2
+            other_session = service.sessions[service._agui_threads["different"]]
+            assert other_session.agent.started == 0
+            assert other_session._pending_frontend is None
             first_session = service.sessions[service._agui_threads["original"]]
             assert first_session._pending_frontend[0].id == "call-1"
     finally:

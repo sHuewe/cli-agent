@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from pydantic_ai import ModelRetry
 
 from cli_agent.native.workspace import SecureFileSystem
 from cli_agent.platform.os_operations import Workspace, WorkspaceError
@@ -86,3 +87,82 @@ async def test_mkdir_authorizes_every_new_parent_before_mutation(tmp_path, mode)
     else:
         await fs.create_directory("parent/leaf")
         assert leaf.is_dir()
+
+
+@pytest.mark.parametrize("operation,args,primitive", [
+    ("read_file", ("marker.txt",), "read_bytes"),
+    ("list_directory", (".",), "list_dir"),
+    ("write_file", ("marker.txt", "modified"), "write_bytes"),
+    ("edit_file", ("marker.txt", "workspace-marker", "modified"), "write_bytes"),
+    ("create_directory", ("new-dir",), "make_dir"),
+])
+async def test_harness_operations_cannot_fallback_when_injected_backend_denies(
+    tmp_path, monkeypatch, operation, args, primitive,
+):
+    """Exercise actual Harness algorithms against the selected backend."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    host = tmp_path / "host"
+    host.mkdir()
+    (workspace / "marker.txt").write_text("workspace-marker", encoding="utf-8")
+    (host / "marker.txt").write_text("HOST-ONLY-MARKER", encoding="utf-8")
+    monkeypatch.chdir(host)
+    fs = filesystem(workspace, write=True)
+    observed = []
+
+    async def deny(*args, **kwargs):
+        observed.append((args, kwargs))
+        raise PermissionError("synthetic backend denial")
+
+    monkeypatch.setattr(fs.backend, primitive, deny)
+    with pytest.raises(ModelRetry, match="synthetic backend denial"):
+        await getattr(fs, operation)(*args)
+    assert len(observed) == 1
+    assert (workspace / "marker.txt").read_text() == "workspace-marker"
+    assert (host / "marker.txt").read_text() == "HOST-ONLY-MARKER"
+    assert not (workspace / "new-dir").exists()
+    assert not (host / "new-dir").exists()
+
+
+async def test_hardlink_is_denied_independently_of_symlink_support(tmp_path):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside-marker", encoding="utf-8")
+    # Both Linux and the Windows CI NTFS volume support hardlinks. Do not
+    # skip because a separate symlink operation requires extra privileges.
+    os.link(outside, root / "alias.txt")
+    fs = filesystem(root, write=True)
+    with pytest.raises((PermissionError, WorkspaceError, OSError, ModelRetry)):
+        await fs.read_file("alias.txt")
+    with pytest.raises((PermissionError, WorkspaceError, OSError, ModelRetry)):
+        await fs.write_file("alias.txt", "bad")
+    assert outside.read_text() == "outside-marker"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction contract")
+async def test_native_filesystem_windows_junction_is_not_a_workspace_directory(tmp_path):
+    import subprocess
+    root = tmp_path / "workspace"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "marker.txt").write_text("outside-marker", encoding="utf-8")
+    junction = root / "junction"
+    # Junctions do not depend on Developer Mode or the symlink privilege.
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(outside)],
+                   check=True, capture_output=True)
+    try:
+        fs = filesystem(root, write=True)
+        for method, args in (
+            (fs.read_file, ("junction/marker.txt",)),
+            (fs.list_directory, ("junction",)),
+            (fs.write_file, ("junction/marker.txt", "bad")),
+            (fs.create_directory, ("junction/new-dir",)),
+        ):
+            with pytest.raises((PermissionError, WorkspaceError, OSError, ValueError, ModelRetry)):
+                await method(*args)
+        assert (outside / "marker.txt").read_text() == "outside-marker"
+        assert not (outside / "new-dir").exists()
+    finally:
+        os.rmdir(junction)

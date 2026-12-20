@@ -104,7 +104,11 @@ with `RUN_FINISHED.outcome.type = "success"` and `pendingToolCallIds`. The UI
 executes the tools and returns a `tool` message for **every** outstanding ID
 on the next normal `RunAgentInput`. cli-agent never executes these tools
 through MCP, and validates result-to-call correlation and tool-name collisions
-before continuing.
+before continuing. A frontend continuation is single-use: when no checkpoint
+is pending, a tool message after the last user message is rejected (HTTP 409),
+even with a fresh run ID. A new user message may follow historical tool
+results. A rejected replay cannot trigger another backend effect or replace
+the server-owned checkpoint.
 
 Multimodal image input is advertised when `vision.enabled = true`. HTTP/Protobuf, resumable streams and approve-with-edits are not advertised.
 AG-UI clients remain interoperable for the supported protocol features.
