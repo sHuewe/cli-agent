@@ -173,3 +173,35 @@ async def test_valid_empty_object_executes_but_invalid_empty_text_does_not(contr
     async with contract.builder(workspace_access="read").build() as agent:
         assert (await agent.ask("List files")).answer == "complete"
     assert attempted == [("list_directory", {})]
+
+
+async def test_transient_model_retry_after_real_effect_does_not_repeat_dispatch(contract):
+    """Provider retry is not a replay of a deferred batch."""
+    from cli_agent.models.model import ModelRetryPolicy
+    from .test_external_mcp import configure_probe, NAME
+
+    journal = configure_probe(contract)
+    approved = []
+
+    async def approve(name, arguments):
+        approved.append((name, arguments))
+        return True
+
+    def fail_after_effect(req):
+        assert journal.read_text().splitlines() == ["started", "once"]
+        assert contains(req, "external-result:once")
+        return 503, {}
+
+    def after_retry(req):
+        assert journal.read_text().splitlines() == ["started", "once"]
+        assert contains(req, "external-result:once")
+        return "complete"
+
+    contract.provider.script(calls(call(NAME, {"value": "once"})), fail_after_effect, after_retry)
+    policy = ModelRetryPolicy(max_attempts=2, initial_delay_seconds=0, max_delay_seconds=0)
+    async with contract.builder(retry_policy=policy).with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Execute exactly once")).answer == "complete"
+    assert approved == [(NAME, {"value": "once"})]
+    assert journal.read_text().splitlines() == ["started", "once"]
+    assert len(contract.provider.requests) == 3
+    assert contract.provider.requests[1] == contract.provider.requests[2]

@@ -214,3 +214,59 @@ async def test_metadata_only_results_never_reach_provider_as_raw_data(contract, 
     # No extra compression or evidence-validation request with the raw payload.
     assert len(contract.provider.requests) == 2
     assert not any(contains(req, "SYNTHETIC_METADATA_ONLY_RAW_MARKER") for req in contract.provider.requests)
+
+
+async def test_real_http_mcp_pagination_is_rejected_without_second_page_or_effect(contract):
+    from .http_mcp_probe import serve_mcp
+
+    with serve_mcp(paginated=True) as (url, journal, _, _, _):
+        contract.project(extra=f'[[mcp_servers]]\nname = "http-probe"\ntransport = "streamable_http"\nurl = {json.dumps(url)}\n')
+        with pytest.raises(Exception, match="Paginated MCP tool catalogs"):
+            async with contract.builder().build() as agent:
+                await agent.ask("Do not execute the paginated tool")
+        assert not contract.provider.requests
+        lists = [request for request in journal if request["method"] == "tools/list"]
+        assert len(lists) == 1
+        assert not lists[0].get("params", {}).get("cursor")
+        assert not any(request["method"] == "tools/call" for request in journal)
+
+
+async def test_real_http_mcp_cancel_is_correlated_to_only_the_cancelled_request():
+    """Exercise the native toolset and actual MCP SDK streams, not a fake session."""
+    import asyncio
+    import httpx
+    from mcp.client.streamable_http import streamable_http_client
+    from cli_agent.native.mcp import create_native_mcp, NativeMCPSession
+    from cli_agent.runtime.agent_mcp import CancellableClientSession
+    from .http_mcp_probe import serve_mcp
+
+    with serve_mcp() as (url, journal, entered, release, cancelled):
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=10) as client:
+            async with streamable_http_client(url, http_client=client) as (read, write, _):
+                toolset = create_native_mcp(read, write, CancellableClientSession, timeout=10)
+                async with toolset:
+                    session = NativeMCPSession(toolset)
+                    assert [tool.name for tool in (await session.list_tools()).tools] == ["record"]
+                    slow = asyncio.create_task(session.call_tool("record", {"value": "slow"}))
+                    try:
+                        assert await asyncio.to_thread(entered.wait, 5)
+                        fast = await asyncio.wait_for(session.call_tool("record", {"value": "fast"}), 5)
+                        assert fast.content[0].text == "recorded:fast"
+                        slow.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await slow
+                        assert await asyncio.to_thread(cancelled.wait, 5)
+                        release.set()
+                        after = await asyncio.wait_for(session.call_tool("record", {"value": "after"}), 5)
+                        assert after.content[0].text == "recorded:after"
+                    finally:
+                        release.set()
+                        if not slow.done():
+                            slow.cancel()
+                            await asyncio.gather(slow, return_exceptions=True)
+        effects = [request for request in journal if request["method"] == "tools/call"]
+        assert [r["params"]["arguments"]["value"] for r in effects] == ["slow", "fast", "after"]
+        notifications = [r for r in journal if r["method"] == "notifications/cancelled"]
+        assert len(notifications) == 1
+        assert notifications[0]["params"]["requestId"] == effects[0]["id"]
+        assert sum(r["method"] == "initialize" for r in journal) == 1

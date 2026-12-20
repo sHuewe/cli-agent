@@ -240,6 +240,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         else:
             if session._busy or session._pending_interrupt is not None:
                 return error(409, "Thread is busy or awaiting resume.")
+            if incoming.run_id in session._agui_seen_run_ids:
+                return error(409, "runId wurde bereits verwendet.")
             pending = session._pending_frontend
             frontend_results = None
             if pending:
@@ -270,8 +272,21 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                         "New or modified user messages are not allowed during "
                         "frontend tool resume.",
                     )
-            elif not incoming.prompt.strip() and not incoming.images:
-                return error(400, "Eine Benutzer-Nachricht ist erforderlich.")
+            else:
+                # A frontend continuation is a one-time checkpoint, not a
+                # new request. Without a pending checkpoint a tool result
+                # after the last user message cannot start another agent run
+                # on that old prompt. Historical tool results *before* a new
+                # user message are still valid conversation history.
+                last_user = max(
+                    (i for i, message in enumerate(incoming.messages)
+                     if message.get("role") == "user"), default=-1,
+                )
+                if any(message.get("role") == "tool"
+                       for message in incoming.messages[last_user + 1:]):
+                    return error(409, "No pending frontend tool continuation.")
+                if not incoming.prompt.strip() and not incoming.images:
+                    return error(400, "Eine Benutzer-Nachricht ist erforderlich.")
             if incoming.prompt.strip().casefold() in {"exit", "quit"} and browser and not pending and not incoming.images:
                 return error(400, "Local shutdown commands are not part of an AG-UI run.")
             if not pending and history and history[-1] == user_message(incoming.prompt, normalize_images(incoming.images)):

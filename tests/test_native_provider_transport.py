@@ -502,3 +502,53 @@ async def test_native_connection_error_is_retryable_and_vision_safe(native_provi
         await vision_analysis.analyze_image(workspace, "image.png", "Question", vision_analysis.VisionConfig(raw))
     assert "PRIVATE_DETAILS" not in str(exc.value)
     assert not raw.usage_history
+
+
+def test_native_provider_fresh_process_has_only_explicit_transport(native_provider, tmp_path, monkeypatch):
+    """From first application import through retries, errors and both Vision paths."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    from urllib.parse import urlsplit
+    from cli_agent.native.provider import NativeOllamaClient
+    from contracts.harness import serve_provider
+
+    raw, responses, requests = native_provider
+    provider = "ollama" if isinstance(raw, NativeOllamaClient) else "openai"
+    with serve_provider() as trap:
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            monkeypatch.setenv(name, trap.url)
+        monkeypatch.setenv("NO_PROXY", "")
+        for name in ("OPENAI_API_KEY", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "LOGFIRE_TOKEN"):
+            monkeypatch.setenv(name, "SYNTHETIC-AMBIENT-MARKER")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", trap.url)
+        monkeypatch.delenv("PYDANTIC_AI_NO_VERSION_CHECK", raising=False)
+        responses.extend([
+            (503, {"error": {"message": "synthetic failure"}}, {}), _completion(),
+            (307, {}, {"Location": trap.url + "/chat/completions"}),
+            (200, b"x" * 2048, {"Content-Length": None}),
+            _completion(), _completion(), _completion(),
+        ])
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).parent / "contracts" / "native_process_probe.py"),
+             provider, raw.base_url, str(tmp_path)],
+            env=os.environ.copy(), capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        observation = json.loads(result.stdout.splitlines()[-1])
+        assert observation["unexpected"] == []
+        allowed = urlsplit(raw.base_url)
+        assert observation["connections"] and all(
+            conn == [allowed.hostname, allowed.port] for conn in observation["connections"]
+        )
+        assert not trap.requests and not trap.failures
+    assert not responses
+    assert len(requests) == 7
+    assert requests[0] == requests[1]
+    for header in requests.headers:
+        assert not {"authorization", "openai-organization", "openai-project"} & header.keys()
+        assert "SYNTHETIC-AMBIENT-MARKER" not in json.dumps(header)
+    assert "SYNTHETIC-AMBIENT-MARKER" not in result.stdout + result.stderr
+    # Two distinct image paths, and no raw image retained in main phase.
+    assert sum("data:image/png;base64," in json.dumps(req) for req in requests) == 2

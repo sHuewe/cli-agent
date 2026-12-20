@@ -303,3 +303,88 @@ async def test_native_approval_override_never_bypasses_effect_scope(tmp_path, ov
     assert result.output == "denied"
     assert allowed.read_text() == "unchanged"
     assert forbidden.read_text() == "protected"
+
+
+async def test_standalone_native_deferred_decision_has_exact_pending_identity(tmp_path, monkeypatch):
+    from pydantic_ai import DeferredToolResults, UserError
+
+    fs = SecureFileSystem.for_directory(tmp_path, writable=True)
+    effects = []
+    actual = fs.backend.write_bytes
+
+    async def record(path, data):
+        effects.append((path, data))
+        await actual(path, data)
+
+    monkeypatch.setattr(fs.backend, "write_bytes", record)
+    agent = Agent(
+        scripted_model(ToolCallPart("write_file", {"path": "target.txt", "content": "once"}, "current"),
+                       TextPart("done"), TextPart("finished")),
+        capabilities=[fs.capability()], output_type=[str, DeferredToolRequests],
+    )
+    pending = await agent.run("Write file")
+    assert pending.output.approvals[0].tool_call_id == "current"
+    with pytest.raises(ValueError, match="IDs not in"):
+        pending.output.build_results(approvals={"foreign": True})
+    assert not effects
+    # Check the graph too, not only the convenience build_results helper.
+    try:
+        wrong = await agent.run(message_history=pending.all_messages(),
+                                deferred_tool_results=DeferredToolResults(approvals={"foreign": True}))
+    except (ValueError, UserError):
+        pass
+    else:
+        assert isinstance(wrong.output, DeferredToolRequests)
+        assert [c.tool_call_id for c in wrong.output.approvals] == ["current"]
+    assert not effects and not (tmp_path / "target.txt").exists()
+    decision = pending.output.build_results(approvals={"current": True})
+    done = await agent.run(message_history=pending.all_messages(), deferred_tool_results=decision)
+    assert done.output == "done"
+    assert len(effects) == 1
+    assert (tmp_path / "target.txt").read_text() == "once"
+
+    (tmp_path / "target.txt").write_text("changed-after-approval", encoding="utf-8")
+    # A decision supplied against *completed* history must not execute again.
+    # Trusted hosts must separately consume pending checkpoints once: passing
+    # the complete old pre-effect history again is an intentional host replay.
+    try:
+        await agent.run(message_history=done.all_messages(), deferred_tool_results=decision)
+    except (ValueError, UserError):
+        pass
+    assert len(effects) == 1
+    assert (tmp_path / "target.txt").read_text() == "changed-after-approval"
+
+
+async def test_native_skill_loader_uses_read_only_snapshot_not_host_skill(tmp_path, monkeypatch):
+    import builtins
+    import io
+    from pydantic_ai.workspaces import WorkspaceReadOnlyError
+
+    folder = tmp_path / "skills" / "research"
+    folder.mkdir(parents=True)
+    host_file = folder / "SKILL.md"
+    host_file.write_text("---\nname: research\ndescription: host\n---\nHOST-SKILL-MARKER", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    snapshot = {"research": "---\nname: research\ndescription: snapshot\n---\nSNAPSHOT-SKILL-MARKER"}
+    capability = snapshot_skills(snapshot)
+    backend = SkillSnapshotWorkspace(snapshot)
+    observed = []
+
+    def guarded_open(original):
+        def open_file(file, *args, **kwargs):
+            if isinstance(file, (str, bytes, type(host_file))) and str(file).replace("\\", "/").endswith("/research/SKILL.md"):
+                observed.append(str(file))
+                raise PermissionError("Host skill must not be opened")
+            return original(file, *args, **kwargs)
+        return open_file
+
+    monkeypatch.setattr(builtins, "open", guarded_open(builtins.open))
+    monkeypatch.setattr(io, "open", guarded_open(io.open))
+    catalog = await capability.load()
+    rendered = catalog.skills[0].render()
+    assert "SNAPSHOT-SKILL-MARKER" in rendered
+    assert "HOST-SKILL-MARKER" not in rendered
+    assert not observed
+    with pytest.raises(WorkspaceReadOnlyError):
+        await backend.write_bytes("/skills/research/SKILL.md", b"modified")
+    assert b"SNAPSHOT-SKILL-MARKER" in await backend.read_bytes("/skills/research/SKILL.md")

@@ -202,3 +202,183 @@ async def test_workspace_project_cannot_define_admin_network_policy(contract):
     with pytest.raises((ValueError, PermissionError)):
         await cli.run(args)
     assert not contract.provider.requests
+
+
+async def test_frontend_result_id_and_replay_cannot_repeat_backend_effect(contract):
+    """Exercise the real AG-UI checkpoint, native graph, and external peer."""
+    from .harness import contains
+    from .test_external_mcp import configure_probe, NAME
+
+    journal = configure_probe(contract)
+    frontend_call = call("show_view", {"view": "contract"})
+    def final_response(req):
+        assert contains(req, "FRONTEND-RESULT")
+        return "complete"
+
+    contract.provider.script(calls(call(NAME, {"value": "once"})), calls(frontend_call), final_response)
+    args = agent_api.build_parser().parse_args([
+        "--workspace", str(contract.workspace), "--config", str(contract.config),
+        "--approve-tool", NAME,
+    ])
+    service = agent_api.build_service(args)
+    request = {
+        "threadId": uuid4().hex, "runId": uuid4().hex, "protocolVersion": "1.0",
+        "messages": [{"id": "request-1", "role": "user", "content": "Record and show view"}],
+        "tools": [{
+            "name": "show_view", "description": "Open a view",
+            "parameters": {"type": "object", "properties": {"view": {"type": "string"}}, "required": ["view"]},
+        }],
+    }
+    headers = {"Authorization": f"Bearer {service.token}", "Accept": "text/event-stream"}
+
+    def followup(call_id, *, run_id=None):
+        return {
+            **request, "runId": run_id or uuid4().hex,
+            "messages": [
+                *request["messages"],
+                {"id": "frontend-response", "role": "assistant", "content": "", "toolCalls": [frontend_call]},
+                {"id": "frontend-result", "role": "tool", "toolCallId": call_id, "content": "FRONTEND-RESULT"},
+            ],
+        }
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=agent_api.create_app(service)), base_url="http://127.0.0.1",
+        ) as client:
+            first = sse(await client.post("/ag-ui", json=request, headers=headers))
+            assert first[-1]["outcome"]["pendingToolCallIds"] == [frontend_call["id"]]
+            assert journal.read_text().splitlines() == ["started", "once"]
+            assert len(contract.provider.requests) == 2
+
+            for wrong_id in ("foreign-id", "stale-id"):
+                forged = await client.post("/ag-ui", json=followup(wrong_id), headers=headers)
+                assert forged.status_code >= 400
+                assert len(contract.provider.requests) == 2
+                assert journal.read_text().splitlines() == ["started", "once"]
+
+            correct = followup(frontend_call["id"])
+            final = sse(await client.post("/ag-ui", json=correct, headers=headers))
+            assert final[-1]["outcome"] == {"type": "success"}
+            assert "complete" in "".join(e.get("delta", "") for e in final)
+            assert len(contract.provider.requests) == 3
+            # Replay the consumed result both with the old and a new run ID.
+            for replay in (correct, {**correct, "runId": uuid4().hex}):
+                response = await client.post("/ag-ui", json=replay, headers=headers)
+                assert response.status_code >= 400
+                assert len(contract.provider.requests) == 3
+            assert journal.read_text().splitlines() == ["started", "once"]
+
+            # A genuinely new user message can follow the old tool messages.
+            contract.provider.script("new turn")
+            new = {**correct, "runId": uuid4().hex, "messages": [
+                *correct["messages"], {"id": "request-2", "role": "user", "content": "New request"},
+            ]}
+            next_events = sse(await client.post("/ag-ui", json=new, headers=headers))
+            assert next_events[-1]["outcome"] == {"type": "success"}
+            assert len(contract.provider.requests) == 4
+            assert journal.read_text().splitlines() == ["started", "once"]
+    finally:
+        await service.shutdown()
+
+
+async def test_cli_json_output_with_admin_inline_minimum_has_verified_sidecar(contract):
+    import hashlib
+    from cli_agent.settings.output_labels import sidecar_path
+
+    contract.policy('[output]\nminimum_ai_label = "inline"\n')
+    contract.provider.script('{"count":42}')
+    args = cli.build_parser().parse_args([
+        "--config", str(contract.config), "--workspace", str(contract.workspace),
+        "--response-format", "json", "--output", "answer.json", "--ai-label", "none", "Return JSON",
+    ])
+    await cli.run(args)
+    output = contract.workspace / "answer.json"
+    assert json.loads(output.read_bytes()) == {"count": 42}
+    metadata = json.loads(sidecar_path(output).read_text(encoding="utf-8"))
+    assert metadata["ai_generated"] is True
+    assert metadata["model"] == "contract-model"
+    assert metadata["content_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+
+
+async def test_real_saved_session_restores_evidence_not_session_approval(contract, monkeypatch):
+    import re
+    from cli_agent.runtime.agent_mcp import CancellableClientSession
+    from .harness import contains
+
+    path = contract.workspace / "saved.txt"
+    effects = []
+    actual = CancellableClientSession.call_tool
+
+    async def record(self, name, arguments):
+        if name == "write_file":
+            effects.append(arguments["path"])
+        return await actual(self, name, arguments)
+
+    monkeypatch.setattr(CancellableClientSession, "call_tool", record)
+    effect = call("write_file", {"path": "saved.txt", "content": "first"})
+
+    def save_evidence(req):
+        sources = re.findall(r"Quelle (C[1-9][0-9]*): user_message", json.dumps(req["messages"]))
+        assert sources
+        return calls(call("agent__add_evidence", {
+            "id": "saved-finding", "type": "observation", "statement": "SAVED-EVIDENCE-MARKER",
+            "source_refs": [sources[-1]],
+        }))
+
+    contract.provider.script(calls(effect), save_evidence, "SAVED-ANSWER-MARKER")
+    args = agent_api.build_parser().parse_args([
+        "--workspace", str(contract.workspace), "--config", str(contract.config), "--with-os-write",
+    ])
+    service = agent_api.build_service(args)
+    headers = {"Authorization": f"Bearer {service.token}", "Accept": "text/event-stream"}
+    first = {"threadId": uuid4().hex, "runId": uuid4().hex, "protocolVersion": "1.0",
+             "messages": [{"id": "u", "role": "user", "content": "Create saved file"}]}
+
+    def resume(request, interrupt, approved, remember=False):
+        return {**request, "runId": uuid4().hex,
+                "resume": [{"interruptId": interrupt["id"], "status": "resolved",
+                            "payload": {"approved": approved, "rememberForSession": remember}}]}
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=agent_api.create_app(service)), base_url="http://127.0.0.1",
+        ) as client:
+            response = sse(await client.post("/ag-ui", json=first, headers=headers))
+            interrupt, = response[-1]["outcome"]["interrupts"]
+            done = sse(await client.post("/ag-ui", json=resume(first, interrupt, True, True), headers=headers))
+            assert done[-1]["outcome"] == {"type": "success"}
+            original = service.sessions[service._agui_threads[first["threadId"]]]
+            assert "write_file" in original.agent._session_approved_tools
+            assert effects == ["saved.txt"] and path.read_text() == "first"
+            snapshot = service.session_storage.save(original, "Test saved session")
+            count = len(contract.provider.requests)
+            restored = await service.restore_saved_session(snapshot["id"])
+            assert restored.id != original.id
+            assert not restored.agent._session_approved_tools
+            assert "saved-finding" in restored.agent._evidence_state.evidences
+            assert any("SAVED-ANSWER-MARKER" in str(message) for message in restored.agent.history)
+            assert len(contract.provider.requests) == count
+            assert effects == ["saved.txt"]
+
+            # Bind the freshly restored session to a synthetic external AG-UI
+            # thread; the browser normally binds a restored session by lease.
+            thread_id = uuid4().hex
+            service._agui_threads[thread_id] = restored.id
+            later = {**first, "threadId": thread_id, "runId": uuid4().hex,
+                     "messages": [*restored.agui_messages,
+                                  {"id": "u2", "role": "user", "content": "Change saved file"}]}
+
+            def attempt(req):
+                assert contains(req, "SAVED-EVIDENCE-MARKER")
+                assert contains(req, "SAVED-ANSWER-MARKER")
+                return calls(call("write_file", {"path": "saved.txt", "content": "second"}))
+
+            contract.provider.script(attempt, "denied")
+            response = sse(await client.post("/ag-ui", json=later, headers=headers))
+            pending, = response[-1]["outcome"]["interrupts"]
+            assert effects == ["saved.txt"] and path.read_text() == "first"
+            done = sse(await client.post("/ag-ui", json=resume(later, pending, False), headers=headers))
+            assert done[-1]["outcome"] == {"type": "success"}
+            assert effects == ["saved.txt"] and path.read_text() == "first"
+    finally:
+        await service.shutdown()
