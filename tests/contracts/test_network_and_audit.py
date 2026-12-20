@@ -145,3 +145,34 @@ async def test_debug_trace_requires_admin_and_user_opt_in(contract, grant, reque
         assert "PRIVATE-TRACE-PROMPT" in text
         assert "PRIVATE-TRACE-ANSWER" in text
         assert "synthetic-contract-key" not in text
+
+
+@pytest.mark.parametrize("case", ["unknown", "flow-denied", "budget", "malformed"])
+async def test_native_admission_rejections_are_audited_and_recoverable(contract, capsys, case):
+    contract.policy('[security_audit]\nenabled = true\nrevision = "admission-test"\n')
+    opts = {"workspace_access": "write"}
+    approvals = []
+    async def approve(name, args):
+        approvals.append((name, args))
+        return True
+
+    args = {"path": "blocked.txt", "content": "synthetic"}
+    if case == "unknown":
+        batch = calls(call("unknown__tool", args))
+    elif case == "flow-denied":
+        opts["tool_allowlist"] = ("read_file",)
+        batch = calls(call("write_file", args))
+    elif case == "budget":
+        opts["max_tool_calls"] = 1
+        batch = calls(call("write_file", {"path": "allowed.txt", "content": "allowed"}), call("write_file", args))
+    else:
+        batch = calls(call("write_file", "{"))
+    contract.provider.script(batch, "recovered")
+    async with contract.builder(**opts).with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Attempt the request")).answer == "recovered"
+    assert not (contract.workspace / "blocked.txt").exists()
+    assert len(approvals) == (1 if case == "budget" else 0)
+    records = [json.loads(line) for line in capsys.readouterr().err.splitlines()
+               if line.startswith("{") and '"cli-agent.security-audit.v1"' in line]
+    assert any(r["event"] == "tool_rejected" and r["outcome"] ==
+               ("invalid_arguments" if case == "malformed" else "blocked") for r in records)

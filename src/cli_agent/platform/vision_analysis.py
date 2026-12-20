@@ -31,6 +31,8 @@ MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
 MAX_QUESTION_CHARS = 4_000
 MAX_ANSWER_CHARS = 32_000
 MAX_RESPONSE_BYTES = 256_000
+VISION_CONFIG_ENV = "CLI_AGENT_VISION_CONFIG"
+VISION_CREDENTIAL_ENV = "CLI_AGENT_VISION_API_KEY"
 DEFAULT_VISION_TIMEOUT_SECONDS = 300.0
 # The outer MCP tool deadline is 600 seconds; leave time for transport overhead.
 MAX_VISION_TIMEOUT_SECONDS = 540
@@ -43,7 +45,7 @@ class VisionConfig:
 
 def vision_config_from_environment() -> VisionConfig | None:
     """Return an opt-in configuration, enforcing the admin model-host policy."""
-    raw_config = os.getenv("CLI_AGENT_VISION_CONFIG")
+    raw_config = os.getenv(VISION_CONFIG_ENV)
     if raw_config is not None:
         values = json.loads(raw_config)
         if values is None:
@@ -61,9 +63,21 @@ def vision_config_from_environment() -> VisionConfig | None:
         )
         rules = tuple(_model_credential_rule(rule, index)
                       for index, rule in enumerate(values["model_credentials"]))
-        return vision_config_from_model(
-            _model_config(values["model_config"]), network=network, credential_rules=rules,
-        )
+        config = _model_config(values["model_config"])
+        if config.api_key_env not in (None, VISION_CREDENTIAL_ENV):
+            raise ValueError("Invalid internal Vision credential channel.")
+        return vision_config_from_model(config, network=network, credential_rules=rules)
+    if not os.getenv("VISION_MODEL", "").strip():
+        return None
+    admin = load_admin_config()
+    return vision_config_from_model(
+        legacy_vision_model_from_environment(admin.network),
+        network=admin.network, credential_rules=admin.model_credentials,
+    )
+
+
+def legacy_vision_model_from_environment(network: NetworkConfig) -> ModelConfig | None:
+    """Parse legacy settings without creating a client or forwarding environment names."""
     model = os.getenv("VISION_MODEL", "").strip()
     if not model:
         return None
@@ -79,10 +93,9 @@ def vision_config_from_environment() -> VisionConfig | None:
     parsed = urlsplit(base_url)
     if parsed.query or parsed.fragment:
         raise ValueError("VISION_BASE_URL darf keine Query oder Fragment enthalten.")
-    admin = load_admin_config()
     base_url = validate_http_url(
         base_url,
-        allowed_hosts=admin.network.model_allowed_hosts,
+        allowed_hosts=network.model_allowed_hosts,
         purpose="Vision-Modell",
     ).rstrip("/")
     key_env = os.getenv("VISION_API_KEY_ENV", "VISION_API_KEY").strip()
@@ -92,11 +105,8 @@ def vision_config_from_environment() -> VisionConfig | None:
     key_present = bool(os.getenv(key_env))
     if not key_present and (parsed.hostname or "").lower().rstrip(".") not in LOCAL_HOSTS:
         raise ValueError(f"Die Vision-Credential-Variable {key_env!r} ist nicht gesetzt.")
-    return vision_config_from_model(
-        ModelConfig(provider="openai", model=model, base_url=base_url,
-                    api_key_env=key_env if key_present else None, timeout=timeout_seconds),
-        network=admin.network, credential_rules=admin.model_credentials,
-    )
+    return ModelConfig(provider="openai", model=model, base_url=base_url,
+                       api_key_env=key_env if key_present else None, timeout=timeout_seconds)
 
 
 def vision_config_from_model(

@@ -479,17 +479,17 @@ async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypat
 
 @pytest.mark.parametrize("provider", ["openai", "ollama"])
 @pytest.mark.parametrize("allowed_hosts,allowed_credentials,error", [
-    (["localhost"], ["SDK_VISION_TEST_KEY"], ValueError),
+    (["localhost"], ["CLI_AGENT_VISION_API_KEY"], ValueError),
     (["vision.example.invalid"], ["OTHER_KEY"], PermissionError),
 ])
 def test_subprocess_vision_policy_still_checks_host_and_credential(
     monkeypatch, allowed_hosts, allowed_credentials, error, provider,
 ):
-    monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
+    monkeypatch.setenv("CLI_AGENT_VISION_API_KEY", "fake-test-key")
     monkeypatch.setenv("CLI_AGENT_VISION_CONFIG", json.dumps({
         "model_config": {
             "provider": provider, "model": "vision",
-            "base_url": "https://vision.example.invalid/v1", "api_key_env": "SDK_VISION_TEST_KEY",
+            "base_url": "https://vision.example.invalid/v1", "api_key_env": "CLI_AGENT_VISION_API_KEY",
         },
         "model_allowed_hosts": allowed_hosts,
         "model_credentials": [{"provider": provider, "host": "vision.example.invalid",

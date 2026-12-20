@@ -68,3 +68,21 @@ async def test_native_hardlink_symlink_and_read_only(tmp_path):
         await readonly.create_directory("folder")
     assert not (root / "new.txt").exists()
     assert not (root / "folder").exists()
+
+
+
+@pytest.mark.parametrize("mode", ["denied-parent", "all-granted", "existing-parent", "unscoped"])
+async def test_mkdir_authorizes_every_new_parent_before_mutation(tmp_path, mode):
+    parent = tmp_path / "parent"
+    leaf = parent / "leaf"
+    if mode == "existing-parent":
+        parent.mkdir()
+    scope = None if mode == "unscoped" else (parent, leaf) if mode == "all-granted" else (leaf,)
+    fs = filesystem(tmp_path, write=True, scoped_mkdir_dirs=scope)
+    if mode == "denied-parent":
+        with pytest.raises(Exception):
+            await fs.create_directory("parent/leaf")
+        assert not parent.exists()
+    else:
+        await fs.create_directory("parent/leaf")
+        assert leaf.is_dir()

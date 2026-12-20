@@ -419,8 +419,8 @@ unterdrücken. Dazu liefert es in der MCP-`_meta` der **Toolantwort** beide Feld
 }
 ```
 
-Dies ist bei vorhandenem Workspace-Lesezugriff (`--with-os-read` oder `--with-os-write`)
-freigegeben wurde. Der Data-MCP ist dafür nicht erforderlich. Dann speichert
+Dies setzt vorhandenen Workspace-Lesezugriff (`--with-os-read` oder `--with-os-write`)
+voraus. Der Data-MCP ist dafür nicht erforderlich. Dann speichert
 `cli-agent` das normalerweise modell-sichtbare MCP-Toolergebnis in einer
 **selbst benannten, workspace-relativen Datei** (`.json` bei strukturierten
 Ergebnissen, andernfalls `.txt`). An das LLM geht ausschließlich das vom MCP
@@ -428,10 +428,12 @@ gelieferte Metadatenobjekt, ergänzt um `workspace_path` mit dem relativen
 Dateipfad. Ein etwaiges `workspace_path` des MCP-Servers wird dabei ersetzt;
 Dateinamen und Zielverzeichnisse können MCP-Server nicht vorgeben.
 
-Fehlt eine Voraussetzung oder ist das Opt-in nicht exakt `true`, bleibt das
-bisherige Verhalten unverändert. Bei ungültigen Metadaten oder gescheitertem
-Dateischreiben erhält das Modell eine Fehlermeldung **ohne den Rohdatensatz**.
-Es gelten Größenlimits für Dateien und Metadaten.
+Ist das Opt-in nicht exakt `true`, bleibt das bisherige Verhalten unverändert.
+Ist es exakt `true`, erhält das Modell auch bei fehlendem Workspacezugriff,
+nicht verfügbarer Ablage, ungültigen Metadaten oder gescheitertem Dateischreiben
+nur eine feste Fehlermeldung **ohne den Rohdatensatz**. Eine Kompression durch
+ein LLM oder Registrierung der Rohdaten als Evidence findet dann ebenfalls nicht
+statt. Es gelten Größenlimits für Dateien und Metadaten.
 
 Die so erzeugten Dateien liegen in einem separaten, zufällig benannten Ordner
 `mcp-data-...` im Workspace. Sie bleiben **nach der Agentenantwort lesbar**

@@ -510,6 +510,48 @@ class McpLifecycleMixin:
         headers["Authorization"] = f"Bearer {token}"
         return headers
 
+    def _prepare_vision_environment(self, stack: AsyncExitStack, environment: dict[str, str], vision) -> None:
+        """Authorize the original credential, then pass only a fixed child channel."""
+        from dataclasses import asdict, replace
+        from urllib.parse import urlsplit
+        from cli_agent.models.model_factory import _validate_api_key_env
+        from cli_agent.platform.vision_analysis import VISION_CONFIG_ENV, VISION_CREDENTIAL_ENV
+        from cli_agent.settings.admin_config import ModelCredentialRule
+
+        validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
+        _validate_api_key_env(vision, self._model_credential_rules)
+        hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
+        rules = []
+        if vision.api_key_env:
+            credential = os.environ.get(vision.api_key_env)
+            if not credential:
+                raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")
+            # A user-selected name is data, never a Python startup setting or
+            # another child policy field. Only this fixed channel is forwarded.
+            environment[VISION_CREDENTIAL_ENV] = credential
+            vision = replace(vision, api_key_env=VISION_CREDENTIAL_ENV)
+            rules.append(asdict(ModelCredentialRule(vision.provider, hostname, (VISION_CREDENTIAL_ENV,))))
+        else:
+            environment.pop(VISION_CREDENTIAL_ENV, None)
+        tls_trust = []
+        for rule in self.network.tls_trust:
+            if rule.host != hostname:
+                continue
+            # Preserve the parent's CA snapshot, not a mutable source file.
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="cli-agent-vision-tls-"))
+            ca_file = Path(directory) / "ca.pem"
+            ca_file.write_text(rule.ca_pem, encoding="ascii")
+            tls_trust.append({
+                "host": hostname, "ca_file": str(ca_file),
+                "include_default_cas": rule.include_default_cas,
+            })
+        environment[VISION_CONFIG_ENV] = json.dumps({
+            "model_config": asdict(vision),
+            "model_allowed_hosts": [hostname],
+            "model_credentials": rules,
+            "tls_trust": tls_trust,
+        })
+
     async def _connect_server(self, stack: AsyncExitStack, server_config: ServerConfig) -> tuple[ClientSession, str | None]:
         if server_config.transport == "stdio":
             if server_config.command is None: raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
@@ -522,61 +564,17 @@ class McpLifecycleMixin:
                     if built_in or not is_reserved_workspace_environment_name(key)
                 }
             )
-            if built_in and server_config.name == "os" and getattr(self, "_vision_explicit", False):
-                from dataclasses import asdict
-                from cli_agent.models.model_factory import _validate_api_key_env
-                vision = getattr(self, "_vision_model_config", None)
-                environment["CLI_AGENT_VISION_CONFIG"] = "null"
+            if built_in and server_config.name == "os":
+                from cli_agent.platform.vision_analysis import (
+                    VISION_CONFIG_ENV, legacy_vision_model_from_environment,
+                )
+                if getattr(self, "_vision_explicit", False):
+                    vision = getattr(self, "_vision_model_config", None)
+                    environment[VISION_CONFIG_ENV] = "null"
+                else:
+                    vision = legacy_vision_model_from_environment(self.network)
                 if vision is not None:
-                    from urllib.parse import urlsplit
-
-                    validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
-                    _validate_api_key_env(vision, self._model_credential_rules)
-                    # Pass the effective, already validated admin policy, scoped
-                    # to the selected model host. SDK policy may be instance-local.
-                    hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
-                    tls_trust = []
-                    for rule in self.network.tls_trust:
-                        if rule.host != hostname:
-                            continue
-                        # Preserve the parent's CA snapshot, not a potentially
-                        # changed source file. Do not put PEM bytes in the env.
-                        directory = stack.enter_context(
-                            tempfile.TemporaryDirectory(prefix="cli-agent-vision-tls-")
-                        )
-                        ca_file = Path(directory) / "ca.pem"
-                        ca_file.write_text(rule.ca_pem, encoding="ascii")
-                        tls_trust.append({
-                            "host": hostname, "ca_file": str(ca_file),
-                            "include_default_cas": rule.include_default_cas,
-                        })
-                    environment["CLI_AGENT_VISION_CONFIG"] = json.dumps({
-                        "model_config": asdict(vision),
-                        "model_allowed_hosts": [hostname],
-                        "model_credentials": [
-                            asdict(rule) for rule in self._model_credential_rules
-                            if rule.provider == vision.provider and rule.host == hostname
-                        ],
-                        "tls_trust": tls_trust,
-                    })
-                    if vision.api_key_env:
-                        credential = os.environ.get(vision.api_key_env)
-                        if not credential:
-                            raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")
-                        environment[vision.api_key_env] = credential
-            elif built_in and server_config.name == "os" and os.environ.get("VISION_MODEL"):
-                # Pass only the explicitly selected Vision credential to the
-                # built-in OS process; the generic stdio environment is sanitized.
-                import re
-
-                for name in ("VISION_MODEL", "VISION_BASE_URL", "VISION_API_KEY_ENV", "VISION_TIMEOUT"):
-                    if name in os.environ:
-                        environment[name] = os.environ[name]
-                credential_name = os.getenv("VISION_API_KEY_ENV", "VISION_API_KEY")
-                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", credential_name):
-                    raise ValueError("VISION_API_KEY_ENV is invalid.")
-                if credential_name in os.environ:
-                    environment[credential_name] = os.environ[credential_name]
+                    self._prepare_vision_environment(stack, environment, vision)
             if not built_in:
                 environment[WORKSPACE_ACCESS_ENV] = self.workspace_access
                 environment.pop(WORKSPACE_DIRECTORY_ENV, None)

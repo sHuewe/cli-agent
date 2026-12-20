@@ -572,8 +572,17 @@ class WorkspaceIoMixin:
             relative = dir_path.relative_to(self.directory).as_posix()
             return f"Ordner existiert bereits: {relative!r}"
 
+        # A scoped mkdir grants exact mutation targets, not implicit parents.
+        # Authorize every missing component before the first side effect.
+        missing = []
+        candidate = dir_path
+        while not candidate.exists():
+            self._reject_protected_mutation(candidate, directory=True)
+            missing.append(candidate)
+            candidate = candidate.parent
         try:
-            dir_path.mkdir(parents=True, exist_ok=True)
+            for candidate in reversed(missing):
+                candidate.mkdir(exist_ok=True)
         except OSError as exc:
             raise WorkspaceError(
                 f"Ordner konnte nicht erstellt werden: {path!r}: {exc}"

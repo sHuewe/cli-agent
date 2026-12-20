@@ -519,7 +519,10 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
     monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
     monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
     monkeypatch.setenv("VISION_MODEL", "test")
+    monkeypatch.setenv("VISION_BASE_URL", "http://localhost:1234/v1")
     monkeypatch.setenv("VISION_TIMEOUT", "420")
+    monkeypatch.setenv("VISION_API_KEY_ENV", "LEGACY_TEST_KEY")
+    monkeypatch.delenv("LEGACY_TEST_KEY", raising=False)
 
     async def run():
         async with AsyncExitStack() as stack:
@@ -527,8 +530,12 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
             await agent._connect_server(
                 stack, McpServerConfig(name="os", command="unused", built_in=True),
             )
-            assert captured[-1]["VISION_TIMEOUT"] == "420"
-            assert captured[-1]["VISION_MODEL"] == "test"
+            import json
+            config = json.loads(captured[-1]["CLI_AGENT_VISION_CONFIG"])["model_config"]
+            assert config["timeout"] == 420
+            assert config["model"] == "test"
+            assert "VISION_MODEL" not in captured[-1]
+            assert "VISION_TIMEOUT" not in captured[-1]
             await agent._connect_server(
                 stack, McpServerConfig(name="other", command="unused", built_in=True),
             )
@@ -542,7 +549,6 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
             assert captured[-1]["CLI_AGENT_VISION_CONFIG"] == "null"
             assert "VISION_MODEL" not in captured[-1]
             from cli_agent.settings.config import ModelConfig
-            import json
             agent.vision_enabled = True
             agent._vision_model_config = ModelConfig(model="configured")
             await agent._connect_server(
@@ -553,3 +559,54 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
 
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("source_name", ["PYTHONPATH", "PYTHONSAFEPATH"])
+async def test_vision_credential_names_never_become_child_startup_settings(tmp_path, monkeypatch, legacy, source_name):
+    from contextlib import asynccontextmanager
+    import json
+    from cli_agent.runtime import agent_mcp
+    from cli_agent.settings.config import ModelConfig
+    from cli_agent.platform.vision_analysis import VISION_CONFIG_ENV, VISION_CREDENTIAL_ENV
+
+    captured = []
+    @asynccontextmanager
+    async def fake_stdio(parameters, *, errlog):
+        captured.append(parameters.env.copy())
+        yield object(), object()
+
+    class FakeSession:
+        def __init__(self, *_args): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): pass
+        async def initialize(self): return SimpleNamespace(instructions=None)
+
+    monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
+    monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
+    marker = "synthetic-credential-marker"
+    monkeypatch.setenv(source_name, marker)
+    agent = _agent(tmp_path)
+    if legacy:
+        monkeypatch.setenv("VISION_MODEL", "vision")
+        monkeypatch.setenv("VISION_BASE_URL", "http://localhost:1234/v1")
+        monkeypatch.setenv("VISION_API_KEY_ENV", source_name)
+    else:
+        agent._vision_explicit = True
+        agent._vision_model_config = ModelConfig(
+            provider="openai", model="vision", base_url="http://localhost:1234/v1",
+            api_key_env=source_name,
+        )
+    async with AsyncExitStack() as stack:
+        await agent._connect_server(stack, McpServerConfig(name="os", command="unused", built_in=True))
+    environment = captured[0]
+    assert "PYTHONPATH" not in environment
+    assert environment["PYTHONSAFEPATH"] == "1"
+    assert environment[VISION_CREDENTIAL_ENV] == marker
+    assert all(value != marker for key, value in environment.items() if key != VISION_CREDENTIAL_ENV)
+    config = json.loads(environment[VISION_CONFIG_ENV])
+    assert config["model_config"]["api_key_env"] == VISION_CREDENTIAL_ENV
+    assert config["model_credentials"] == [{
+        "provider": "openai", "host": "localhost", "allowed_api_key_envs": [VISION_CREDENTIAL_ENV],
+    }]
+    assert marker not in environment[VISION_CONFIG_ENV]

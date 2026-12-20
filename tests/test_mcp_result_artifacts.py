@@ -125,7 +125,7 @@ def test_tool_result_exposes_only_metadata_and_session_path(tmp_path: Path, acce
 @pytest.mark.parametrize(
     ("access", "flag"),
     [
-        ("none", True),
+        ("none", False),
         ("read", False),
         ("read", 1),
         ("write", False),
@@ -341,3 +341,25 @@ def test_session_artifact_store_rejects_forbidden_directories(tmp_path: Path) ->
     with pytest.raises((RuntimeError, ArtifactError, WorkspaceError)):
         store.save("cannot write", structured=False)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("mode", ["no-access", "no-store", "declined", "exception", "unexpected-exception"])
+def test_metadata_only_is_never_forwarded_to_model_or_evidence(tmp_path, monkeypatch, mode):
+    from cli_agent.state.evidence_state import EvidenceState
+    agent = _agent(tmp_path, access="none" if mode == "no-access" else "read")
+    agent._evidence_state = EvidenceState()
+    if mode == "no-store":
+        agent._result_artifacts = None
+    elif mode == "declined":
+        monkeypatch.setattr(agent._result_artifacts, "metadata_result", lambda *args: None)
+    elif mode in {"exception", "unexpected-exception"}:
+        def fail(*args):
+            error = ArtifactError if mode == "exception" else RuntimeError
+            raise error("SYNTHETIC_RAW_RESULT_MARKER")
+        monkeypatch.setattr(agent._result_artifacts, "metadata_result", fail)
+    response = _response()
+    response.structuredContent = {"points": "SYNTHETIC_RAW_RESULT_MARKER"}
+    text = asyncio.run(_execute(agent, response))
+    assert json.loads(text)["error"] == "mcp_result_artifact_failed"
+    assert "SYNTHETIC_RAW_RESULT_MARKER" not in text
+    assert not agent._evidence_state.tool_results
