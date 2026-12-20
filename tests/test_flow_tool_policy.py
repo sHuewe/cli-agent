@@ -20,6 +20,12 @@ def test_scoped_workspace_write_and_mkdir_do_not_touch_other_concepts(tmp_path):
         scoped_write_files=(target,),
         scoped_mkdir_dirs=(directory,),
     )
+    # The leaf grant does not authorize creation of missing ancestors.
+    with pytest.raises(WorkspaceError, match="scoped OS mutation"):
+        workspace.make_directory("generated/doctrines/a")
+    assert not (tmp_path / "generated").exists()
+    # Existing parents need no mkdir grant.
+    directory.parent.mkdir(parents=True)
     workspace.make_directory("generated/doctrines/a")
     assert directory.is_dir()
     workspace.write_file("generated/doctrines/a/target.md", "# target")

@@ -27,11 +27,18 @@ delete, copy and move) are subject to the exact-path allowlist.
 The `write_paths` and `mkdir_paths` entries are **individual paths**,
 not directory-wide wildcards. Paths are expanded against the current
 iteration and flow input and must remain inside the workspace, without
-traversal or symlink indirection. A scoped `make_directory` can create
-missing ancestors of its one authorized directory. `write_paths` applies
-to file mutations, `mkdir_paths` to directory creation. When no
-`mkdir_paths` are configured, the parent directories of `write_paths`
-are used.
+traversal or symlink indirection. A scoped `create_directory` operation
+must have an exact grant for **every missing directory**, including
+ancestors of the requested target. All such grants are checked before
+creating any directory. Existing parents need no creation grant.
+`write_paths` applies to file mutations, `mkdir_paths` to directory
+creation. When no `mkdir_paths` are configured, only the immediate parent
+directories of `write_paths` are used.
+
+When migrating a flow that relied on implicit creation of missing ancestors,
+either provision those ancestors before the scoped step or explicitly include
+each new directory in `mkdir_paths`. The runner does not silently expand
+the grant to additional paths.
 
 Do not list additional tools with broader write capabilities (for example
 external MCP servers) for a restricted step; the path-scoped enforcement
