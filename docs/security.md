@@ -53,6 +53,8 @@ The agent resolves runtime placeholders such as `{workspace_directory}` itself, 
 
 **Mitigation:** Static Authorization headers are rejected case-insensitively in `[model.headers]`; other non-sensitive headers remain possible. OpenAI-compatible authentication uses `model.api_key_env`, with administrator constraints on **which environment-variable names** are permitted for nonlocal providers/hosts.
 
+Native OpenAI-compatible and Ollama chat do not inherit SDK environment headers (including `OPENAI_CUSTOM_HEADERS`). The native SDK uses JSON encoding and the guarded HTTP request reconstructs credentials and configured headers, authority, content type, length and encoding at the transport boundary. See [upstream trust-contract review](pydantic-ai-trust-contracts.md) for the concrete regression and remaining independent MCP diagnostic logging finding.
+
 For the built-in OS MCP Vision client (both explicit and legacy Vision configuration),
 the parent validates the **original** credential name against its effective host and
 credential policy, then forwards the value only under a fixed internal credential
