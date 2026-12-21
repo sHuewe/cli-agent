@@ -90,6 +90,17 @@ Only bounded metadata and a product-managed artifact reference are delivered to
 the model. If the workspace grant or artifact store is unavailable, the store
 declines the result or storage fails, the model receives a fixed error without
 raw data or exception details; no evidence source is registered for that failure.
+Disk-backed result/export registrations retain the original file identity,
+byte count and SHA-256 digest. Publication/download (including already published
+references), SDK access and registered-artifact imports verify the original bytes
+using the bounded descriptor reader. A file changed in place, replaced, linked or
+grown beyond the registered size is rejected; cleanup preserves it rather than
+deleting user-modified content. Sandbox in-memory artifacts remain immutable.
+Failed artifact writes are not published or registered, and attempted bytes count
+toward the session quota. A partial failed file can remain for operator cleanup.
+The verification and path-based unlink are not one atomic operation: a hostile
+concurrent writer is still outside this threat model.
+
 Explicitly enabled local debug traces remain a separate privileged diagnostic channel.
 
 ### MCP lifecycle and timeouts
@@ -181,6 +192,37 @@ syntax, traversal and relative paths resolving outside the workspace are
 rejected rather than silently dropping a protection. Absolute external config
 locations need no workspace protection because they are unreachable.
 When the active user/project configuration file is inside the workspace, its exact path is additionally dynamically protected against reads, search/find, copies and mutations. `list_files` hides sensitive and dynamically protected items and denies direct listing of protected directories. `read_file` has bounded text sizes. Tests: `tests/test_os_operations.py`, `tests/test_mcp_server_entrypoints.py`.
+
+### Bounded, staged workspace text writes
+
+The protected Workspace facade (including Harness write/edit and the built-in
+OS MCP) inspects an existing ordinary text file **once**, using the bounded
+descriptor reader. Both the existing file and the encoded replacement must be
+at most 1,000,000 bytes. Encoding and dominant newline style are retained;
+over-limit files are rejected before mutation. This bound is for workspace text
+tools, not Data MCP exports, explicit output targets or arbitrary copies/moves.
+
+The host stages the complete new content in an exclusively created sibling,
+flushes it, syncs its data, and revalidates the target policy and file version
+before replacement. Existing access rights must permit writing the target,
+not just renaming entries in the parent directory. On Linux an overwrite
+preserves ordinary owner/group, mode and extended attributes (including ACLs),
+or fails closed; special permission bits and file capabilities are rejected.
+New Linux text files have private mode (0600). On Windows the stage retains
+the existing owner/group and DACL, and ReplaceFileW merges the original file's
+attributes without ignoring ACL errors. Windows uses a sibling backup for
+recovery if the replacement API reports a partial failure. New Windows files
+inherit the parent ACL. These stricter requirements can reject files for which
+the old in-place write would have been possible, e.g. files in a directory
+where the process cannot create/rename a sibling or cannot preserve permissions.
+
+Ordinary staging/write/sync errors leave the old file unchanged; new file commits
+do not overwrite another file at the chosen path. Staging and backup names
+(`.cli-agent-write-*`) are protected from workspace tools. Crash or unusual
+filesystem/OS errors may leave a staging or backup file for operator recovery.
+This is not a durability guarantee across power loss, a complete transaction
+with concurrent host writers, or a new ACL/isolation guarantee on arbitrary
+filesystems. The supported/tested target platforms remain Linux and Windows.
 
 ### Sensitive output destinations
 

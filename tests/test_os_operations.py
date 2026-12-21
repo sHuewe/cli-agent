@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pathlib import Path
 
-from cli_agent.platform import os_operations
+from cli_agent.platform import os_operations, workspace_io, workspace_atomic_write
 
 from cli_agent.settings.config import McpServerConfig
 from cli_agent.platform.os_operations import Workspace, WorkspaceError
@@ -132,7 +132,7 @@ def test_write_preserves_cr_line_endings(tmp_path):
 
 @pytest.mark.parametrize("operation,args,target,method,message", [
     ("read_file", ("file.txt",), Path, "read_bytes", "gelesen"),
-    ("write_file", ("file.txt", "replacement"), Path, "write_text", "geschrieben"),
+    ("write_file", ("file.txt", "replacement"), workspace_io, "atomic_write", "geschrieben"),
     ("delete_file", ("file.txt",), Path, "unlink", "deleted"),
     ("copy_file", ("file.txt", "copy.txt"), os_operations.shutil, "copy2", "kopiert"),
     ("make_directory", ("new",), Path, "mkdir", "erstellt"),
@@ -931,3 +931,179 @@ def test_readonly_workspace_denies_direct_mutations(tmp_path):
             getattr(workspace, operation)(*args)
     assert (root / "file.txt").read_text() == "original"
     assert list(root.iterdir()) == [root / "file.txt"]
+
+
+def test_large_old_file_rejected_before_read_or_staging(tmp_path, monkeypatch):
+    file = tmp_path / "large.txt"
+    file.write_bytes(b"x" * 51)
+    monkeypatch.setattr(workspace_io, "MAX_WORKSPACE_WRITE_BYTES", 50)
+    def unexpected(*args, **kwargs):
+        pytest.fail("Oversize file must not be read or staged")
+    monkeypatch.setattr(workspace_io, "read_bounded_regular_file", unexpected)
+    monkeypatch.setattr(workspace_io, "atomic_write", unexpected)
+    with pytest.raises(WorkspaceError, match="write inspection limit"):
+        _workspace(tmp_path).write_file(file.name, "x")
+    assert file.read_bytes() == b"x" * 51
+    assert list(tmp_path.iterdir()) == [file]
+
+
+@pytest.mark.parametrize("content", ["ä" * 26, "\n" * 26, "x" * 51])
+def test_new_content_limit_includes_encoding_and_line_endings(tmp_path, monkeypatch, content):
+    file = tmp_path / "original.txt"
+    file.write_bytes(b"old\r\n")
+    monkeypatch.setattr(workspace_io, "MAX_WORKSPACE_WRITE_BYTES", 50)
+    with pytest.raises(WorkspaceError, match="New file exceeds"):
+        _workspace(tmp_path).write_file(file.name, content)
+    assert file.read_bytes() == b"old\r\n"
+    assert list(tmp_path.iterdir()) == [file]
+
+
+def test_atomic_write_reads_original_once(tmp_path, monkeypatch):
+    file = tmp_path / "original.txt"
+    file.write_bytes(b"old\r\n")
+    reader = workspace_io.read_bounded_regular_file
+    calls = []
+    def tracked(*args, **kwargs):
+        calls.append(kwargs["max_bytes"])
+        return reader(*args, **kwargs)
+    monkeypatch.setattr(workspace_io, "read_bounded_regular_file", tracked)
+    _workspace(tmp_path).write_file(file.name, "new\n")
+    assert calls == [workspace_io.MAX_WORKSPACE_WRITE_BYTES]
+    assert file.read_bytes() == b"new\r\n"
+    assert list(tmp_path.iterdir()) == [file]
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_atomic_write_flush_failure_preserves_original_and_removes_staging(tmp_path, monkeypatch, exists):
+    file = tmp_path / "original.txt"
+    if exists:
+        file.write_text("old")
+    def fail(_fd):
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(workspace_atomic_write.os, "fsync", fail)
+    with pytest.raises(WorkspaceError, match="geschrieben"):
+        _workspace(tmp_path).write_file(file.name, "new")
+    if exists:
+        assert file.read_text() == "old"
+        assert list(tmp_path.iterdir()) == [file]
+    else:
+        assert not list(tmp_path.iterdir())
+
+
+def test_atomic_overwrite_commit_failure_preserves_original(tmp_path, monkeypatch):
+    import os
+    file = tmp_path / "original.txt"
+    file.write_text("old")
+    def fail(*args):
+        raise OSError("simulated replacement failure")
+    if os.name == "nt":
+        monkeypatch.setattr(workspace_atomic_write, "_windows_replace", fail)
+    else:
+        monkeypatch.setattr(workspace_atomic_write.os, "replace", fail)
+    with pytest.raises(WorkspaceError, match="geschrieben"):
+        _workspace(tmp_path).write_file(file.name, "new")
+    assert file.read_text() == "old"
+    assert list(tmp_path.iterdir()) == [file]
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_target_changed_before_commit_is_never_overwritten(tmp_path, monkeypatch, existing):
+    file = tmp_path / "original.txt"
+    if existing:
+        file.write_text("old")
+    real_write = workspace_io.atomic_write
+    def race(target, data, *, previous, revalidate):
+        def changed():
+            target.write_text("foreign update")
+            revalidate()
+        return real_write(target, data, previous=previous, revalidate=changed)
+    monkeypatch.setattr(workspace_io, "atomic_write", race)
+    with pytest.raises(WorkspaceError, match="changed before"):
+        _workspace(tmp_path).write_file(file.name, "new")
+    assert file.read_text() == "foreign update"
+    assert list(tmp_path.iterdir()) == [file]
+
+
+def test_staging_names_are_reserved(tmp_path):
+    private = tmp_path / ".cli-agent-write-leftover.tmp"
+    private.write_bytes(b"private")
+    workspace = _workspace(tmp_path)
+    assert private.name not in workspace.list_files(".")
+    for action, args in [
+        (workspace.read_file, (private.name,)),
+        (workspace.write_file, (private.name, "bad")),
+        (workspace.delete_file, (private.name,)),
+    ]:
+        with pytest.raises(WorkspaceError):
+            action(*args)
+    assert private.read_bytes() == b"private"
+
+
+def test_atomic_write_preserves_posix_permissions_and_xattrs(tmp_path):
+    import os
+    import stat
+    if os.name != "posix" or not hasattr(os, "setxattr"):
+        pytest.skip("Linux permission and xattr semantics")
+    file = tmp_path / "original.txt"
+    file.write_text("old")
+    file.chmod(0o640)
+    try:
+        os.setxattr(file, "user.cli-agent-test", b"preserve")
+    except OSError:
+        pytest.skip("xattrs unavailable on test volume")
+    old = file.stat()
+    _workspace(tmp_path).write_file(file.name, "replacement")
+    new = file.stat()
+    assert file.read_text() == "replacement"
+    assert new.st_ino != old.st_ino
+    assert stat.S_IMODE(new.st_mode) == 0o640
+    assert (new.st_uid, new.st_gid) == (old.st_uid, old.st_gid)
+    assert os.getxattr(file, "user.cli-agent-test") == b"preserve"
+
+
+def test_atomic_write_does_not_bypass_file_permissions(tmp_path):
+    import os
+    if os.name == "posix" and os.geteuid() == 0:
+        pytest.skip("root can write read-only files")
+    file = tmp_path / "original.txt"
+    file.write_text("old")
+    file.chmod(0o444)
+    try:
+        with pytest.raises(WorkspaceError, match="geschrieben"):
+            _workspace(tmp_path).write_file(file.name, "new")
+        assert file.read_text() == "old"
+    finally:
+        file.chmod(0o600)
+
+
+def test_atomic_write_preserves_windows_explicit_dacl(tmp_path):
+    import os
+    import subprocess
+    if os.name != "nt":
+        pytest.skip("Windows ACL semantics")
+    file = tmp_path / "original.txt"
+    file.write_text("old")
+    # Convert inherited ACEs into explicit ACEs, so replacing with just the
+    # parent-directory default ACL would violate this file's policy.
+    subprocess.run(["icacls", str(file), "/inheritance:d"], check=True, capture_output=True)
+    before = subprocess.check_output(["icacls", str(file)])
+    _workspace(tmp_path).write_file(file.name, "new")
+    after = subprocess.check_output(["icacls", str(file)])
+    assert before == after
+    assert file.read_text() == "new"
+    assert list(tmp_path.iterdir()) == [file]
+
+
+def test_atomic_new_file_cannot_overwrite_created_target_at_commit(tmp_path, monkeypatch):
+    import os
+    target = tmp_path / "new.txt"
+    name = "rename" if os.name == "nt" else "link"
+    method = getattr(workspace_atomic_write.os, name)
+    def create_before_commit(src, dst, *args, **kwargs):
+        target.write_text("external")
+        return method(src, dst, *args, **kwargs)
+    monkeypatch.setattr(workspace_atomic_write.os, name, create_before_commit)
+    with pytest.raises(WorkspaceError, match="geschrieben"):
+        _workspace(tmp_path).write_file(target.name, "new")
+    assert target.read_text() == "external"
+    assert list(tmp_path.iterdir()) == [target]

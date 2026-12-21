@@ -739,3 +739,33 @@ async def test_browser_artifact_download_uses_decoded_thread_id_for_lease():
             )).status_code == 403
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_real_published_artifact_is_revoked_on_in_place_change(tmp_path):
+    from dataclasses import asdict
+    from cli_agent.interfaces.agent_api import _artifact_thread_token
+    from cli_agent.platform.artifact_publication import register_artifact
+    from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
+
+    service, _ = make_test_service()
+    store = McpResultArtifacts(tmp_path, ())
+    try:
+        async with await client_for(service) as client:
+            sid = (await client.post("/sessions", headers=headers(service))).json()["session_id"]
+            session = service.sessions[sid]
+            session.agent._result_artifacts = store
+            relative = store.save_export("original", "csv")
+            artifact_id, descriptor = register_artifact(store, relative, "export.csv")
+            session.published_artifacts[artifact_id] = asdict(descriptor)
+            url = f"/threads/{_artifact_thread_token(sid)}/artifacts/{artifact_id}"
+            assert (await client.get(url, headers=headers(service))).content == b"original"
+            path = tmp_path / relative
+            path.write_bytes(b"modified")
+            response = await client.get(url, headers=headers(service))
+            assert response.status_code == 404
+            assert b"modified" not in response.content
+    finally:
+        store.cleanup()
+        await service.shutdown()
+    assert path.read_bytes() == b"modified"

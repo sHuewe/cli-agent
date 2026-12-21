@@ -2,6 +2,7 @@
 from __future__ import annotations
 from cli_agent.platform.workspace_core import *
 from cli_agent.platform.workspace_io import WorkspaceIoMixin
+from cli_agent.platform.workspace_atomic_write import STAGING_PREFIX
 
 @dataclass(frozen=True)
 class Workspace(WorkspaceIoMixin):
@@ -205,6 +206,7 @@ class Workspace(WorkspaceIoMixin):
         return (
             any(part.casefold() in SENSITIVE_DIRECTORY_NAMES for part in path_parts)
             or name.startswith(".env")
+            or name.startswith(STAGING_PREFIX)
             or name in SENSITIVE_FILENAMES
             or path.suffix.casefold() in SENSITIVE_SUFFIXES
             or ".log." in name
@@ -327,12 +329,8 @@ class Workspace(WorkspaceIoMixin):
         return value
 
     @staticmethod
-    def _existing_line_ending(path: Path) -> str:
-        """Return the dominant line ending, defaulting to LF on ties."""
-        if not path.exists():
-            return "\n"
-
-        data = path.read_bytes()
+    def _existing_line_ending(data: bytes) -> str:
+        """Return dominant line ending from already bounded bytes; LF on ties."""
         crlf_count = data.count(b"\r\n")
         lf_count = data.count(b"\n") - crlf_count
         cr_count = data.count(b"\r") - crlf_count

@@ -1,6 +1,10 @@
 """Workspace read/write operations, enforcing the policy methods of Workspace."""
 from __future__ import annotations
 from cli_agent.platform.workspace_core import *
+from cli_agent.platform.workspace_atomic_write import (
+    atomic_write, checked_version, file_version, require_existing_write_permission,
+)
+from cli_agent.security.filesystem_security import read_bounded_regular_file
 
 class WorkspaceIoMixin:
     def _safe_walk_files(self, root: Path, *, max_entries: int | None = None):
@@ -600,21 +604,45 @@ class WorkspaceIoMixin:
             )
 
         try:
-            newline = self._existing_line_ending(file_path)
+            previous = checked_version(file_path)
             encoding = "utf-8"
-            if file_path.exists():
-                _previous_content, encoding = _decode_workspace_text(
-                    file_path.read_bytes()
-                )
+            newline = "\n"
+            if previous is not None:
+                if previous.st_size > MAX_WORKSPACE_WRITE_BYTES:
+                    raise WorkspaceError(
+                        f"Existing file exceeds the write inspection limit of {MAX_WORKSPACE_WRITE_BYTES} bytes."
+                    )
+                require_existing_write_permission(file_path, previous)
+                try:
+                    original = read_bounded_regular_file(
+                        self.directory, file_path.relative_to(self.directory).as_posix(),
+                        max_bytes=MAX_WORKSPACE_WRITE_BYTES,
+                        expected_identity=(previous.st_dev, previous.st_ino),
+                    )
+                except ValueError as exc:
+                    raise WorkspaceError("Existing file cannot be safely inspected for writing.") from exc
+                _previous_content, encoding = _decode_workspace_text(original)
+                newline = self._existing_line_ending(original)
+            if len(content) > MAX_WORKSPACE_WRITE_BYTES:
+                raise WorkspaceError(f"New file exceeds the write limit of {MAX_WORKSPACE_WRITE_BYTES} bytes.")
             normalized_content = content.replace("\r\n", "\n").replace("\r", "\n")
-            # Validate representability before opening the target for writing:
-            # a failed Latin-1 encode must never truncate an existing file.
-            normalized_content.replace("\n", newline).encode(encoding)
-            file_path.write_text(
-                normalized_content,
-                encoding=encoding,
-                newline=newline,
-            )
+            encoded = normalized_content.replace("\n", newline).encode(encoding)
+            if len(encoded) > MAX_WORKSPACE_WRITE_BYTES:
+                raise WorkspaceError(f"New file exceeds the write limit of {MAX_WORKSPACE_WRITE_BYTES} bytes.")
+
+            def revalidate() -> None:
+                if self.resolve_writable_file(path) != file_path:
+                    raise WorkspaceError("The target path changed before replacement.")
+                current = checked_version(file_path)
+                if (current is None) != (previous is None) or (
+                    current is not None and previous is not None
+                    and file_version(current) != file_version(previous)
+                ):
+                    raise WorkspaceError("The target file changed before replacement.")
+                if current is not None:
+                    require_existing_write_permission(file_path, current)
+
+            atomic_write(file_path, encoded, previous=previous, revalidate=revalidate)
         except UnicodeError as exc:
             raise WorkspaceError(
                 f"Datei kann nicht in ihrer bisherigen Kodierung geschrieben werden: "
@@ -626,4 +654,4 @@ class WorkspaceIoMixin:
             ) from exc
 
         relative = file_path.relative_to(self.directory).as_posix()
-        return f"Datei geschrieben: {relative} ({file_path.stat().st_size} Bytes)"
+        return f"Datei geschrieben: {relative} ({len(encoded)} Bytes)"
