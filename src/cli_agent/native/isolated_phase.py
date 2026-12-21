@@ -68,6 +68,10 @@ class IsolatedPhaseModel(Model):
 async def run_isolated_phase(agent, phase, *, client, messages):
     # The canonical conversion validates image data and builds BinaryContent;
     # pass it directly as native history with no synthetic user request.
+    from cli_agent.native.phase_agents import replacement, run_replacement
+    if replacement(agent, phase) is not None:
+        output = await run_replacement(agent, phase, messages, request_limit=1, tool_limit=0)
+        return {"role": "assistant", "content": output}
     native = AgentFactory(IsolatedPhaseModel(agent, phase, client)).create(
         instructions="", retries=0,
     )

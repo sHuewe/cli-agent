@@ -263,7 +263,8 @@ class NativeOpenAIClient:
     def _native_model(self, sdk):
         return OpenAIChatModel(self.model, provider=OpenAIProvider(openai_client=sdk))
 
-    async def chat(self, messages, tools, *, think=None, response_schema=None):
+    async def request_native(self, messages, model_settings, params):
+        """Send native messages using the same guarded transport as chat()."""
         self._check_context_limit()
         self.last_usage = None
         self.last_finish_reason = None
@@ -315,13 +316,7 @@ class NativeOpenAIClient:
                     max_retries=0, timeout=self.timeout, http_client=http_client,
                 )
                 model = self._native_model(sdk)
-                params = ModelRequestParameters(
-                    function_tools=[native_tool_definition(t) for t in tools],
-                    output_mode="native" if response_schema is not None else "text",
-                    output_object=(OutputObjectDefinition(response_schema, name="agent_response", strict=True)
-                                   if response_schema is not None else None),
-                )
-                response = await model.request(native_messages(messages), None, params)
+                response = await model.request(messages, model_settings, params)
         except ModelHTTPError as exc:
             raise OpenAIError(f"Native model request rejected with HTTP {exc.status_code}.",
                               retryable=is_retryable_model_http_status(exc.status_code)) from exc
@@ -342,6 +337,16 @@ class NativeOpenAIClient:
         self.usage_history.append(self.last_usage)
         self.last_finish_reason = response.finish_reason
         self._check_context_limit()
+        return response
+
+    async def chat(self, messages, tools, *, think=None, response_schema=None):
+        params = ModelRequestParameters(
+            function_tools=[native_tool_definition(t) for t in tools],
+            output_mode="native" if response_schema is not None else "text",
+            output_object=(OutputObjectDefinition(response_schema, name="agent_response", strict=True)
+                           if response_schema is not None else None),
+        )
+        response = await self.request_native(native_messages(messages), None, params)
         message = {"role": "assistant", "content": "".join(p.content for p in response.parts if isinstance(p, TextPart))}
         calls = [{"id": p.tool_call_id, "type": "function",
                   "function": {"name": p.tool_name, "arguments": p.args}}

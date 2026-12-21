@@ -11,7 +11,11 @@ import uuid
 from time import monotonic
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pydantic_ai import Agent as NativeAgent
+    from .phases import (PlanningDependencies, PlanningOutput, KnowledgeDependencies, KnowledgeOutput, MainDependencies, ImageExtractionDependencies, EvidenceValidationDependencies, EvidenceValidationOutput, SubAgentDependencies, SubAgentOutput)
 
 from cli_agent.platform.execution import OneShotRunOptions, prepare_agent
 from cli_agent.platform.local_commands import classify_local_command
@@ -50,6 +54,7 @@ class Agent:
         system_prompt_override: str | None = None,
         tool_trace_include_arguments: bool = False,
         tool_trace_redact_keys: tuple[str, ...] = (),
+        phase_agents: dict[str, Any] | None = None,
     ) -> None:
         self._config = project_config
         self._policy = admin_config
@@ -57,6 +62,7 @@ class Agent:
         self._options = dict(run_options)
         self._event_callback = event_callback
         self._python_tools = python_tools
+        self._phase_agents = dict(phase_agents or {})
         self._knowledge_trace_include_content = knowledge_trace_include_content
         self._system_prompt_override = system_prompt_override
         self._tool_trace_include_arguments = tool_trace_include_arguments
@@ -114,9 +120,9 @@ class Agent:
             call_id = str(payload.get("call_id") or "") or None
             duration_ms = None
             if call_id is not None:
-                if kind in {"tool_started", "model_started", "sub_run_started"}:
+                if kind in {"tool_started", "model_started", "sub_run_started", "phase_agent_started"}:
                     starts[call_id] = monotonic()
-                if kind in {"tool_finished", "model_finished", "sub_run_finished"}:
+                if kind in {"tool_finished", "model_finished", "sub_run_finished", "phase_agent_finished"}:
                     started = starts.pop(call_id, None)
                     if started is not None:
                         duration_ms = (monotonic() - started) * 1000
@@ -237,6 +243,38 @@ class Agent:
             knowledge_trace=collector.snapshot() if collector is not None else None,
         )
 
+    def _get_phase_agent(self, phase: str):
+        from .phases import configured_phase_agent
+        if phase in self._phase_agents:
+            return self._phase_agents[phase]
+        return configured_phase_agent(phase, self._config, self._policy,
+            workspace=Path(self._options.get("workspace", Path.cwd())),
+            system_prompt_override=self._system_prompt_override)
+
+    def get_planning_agent(self) -> NativeAgent[PlanningDependencies, PlanningOutput]:
+        """Create a detached native planning agent; caller owns run/tool lifecycle."""
+        return self._get_phase_agent("planning")
+
+    def get_knowledge_agent(self) -> NativeAgent[KnowledgeDependencies, KnowledgeOutput]:
+        """Create a detached native knowledge agent; caller owns run/tool lifecycle."""
+        return self._get_phase_agent("knowledge")
+
+    def get_main_agent(self) -> NativeAgent[MainDependencies, str]:
+        """Create a detached native main agent; caller owns run/tool lifecycle."""
+        return self._get_phase_agent("main")
+
+    def get_image_extraction_agent(self) -> NativeAgent[ImageExtractionDependencies, str]:
+        """Create a detached native image_extraction agent; caller owns run/tool lifecycle."""
+        return self._get_phase_agent("image_extraction")
+
+    def get_evidence_validation_agent(self) -> NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]:
+        """Create a detached native evidence_validation agent; caller owns run/tool lifecycle."""
+        return self._get_phase_agent("evidence_validation")
+
+    def get_sub_agent(self) -> NativeAgent[SubAgentDependencies, SubAgentOutput]:
+        """Create a detached native sub agent; caller owns run/tool lifecycle."""
+        return self._get_phase_agent("sub")
+
     async def start(self) -> None:
         if self._closed:
             raise RuntimeError("Agent wurde bereits geschlossen.")
@@ -278,6 +316,8 @@ class Agent:
                 system_prompt_override=self._system_prompt_override,
             )
             async with prepared.agent as runtime:
+                if self._phase_agents:
+                    runtime._sdk_phase_agents = dict(self._phase_agents)
                 register_python_tools(runtime, self._python_tools)
                 for url in opts.add_web_context:
                     await runtime.ask(f"add_web_context {url}")

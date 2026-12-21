@@ -57,6 +57,10 @@ def default_event_callback(
             label = "● Modellanfrage gestartet"
     elif event.type == "model_finished":
         label = f"✓ Modellaufruf: {event.status or 'finished'}"
+    elif event.type == "phase_agent_started":
+        label = f"● Konfigurierter Phase Agent gestartet ({event.phase})"
+    elif event.type == "phase_agent_finished":
+        label = f"✓ Phase Agent ({event.phase}): {event.status or 'finished'}"
     elif event.type == "tool_started":
         if verbose or not (event.tool or "").startswith(("agent__update_", "agent__add_", "agent__remove_")):
             label = f"→ {event.tool or 'Tool'}"
