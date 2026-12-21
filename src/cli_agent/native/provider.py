@@ -45,6 +45,18 @@ class OpenAIError(ModelRequestError):
     pass
 
 
+class _PolicyOpenAI(AsyncOpenAI):
+    """Use native SDK request encoding, without SDK ambient header defaults."""
+
+    @property
+    def default_headers(self):
+        # AsyncOpenAI normally merges OPENAI_CUSTOM_HEADERS into these
+        # defaults at construction. Do not use the inherited mapping even
+        # during request encoding: an ambient Content-Type could otherwise
+        # switch JSON to multipart before our final HTTP request hook.
+        return {"Accept": "application/json", "Content-Type": "application/json"}
+
+
 class _BoundedStream(httpx2.AsyncByteStream):
     def __init__(self, stream, limit):
         self.stream, self.limit = stream, limit
@@ -264,14 +276,29 @@ class NativeOpenAIClient:
                 raise PermissionError("Native model attempted an unapproved endpoint.")
             if actual.path.rstrip("/") != expected.path.rstrip("/") + "/chat/completions":
                 raise PermissionError("Native model attempted an unexpected API path.")
-            # OpenAI SDK may inject ambient organization/project metadata.
-            # Only configured headers/credentials may leave this process.
-            for name in ("authorization", "openai-organization", "openai-project"):
-                if name in explicit_headers:
-                    request.headers[name] = explicit_headers[name]
-                elif name != "authorization" or not self.api_key:
-                    request.headers.pop(name, None)
-            request.headers["accept-encoding"] = "identity"
+            if request.method != "POST":
+                raise PermissionError("Native model attempted an unexpected HTTP method.")
+            # The SDK reads OPENAI_CUSTOM_HEADERS even with an injected HTTP
+            # client and explicit key. An arbitrary ambient header could
+            # replace credentials or the Host/forwarding headers. Rebuild
+            # the entire wire header set from product-controlled inputs;
+            # never preserve a header merely because its name looks safe.
+            headers = httpx2.Headers({
+                "accept": "application/json", "user-agent": "cli-agent",
+                **explicit_headers,
+            })
+            if "authorization" not in explicit_headers and self.api_key:
+                headers["authorization"] = "Bearer " + self.api_key
+            # The pinned native chat adapter sends a buffered JSON POST.
+            # Derive authority and framing from that actual request, not
+            # ambient SDK defaults or caller-provided framing values.
+            for name in ("transfer-encoding", "content-encoding", "trailer"):
+                headers.pop(name, None)
+            headers["host"] = request.url.netloc.decode("ascii")
+            headers["content-type"] = "application/json"
+            headers["content-length"] = str(len(request.content))
+            headers["accept-encoding"] = "identity"
+            request.headers = headers
 
         transport = _BoundedTransport(
             verify=create_tls_context(self.base_url, self.tls_trust),
@@ -282,9 +309,8 @@ class NativeOpenAIClient:
                 transport=transport, timeout=self.timeout, follow_redirects=False,
                 trust_env=False,
                 event_hooks={"request": [guard], "response": [_check_embedded_provider_error]},
-                headers=self.headers,
             ) as http_client:
-                sdk = AsyncOpenAI(
+                sdk = _PolicyOpenAI(
                     base_url=self.base_url, api_key=self.api_key or "cli-agent-no-key",
                     max_retries=0, timeout=self.timeout, http_client=http_client,
                 )

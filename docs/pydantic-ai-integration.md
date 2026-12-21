@@ -374,3 +374,8 @@ See [v1.2.0 integration history](v1.2.0-native-integration.md),
 [release acceptance](v1.2.0-secure-components.md#security-review-and-release-gate)
 and [migration guide](v1.2.0-migration-guide.md) for the distinction between
 implemented components and release gates.
+
+
+## Upstream trust-contract review
+
+See [the version-specific upstream source review](pydantic-ai-trust-contracts.md) for the installed Core/Harness and transport code paths, artifact identity limits, executable evidence and open review findings. This supplements the integration diagrams, not the administrative policy.

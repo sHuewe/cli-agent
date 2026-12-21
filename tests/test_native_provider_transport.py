@@ -115,6 +115,30 @@ def native_provider(request):
         thread.join(timeout=3)
 
 
+@pytest.mark.asyncio
+async def test_native_provider_rejects_ambient_custom_headers(native_provider, monkeypatch):
+    raw, responses, requests = native_provider
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "\n".join((
+        "Authorization: Bearer synthetic-ambient", "Cookie: synthetic-ambient-cookie",
+        "X-Api-Key: synthetic-ambient-key", "Host: synthetic-ambient.invalid",
+        "X-Forwarded-Host: synthetic-ambient.invalid", "X-Custom: synthetic-ambient-custom",
+        "content-type: multipart/form-data", "Content-Length: 1",
+    )))
+    raw.api_key = "synthetic-configured-key"
+    raw.headers = {"X-Custom": "configured-value"}
+    responses.extend([_completion(), _completion()])
+    assert (await raw.chat([{"role": "user", "content": "test"}], []))["content"] == "done"
+    sent = requests.headers[0]
+    assert sent["authorization"] == "Bearer synthetic-configured-key"
+    assert sent["x-custom"] == "configured-value"
+    assert sent["host"] == raw.base_url.split("/")[2]
+    assert "synthetic-ambient" not in json.dumps(sent)
+    raw.api_key = None
+    await raw.chat([{"role": "user", "content": "second"}], [])
+    assert "authorization" not in requests.headers[1]
+    assert "synthetic-ambient" not in json.dumps(requests.headers[1])
+
+
 def _completion():
     return {
         "id": "test", "object": "chat.completion", "created": 1700000000,
@@ -522,6 +546,7 @@ def test_native_provider_fresh_process_has_only_explicit_transport(native_provid
         monkeypatch.setenv("NO_PROXY", "")
         for name in ("OPENAI_API_KEY", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "LOGFIRE_TOKEN"):
             monkeypatch.setenv(name, "SYNTHETIC-AMBIENT-MARKER")
+        monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Api-Key: SYNTHETIC-AMBIENT-MARKER\nAuthorization: Bearer SYNTHETIC-AMBIENT-MARKER")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", trap.url)
         monkeypatch.delenv("PYDANTIC_AI_NO_VERSION_CHECK", raising=False)
         responses.extend([
