@@ -57,8 +57,8 @@ dump_llm_context = false # legacy; requires admin logging.allow_debug_trace
 [logging]
 enabled = true
 level = "INFO"
-# Optional relative path below the cli-agent state directory. Absolute paths and
-# '..' are rejected so a project config cannot redirect log rotation elsewhere.
+# Optional .log basename in the dedicated state-directory logs/ subdirectory.
+# file, max_bytes and backup_count are global/explicit user configuration only.
 # file = "logs/cli-agent.log"
 debug_trace = false # sensitive local trace; requires admin logging.allow_debug_trace
 max_bytes = 5000000

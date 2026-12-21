@@ -88,7 +88,13 @@ conversation behavior are unchanged. Only enable editing for trusted UI
 users; this intentionally allows them to change the agent's base instructions,
 not its actual tool permissions.
 
-## Local debug trace
+## Logging and local debug trace
+
+The project may not set `[logging].file`, `max_bytes` or `backup_count`.
+These application-log storage and retention options belong exclusively to the
+global or explicitly selected user configuration. Logs live under the state
+directory's dedicated `logs/` subdirectory. Existing project overrides for
+these fields must be removed (or moved to the global configuration).
 
 `[logging].debug_trace = true` in project.toml requests content recording for this workspace. The project may also set it to false to override the global setting. It never grants the capability: the machine-wide `[logging].allow_debug_trace = true` is required. See [Debug Trace](debug-trace.md).
 

@@ -678,9 +678,9 @@ def main() -> None:
         else load_config(path=args.config_file, workspace=args.project_directory)
     )
     effective_config_file = (
-        args.config_file.expanduser()
+        args.config_file.expanduser().resolve()
         if args.config_file is not None
-        else default_config_file().expanduser()
+        else default_config_file().expanduser().resolve()
     )
     configure_logging(
         config.logging,
@@ -695,14 +695,9 @@ def main() -> None:
     try:
         project_directory = args.project_directory.expanduser().resolve()
         policy_paths = read_path_policy(getattr(args, "path_policy_file", None))
-        user_protected_paths = tuple(
-            path.expanduser()
-            if path.is_absolute()
-            else project_directory / path
-            for path in (
-                *getattr(args, "protected_path", ()),
-                *policy_paths["protected_paths"],
-            )
+        user_protected_paths = (
+            *getattr(args, "protected_path", ()),
+            *policy_paths["protected_paths"],
         )
         workspace = None
         if args.access != "none":

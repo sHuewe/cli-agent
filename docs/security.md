@@ -162,11 +162,22 @@ Transport credentials are separate host-managed values from administrator config
 ### Built-in OS writes
 
 Built-in workspace OS MCP is read-only by default; `--with-os-write` explicitly enables mutating tools (`write_file`, `delete_file`, `make_directory`, `copy_file`), each still requiring approval. Administrative auto-approvals for external trusted MCPs cannot bypass this built-in rule. A user may explicitly approve one built-in write tool for the session or process via `--approve-tool`; others remain separately gated. Workspace containment and sensitive paths are never bypassed by approval.
+The public `Workspace` facade also enforces its own write grant at every
+mutation, including direct standalone calls without an MCP or native toolset.
+Internal MCP-result persistence is separate: the host selects a random session
+directory under `.cli-agent/`, and grants an exact directory or individual
+artifact target for creation/cleanup. Its shared workspace remains read-only;
+this internal operation does not enable model-selected workspace writes.
 
 ### Workspace escapes and secrets
 
 Workspace operations require relative, contained paths and reject traversal, absolute/Windows-drive paths and symlink escapes. Sensitive names such as `.env*`, credentials, keys, `.git`, `.cli-agent`, `.ssh`, `.aws` and logs are blocked for reads and mutation.
 
+Relative `protected_paths` and `mutation_protected_paths` are resolved against
+the workspace root, never the process working directory. Ambiguous drive/root
+syntax, traversal and relative paths resolving outside the workspace are
+rejected rather than silently dropping a protection. Absolute external config
+locations need no workspace protection because they are unreachable.
 When the active user/project configuration file is inside the workspace, its exact path is additionally dynamically protected against reads, search/find, copies and mutations. `list_files` hides sensitive and dynamically protected items and denies direct listing of protected directories. `read_file` has bounded text sizes. Tests: `tests/test_os_operations.py`, `tests/test_mcp_server_entrypoints.py`.
 
 ### Sensitive output destinations
@@ -187,7 +198,7 @@ Web retrieval requires `web_allowed_hosts`, only textual HTTP responses are acce
 
 ### OKF/Knowledge navigation and selection
 
-The user-selected read-only OKF repository root may be outside the project workspace, but is itself a fixed filesystem boundary. The internal server checks against absolute paths, `..`, symlink/reparse escapes, hardlink aliases and excessive index/read sizes, and enforces Markdown/UTF-8 constraints.
+The user-selected read-only OKF repository root may be outside the project workspace, but is itself a fixed filesystem boundary. Selecting a project intentionally also trusts its configured OKF source selection: an automatically loaded project.toml can select a locally readable external knowledge root. This is a separate trust decision from OS workspace access; use trusted project configuration. No new root allowlist or selection confirmation is imposed. The internal server checks against absolute paths, `..`, symlink/reparse escapes, hardlink aliases and excessive index/read sizes, and enforces Markdown/UTF-8 constraints.
 
 Knowledge retrieval receives **only** internal `knowledge_index` and `knowledge_read`, and the agent accepts the internal OKF MCP only if it exposes exactly those tools. Normal main-agent tools and external MCP routes are unavailable in retrieval. Follow-up paths/`next_tool` pairs must have been offered in previous repository results. Duplicate or disallowed parallel calls are rejected, tool/concept budgets enforced, and final selection tokens verified against actually read concepts. Knowledge enters the main phase as transient untrusted reference context. Tests: `tests/test_okf_repository.py`, `tests/test_agent_knowledge.py`, `tests/test_agent_tool_calls.py`, `tests/test_agent_loop.py`.
 
@@ -197,6 +208,10 @@ The isolated PDF parser receives a minimal environment allowlist and `PYTHONSAFE
 
 ### Scoped directory creation and native dispatch failures
 
+File mutation and directory creation scopes are independently transported from
+the host to the OS MCP worker. For each scope, `None` is unrestricted by that
+scope (other policy still applies), while an explicit empty list denies every
+mutation of that kind.
 Scoped directory creation authorizes every missing ancestor before creating any
 directory. Existing parents need no creation grant; an implicit missing parent may
 not be created outside the approved scope. This is not a guarantee against
@@ -208,6 +223,20 @@ the run. Cancelling an internal evidence validation propagates cancellation with
 a stale or fabricated tool result.
 
 ### Logging, dumps and local artifacts
+
+Application logs are written exclusively in the dedicated `logs/` directory
+under the cli-agent state directory. Global or explicitly selected user
+configuration may choose a portable `.log` basename (or `logs/<basename>`);
+project configuration cannot change the path, rotation size or retention count.
+Process-specific log families are rotated and cleaned only when their lock
+contains the application ownership marker; unmarked legacy or foreign files
+are left alone. Static symlinks/reparse points, nonregular and hardlinked log
+targets are rejected. The local state directory must remain trusted and
+protected against hostile concurrent modification. Existing logs in the
+previous location can be archived or removed by the operator. SDK hosts
+constructing a LoggingConfig directly are responsible for selecting a trusted
+dedicated directory. These rules do not change the administrative security
+audit sink or the debug trace policy.
 
 Content recording and full context dumps are denied by default and require an explicit administrative `[logging].allow_debug_trace = true` grant plus user/project opt-in. The [local debug trace](debug-trace.md) never uses the application or security-audit sink. `.cli-agent/`, `.env*` and logs are Git-ignored; OS MCP protections deny access/mutation for these internal/sensitive artifacts. Diagnostic options intentionally remain privileged and may expose confidential data.
 

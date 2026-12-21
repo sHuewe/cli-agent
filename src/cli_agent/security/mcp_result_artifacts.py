@@ -12,11 +12,12 @@ import logging
 import os
 import stat as stat_module
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceError
+from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceError, WorkspaceOptions
 from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
 
 logger = logging.getLogger("cli_agent.security.mcp_result_artifacts")
@@ -82,6 +83,22 @@ class McpResultArtifacts:
         self._bytes_written += sum(map(len, files.values()))
         return identifiers
 
+    def _artifact_writer(self, path: Path, *, directory: bool = False) -> Workspace:
+        """Grant exactly one host-selected artifact target; never expose global write."""
+        if (directory and path != self.session_directory) or (
+            not directory and path.parent != self.session_directory
+        ):
+            raise ArtifactError("Artifact write target is outside the session directory.")
+        # Keep the original read-only workspace for readers/sandbox imports.
+        # All existing protected paths and the fixed allowed-path exception
+        # are retained; only this explicit target can be mutated.
+        return replace(
+            self.workspace,
+            config=WorkspaceOptions(writable=True),
+            scoped_write_files=() if directory else (path,),
+            scoped_mkdir_dirs=(path,) if directory else (),
+        )
+
     def _ensure_directory(self) -> Path:
         if self._directory is not None:
             relative = self._directory.relative_to(self.workspace.directory).as_posix()
@@ -91,7 +108,9 @@ class McpResultArtifacts:
                 raise ArtifactError("Storage directory was replaced during the session.")
             return self._directory
         relative = self.session_directory.relative_to(self.workspace.directory).as_posix()
-        self.workspace._reject_protected_mutation(self.session_directory)
+        self._artifact_writer(
+            self.session_directory, directory=True
+        )._reject_protected_mutation(self.session_directory, directory=True)
         parent = self.workspace.directory / ".cli-agent"
         if parent.exists():
             # Refuse symlinks/junctions or an ordinary file at the parent.
@@ -102,7 +121,9 @@ class McpResultArtifacts:
             self.workspace.resolve_direct_path(".cli-agent", must_exist=False)
             parent.mkdir(mode=0o700)
         path = self.workspace.resolve_direct_path(relative, must_exist=False)
-        self.workspace._reject_protected_mutation(path)
+        self._artifact_writer(path, directory=True)._reject_protected_mutation(
+            path, directory=True,
+        )
         try:
             path.mkdir(mode=0o700)
         except FileExistsError as exc:
@@ -134,7 +155,7 @@ class McpResultArtifacts:
         suffix = ".json" if structured else ".md" if text_format == "markdown" else ".txt"
         relative = (directory / f"r-{uuid.uuid4().hex[:16]}{suffix}")
         relative_name = relative.relative_to(self.workspace.directory).as_posix()
-        path = self.workspace.resolve_writable_file(relative_name)
+        path = self._artifact_writer(relative).resolve_writable_file(relative_name)
         try:
             # Exclusive creation prevents overwriting an existing user file.
             with path.open("xb") as stream:
@@ -191,7 +212,7 @@ class McpResultArtifacts:
         directory = self._ensure_directory()
         extension = "md" if suffix == "markdown" else suffix
         relative = (directory / f"export-{uuid.uuid4().hex[:16]}.{extension}").relative_to(self.workspace.directory).as_posix()
-        path = self.workspace.resolve_writable_file(relative)
+        path = self._artifact_writer(self.workspace.directory / relative).resolve_writable_file(relative)
         with path.open("xb") as handle:
             identity = os.fstat(handle.fileno())
             self._files[path] = (identity.st_dev, identity.st_ino)
@@ -230,7 +251,7 @@ class McpResultArtifacts:
                 if (stat.st_dev, stat.st_ino) != identity:
                     logger.warning("mcp_result_artifact_replaced path=%s", relative)
                     continue
-                self.workspace.delete_file(relative)
+                self._artifact_writer(safe_path).delete_file(relative)
             except FileNotFoundError:
                 pass
             except (OSError, RuntimeError, ValueError):
@@ -245,6 +266,9 @@ class McpResultArtifacts:
                 safe_path = self.workspace.resolve_direct_path(relative)
                 stat = safe_path.stat(follow_symlinks=False)
                 if (stat.st_dev, stat.st_ino) == self._directory_identity:
+                    self._artifact_writer(safe_path, directory=True)._reject_protected_mutation(
+                        safe_path, directory=True,
+                    )
                     safe_path.rmdir()  # Only remove the empty directory we created.
             except FileNotFoundError:
                 pass

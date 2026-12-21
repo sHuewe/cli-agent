@@ -188,7 +188,7 @@ class TelemetryConfig:
 class LoggingConfig:
     enabled: bool = True
     level: str = "INFO"
-    file: Path = application_directory() / "cli-agent.log"
+    file: Path = field(default_factory=lambda: application_directory().expanduser().resolve() / "logs" / "cli-agent.log")
     debug_trace: bool = False
     max_bytes: int = 5_000_000
     backup_count: int = 3
@@ -403,7 +403,7 @@ class AppConfig:
     agent: AgentConfig = AgentConfig()
     ui: UiConfig = field(default_factory=UiConfig)
     model: ModelConfig = ModelConfig()
-    logging: LoggingConfig = LoggingConfig()
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
     telemetry: TelemetryConfig = TelemetryConfig()
     mcp_servers: tuple[McpServerConfig, ...] = ()
     okf: OkfConfig | None = None
@@ -465,29 +465,31 @@ def _agent_config(values: Any) -> AgentConfig:
     )
 
 
+def _logging_filename(name: str) -> str:
+    """Portable basename, without device names, ADS or path syntax."""
+    reserved = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+    if (
+        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.log", name)
+        or name.split(".", 1)[0].casefold() in reserved
+    ):
+        raise ValueError("[logging].file requires a safe .log filename in the logs directory.")
+    return name
+
+
 def _logging_file(values: dict[str, Any], defaults: LoggingConfig) -> Path:
-    if "file" not in values:
-        return defaults.file
+    from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
 
-    raw = str(values["file"]).strip()
-    if not raw:
-        raise ValueError("[logging].file darf nicht leer sein.")
-    relative = Path(raw)
-    if relative.is_absolute() or PureWindowsPath(raw).is_absolute():
-        raise ValueError(
-            "[logging].file muss ein relativer Pfad innerhalb des cli-agent-State-Verzeichnisses sein."
-        )
-    if any(part == ".." for part in relative.parts):
-        raise ValueError("[logging].file darf das cli-agent-State-Verzeichnis nicht mit '..' verlassen.")
-
-    base = application_directory().expanduser().resolve()
-    target = (base / relative).resolve()
-    try:
-        target.relative_to(base)
-    except ValueError as exc:
-        raise ValueError(
-            "[logging].file muss innerhalb des cli-agent-State-Verzeichnisses liegen."
-        ) from exc
+    raw = str(values.get("file", defaults.file.name)).strip()
+    # Accept legacy bare filenames and the documented logs/<filename> spelling.
+    if raw.startswith(("logs/", "logs\\")):
+        raw = raw[5:]
+    name = _logging_filename(raw)
+    directory = application_directory().expanduser().resolve() / "logs"
+    target = directory / name
+    if path_entry_is_symlink_or_reparse(directory) or path_entry_is_symlink_or_reparse(target):
+        raise ValueError("[logging].file must not refer to a symlink or reparse point.")
+    if (directory.exists() and not directory.is_dir()) or (target.exists() and not target.is_file()):
+        raise ValueError("[logging].file requires a regular log file in the logs directory.")
     return target
 
 
@@ -949,6 +951,11 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
             merge_project_overrides, read_project_overrides,
         )
         overrides = read_project_overrides(workspace)
+        project_logging = overrides.get("logging", {})
+        if not isinstance(project_logging, dict):
+            raise ValueError("Project [logging] must be a table.")
+        if {"file", "max_bytes", "backup_count"} & project_logging.keys():
+            raise ValueError("Project [logging] may not override file, max_bytes or backup_count.")
         if "skills" in overrides:
             project_skills = overrides["skills"]
             if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:

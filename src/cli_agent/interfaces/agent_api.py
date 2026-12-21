@@ -221,7 +221,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
     if args.exclude_path and args.os_access not in {"read", "write"}:
         raise ValueError("--exclude-path requires OS access.")
 
-    config_file = args.config or default_config_file()
+    config_file = (args.config or default_config_file()).expanduser().resolve()
     from cli_agent.settings.project_config import read_project_system_prompt
     project_file = workspace / ".cli-agent" / "project.toml"
     config = (

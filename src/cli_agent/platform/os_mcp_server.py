@@ -308,6 +308,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--scoped-writes", action="store_true",
                         help="Deny writes except explicitly listed exact paths.")
+    parser.add_argument("--scope-write-files", action="store_true", help="Limit file mutations to the listed exact paths (even an empty list).")
+    parser.add_argument("--scope-mkdir-dirs", action="store_true", help="Limit directory creation to the listed exact paths (even an empty list).")
     parser.add_argument("--scoped-write-file", type=Path, action="append", default=[])
     parser.add_argument("--scoped-mkdir-dir", type=Path, action="append", default=[])
     parser.add_argument(
@@ -363,9 +365,9 @@ def main() -> None:
             raise ValueError("--max-pdf-pages is only allowed in SDK mode (1-2000).")
         config = replace(config, max_pdf_pages=max_pdf_pages)
     effective_config_file = (
-        args.config_file.expanduser()
+        args.config_file.expanduser().resolve()
         if args.config_file is not None
-        else default_config_file().expanduser()
+        else default_config_file().expanduser().resolve()
     )
     configure_logging(
         config.logging,
@@ -386,14 +388,9 @@ def main() -> None:
         )
         project_directory = args.project_directory.expanduser().resolve()
         policy_paths = read_path_policy(getattr(args, "path_policy_file", None))
-        user_protected_paths = tuple(
-            path.expanduser()
-            if path.is_absolute()
-            else project_directory / path
-            for path in (
-                *getattr(args, "protected_path", ()),
-                *policy_paths["protected_paths"],
-            )
+        user_protected_paths = (
+            *getattr(args, "protected_path", ()),
+            *policy_paths["protected_paths"],
         )
         # The parent passes the effective model after CLI/SDK overrides.
         # Standalone invocations also honor explicit vision settings.
@@ -404,8 +401,10 @@ def main() -> None:
         scoped = bool(getattr(args, "scoped_writes", False))
         scoped_files = tuple(getattr(args, "scoped_write_file", ()))
         scoped_dirs = tuple(getattr(args, "scoped_mkdir_dir", ()))
-        if (scoped_files or scoped_dirs) and not scoped:
-            raise ValueError("Scoped OS targets require --scoped-writes.")
+        file_scope = scoped or bool(getattr(args, "scope_write_files", False))
+        dir_scope = scoped or bool(getattr(args, "scope_mkdir_dirs", False))
+        if (scoped_files and not file_scope) or (scoped_dirs and not dir_scope):
+            raise ValueError("Scoped OS targets require their corresponding scope marker.")
         workspace = Workspace.from_directory(
             project_directory,
             mcp_config,
@@ -417,8 +416,8 @@ def main() -> None:
                 *getattr(args, "mutation_protected_path", ()),
                 *policy_paths["mutation_protected_paths"],
             ),
-            **({"scoped_write_files": scoped_files,
-                "scoped_mkdir_dirs": scoped_dirs} if scoped else {}),
+            scoped_write_files=scoped_files if file_scope else None,
+            scoped_mkdir_dirs=scoped_dirs if dir_scope else None,
             **({"allowed_paths": tuple(
                     AllowedPath(Path(entry["path"]), entry["access"])
                     for entry in policy_paths["allowed_paths"]
