@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import tomllib
 import xml.etree.ElementTree as ET
@@ -17,7 +18,7 @@ from release_artifacts import (
 REQUIRED_JOBS = (
     "test", "compatibility-test", "coverage-summary", "dependency-audit",
     "adversarial-security", "static-security", "secret-security",
-    "build-distributions", "wheel-trust-contracts", "package",
+    "build-distributions", "wheel-trust-contracts", "package", "sandbox-integration",
 )
 
 
@@ -26,6 +27,8 @@ def expected_files(sha: str) -> list[str]:
         f"audit-coverage-combined-{sha}/coverage.json",
         f"audit-coverage-combined-{sha}/security-coverage.md",
         f"static-security-{sha}/bandit.json",
+        f"sandbox-integration-{sha}/sandbox-integration.xml",
+        f"sandbox-integration-{sha}/sandbox-image.json",
         f"cli-agent-distributions-{sha}/{IDENTITY_FILE}",
         f"cli-agent-package-{sha}/{IDENTITY_FILE}",
         f"cli-agent-package-{sha}/{CHECKSUM_FILE}",
@@ -100,6 +103,31 @@ def build_report(
             raise ValueError("Required security regression tests did not pass")
         return result
 
+    def sandbox_junit(path):
+        result = junit(path)
+        matches = ET.parse(path).findall(
+            './/testcase[@name="test_real_docker_when_operator_supplies_local_image"]'
+        )
+        if len(matches) != 1 or any(
+            matches[0].find(tag) is not None for tag in ("failure", "error", "skipped")
+        ):
+            raise ValueError("Actual Docker integration test did not pass")
+        return result
+
+    def sandbox_image(path):
+        value = json.loads(path.read_text(encoding="utf-8"))
+        digest = value["requested_image"].rsplit("@", 1)[-1]
+        pattern = r"sha256:[0-9a-f]{64}"
+        if (
+            "@" not in value["requested_image"]
+            or not re.fullmatch(pattern, digest)
+            or not re.fullmatch(pattern, value["image_id"])
+            or not isinstance(value["repo_digests"], list)
+            or not any(ref.endswith("@" + digest) for ref in value["repo_digests"])
+        ):
+            raise ValueError("Missing or inconsistent test image digest")
+        return value
+
     def dependencies(path):
         report = json.loads(path.read_text(encoding="utf-8"))
         entries = report["dependencies"]
@@ -138,6 +166,10 @@ def build_report(
     summaries["distribution_identity"] = identity
     summaries["wheel_contracts"] = {}
     summaries["combined_coverage"] = read(f"audit-coverage-combined-{sha}/coverage.json", coverage)
+    summaries["sandbox_integration"] = {
+        "tests": read(f"sandbox-integration-{sha}/sandbox-integration.xml", sandbox_junit),
+        "image": read(f"sandbox-integration-{sha}/sandbox-image.json", sandbox_image),
+    }
     summaries["adversarial"] = {}
     summaries["optimized_security"] = {}
     summaries["dependency_audit"] = {}
@@ -215,11 +247,14 @@ def render(report: dict) -> str:
         *[f"| {name} | {json.dumps(value)} |" for name, value in report["summaries"]["optimized_security"].items()],
         "", "| Profile | Dependency audit results |", "| --- | --- |",
         *[f"| {name} | {json.dumps(value)} |" for name, value in report["summaries"]["dependency_audit"].items()],
+        "", "## Actual Docker integration", "",
+        f"- Linux test and image evidence: {json.dumps(report['summaries']['sandbox_integration'])}",
         "", "## Scope and limitations", "",
         "- CI results for this revision, not an independent penetration test or deployment approval.",
         "- Core/web/telemetry locked reference profiles only. Optional Chroma RAG is assessed in a separate advisory workflow; its findings are not waived.",
         "- Security tests simulate hostile model/tool behavior; they do not prove semantic immunity to prompt injection.",
         "- Secret scanning is detector-based, not proof of absence of credentials.",
+        "- Actual Docker tests cover the recorded Linux image, not Windows/WSL Docker or a deployed remote sandbox executor.",
         "- See docs/security-controls.md, docs/data-flow.md, docs/security.md, docs/security-audit.md and SECURITY.md at this commit.",
         "- Review Bandit findings, residual risks, actual deployment inventory and independent assessment before accepting the release.",
         "- Signed package provenance is a separate main-branch job, not asserted by this report.",

@@ -578,10 +578,15 @@ jobs:
       - name: Scan reachable Git history
         run: '"$(go env GOPATH)/bin/gitleaks" git --redact=100 --no-banner --log-opts="--all" .'
 
+  sandbox-integration:
+    name: Sandbox integration
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
+    uses: ./.github/workflows/sandbox-integration.yml
+
   security-evidence:
     name: Consolidated security evidence
     if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
-    needs: [test, compatibility-test, coverage-summary, dependency-audit, adversarial-security, static-security, secret-security, build-distributions, wheel-trust-contracts, package]
+    needs: [test, compatibility-test, coverage-summary, dependency-audit, adversarial-security, static-security, secret-security, build-distributions, wheel-trust-contracts, package, sandbox-integration]
     runs-on: ubuntu-latest
     outputs:
       package-artifact-id: ${{ steps.report.outputs.package-artifact-id }}
@@ -594,7 +599,7 @@ jobs:
       - name: Download audit reports
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: '{audit-coverage-*,adversarial-security-*,dependency-audit-*,static-security-*,wheel-trust-contracts-*}'
+          pattern: '{audit-coverage-*,adversarial-security-*,dependency-audit-*,static-security-*,wheel-trust-contracts-*,sandbox-integration-*}'
           path: evidence
       - name: Download exact candidate build
         if: ${{ always() && needs.build-distributions.result == 'success' && needs.build-distributions.outputs.artifact-id != '' }}

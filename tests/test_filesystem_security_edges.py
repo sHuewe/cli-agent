@@ -55,3 +55,46 @@ def test_windows_root_relative_path_cannot_read_existing_outside_file(
     inside = workspace / "inside.txt"
     inside.write_bytes(b"allowed")
     assert read_bounded_regular_file(workspace, inside.name, max_bytes=128) == b"allowed"
+
+
+def test_bounded_prefix_scans_large_files_and_closes_early(tmp_path):
+    from cli_agent.security.filesystem_security import bounded_regular_file_chunks
+
+    path = tmp_path / "large.txt"
+    path.write_bytes(b"a" * 100)
+    with bounded_regular_file_chunks(tmp_path, path.name, max_bytes=8,
+                                     prefix_only=True, chunk_size=3) as chunks:
+        assert list(chunks) == [b"aaa", b"aaa", b"aa"]
+    with bounded_regular_file_chunks(tmp_path, path.name, max_bytes=8,
+                                     prefix_only=True, chunk_size=3) as chunks:
+        assert next(chunks) == b"aaa"
+    assert list(chunks) == []
+    path.unlink()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows pinned handles deny concurrent writers")
+def test_full_read_rejects_growth_after_descriptor_validation(tmp_path, monkeypatch):
+    from cli_agent.security import filesystem_security
+
+    path = tmp_path / "file.txt"
+    path.write_bytes(b"abc")
+    real_read = filesystem_security.os.read
+    identity = path.stat()
+    observed = []
+
+    def grow_before_read(fd, size):
+        status = os.fstat(fd)
+        if (status.st_dev, status.st_ino) == (identity.st_dev, identity.st_ino):
+            if not observed:
+                with path.open("ab") as writer:
+                    writer.write(b"more" * 10)
+            block = real_read(fd, size)
+            observed.append(len(block))
+            return block
+        return real_read(fd, size)
+
+    monkeypatch.setattr(filesystem_security.os, "read", grow_before_read)
+    with pytest.raises(filesystem_security.FileReadLimitExceeded):
+        read_bounded_regular_file(tmp_path, path.name, max_bytes=3)
+    # Only the allowed bytes and the one-byte overflow probe are read.
+    assert sum(observed) == 4

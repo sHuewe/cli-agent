@@ -498,7 +498,11 @@ Set `CLI_AGENT_SANDBOX_TEST_DOCKER_EXECUTABLE` if the Docker CLI is installed
 at a different absolute path. Omit the WSL distribution variable for native
 Docker Desktop. The ordinary CI tests mock the Windows launch and binary
 streams; the dedicated Linux integration workflow exercises actual Docker.
-A real Windows/WSL integration test requires a locally prepared WSL installation.
+Sandbox-related sub-PR changes trigger it selectively. Full evidence runs
+(PRs to main, main/tag pushes, and manual full audits) always include the
+Docker test and require its success, JUnit output and recorded pinned image
+identity before release evidence is complete. A real Windows/WSL integration
+test requires a locally prepared WSL installation.
 
 ## External sandbox executors (HTTPS v1)
 
@@ -546,6 +550,13 @@ and commands, independently enforce network and resource constraints and
 prevent host access. The Core cannot verify remote isolation. Offline code
 still transfers explicit snapshots to the configured endpoint; this is an
 administrative data-disclosure grant. Existing skill approvals govern code
-egress, not this transport. Responses remain untrusted and are validated
+egress, not this transport. The grant covers explicit inputs (including
+workspace files and registered MCP raw-result artifacts) and the permitted
+complete selected Skill snapshot. Before activation, the operator must approve
+the recipient for those data classes and verify the executor's network and
+resource enforcement, tenant isolation, retention/deletion, credentials and
+timeout/cleanup behavior. Core's remote contract tests use a mocked HTTPS
+transport; they do not prove deployed service isolation. If those operational
+requirements are not met, use only a local executor. Responses remain untrusted and are validated
 before artifact registration. Never accept client-selected images or Docker
 flags. No dynamic plugin imports are permitted.

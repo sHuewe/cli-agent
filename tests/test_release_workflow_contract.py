@@ -28,7 +28,7 @@ def test_one_build_and_both_platforms_test_the_same_artifact():
     jobs = _jobs()
     builds = [
         name for name, job in jobs.items()
-        for step in job["steps"] if "uv build " in step.get("run", "")
+        for step in job.get("steps", []) if "uv build " in step.get("run", "")
     ]
     assert builds == ["build-distributions"]
     build = jobs["build-distributions"]
@@ -88,3 +88,27 @@ def test_example_rag_install_uses_published_distribution_name():
 def test_lockfile_hash_is_platform_independent():
     assert "/uv.lock text eol=lf" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert b"\r\n" not in (ROOT / "uv.lock").read_bytes()
+
+
+def test_docker_integration_is_selective_for_sub_prs_and_required_for_full_release():
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/sandbox-integration.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert "workflow_call" in workflow["on"]
+    assert "push" not in workflow["on"]
+    pr = workflow["on"]["pull_request"]
+    assert pr["branches-ignore"] == ["main"]
+    assert {"src/cli_agent/sandbox/**", "src/cli_agent/native/sandbox.py",
+            "src/cli_agent/security/filesystem_security.py",
+            "tests/test_sandbox_tools.py", "uv.lock"} <= set(pr["paths"])
+    jobs = _jobs()
+    assert jobs["sandbox-integration"]["uses"] == "./.github/workflows/sandbox-integration.yml"
+    assert jobs["sandbox-integration"]["if"] == (
+        "${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}"
+    )
+    assert "sandbox-integration" in _needs(jobs["security-evidence"])
+    assert "security-evidence" in _needs(jobs["publish"])
+    assert "@sha256:" in workflow["jobs"]["docker"]["env"]["SANDBOX_TEST_IMAGE_REF"]
+    assert all("continue-on-error" not in step for step in workflow["jobs"]["docker"]["steps"])
+    assert all("uv build " not in step.get("run", "") for step in workflow["jobs"]["docker"]["steps"])

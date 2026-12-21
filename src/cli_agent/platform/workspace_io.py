@@ -4,7 +4,9 @@ from cli_agent.platform.workspace_core import *
 from cli_agent.platform.workspace_atomic_write import (
     atomic_write, checked_version, file_version, require_existing_write_permission,
 )
-from cli_agent.security.filesystem_security import read_bounded_regular_file
+from cli_agent.security.filesystem_security import (
+    FileReadLimitExceeded, bounded_regular_file_chunks, read_bounded_regular_file,
+)
 
 class WorkspaceIoMixin:
     def _safe_walk_files(self, root: Path, *, max_entries: int | None = None):
@@ -112,12 +114,12 @@ class WorkspaceIoMixin:
         saw_content = False
 
         try:
-            with file_path.open("rb") as handle:
-                while True:
-                    remaining = MAX_READ_RANGE_SCAN_BYTES - scanned_bytes
-                    raw = handle.read(min(READ_RANGE_CHUNK_BYTES, remaining + 1))
-                    if not raw:
-                        break
+            with bounded_regular_file_chunks(
+                self.directory, file_path.relative_to(self.directory).as_posix(),
+                max_bytes=MAX_READ_RANGE_SCAN_BYTES + 1,
+                chunk_size=READ_RANGE_CHUNK_BYTES, prefix_only=True,
+            ) as chunks:
+                for raw in chunks:
                     saw_content = True
                     scanned_bytes += len(raw)
                     if scanned_bytes > MAX_READ_RANGE_SCAN_BYTES:
@@ -177,7 +179,9 @@ class WorkspaceIoMixin:
             if not saw_content:
                 return "(Empty file)"
             return "(No lines in requested range)"
-        except OSError as exc:
+        except UnicodeError:
+            raise
+        except (OSError, ValueError) as exc:
             raise WorkspaceError(
                 f"Datei konnte nicht gelesen werden: {path!r}: {exc}"
             ) from exc
@@ -280,26 +284,24 @@ class WorkspaceIoMixin:
                 ) from exc
 
         try:
-            if file_path.stat().st_size > MAX_READ_FILE_BYTES:
-                raise WorkspaceError(
-                    f"File exceeds the read limit of "
-                    f"{MAX_READ_FILE_BYTES} Bytes: {path!r}"
-                )
-            data = file_path.read_bytes()
-            if len(data) > MAX_READ_FILE_BYTES:
-                raise WorkspaceError(
-                    f"File exceeds the read limit of "
-                    f"{MAX_READ_FILE_BYTES} Bytes: {path!r}"
-                )
+            data = read_bounded_regular_file(
+                self.directory, file_path.relative_to(self.directory).as_posix(),
+                max_bytes=MAX_READ_FILE_BYTES,
+            )
             res, _encoding = _decode_workspace_text(data)
             # Match Path.read_text(newline=None): normalize all text line endings.
             res = res.replace("\r\n", "\n").replace("\r", "\n")
             return res if res else "(Empty file)"
+        except FileReadLimitExceeded as exc:
+            raise WorkspaceError(
+                f"File exceeds the read limit of "
+                f"{MAX_READ_FILE_BYTES} Bytes: {path!r}"
+            ) from exc
         except UnicodeError as exc:
             raise WorkspaceError(
                 f"File is not supported UTF-8/ISO-8859-1 text: {path!r}"
             ) from exc
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise WorkspaceError(
                 f"Datei konnte nicht gelesen werden: {path!r}: {exc}"
             ) from exc
@@ -343,8 +345,12 @@ class WorkspaceIoMixin:
                     break
 
                 try:
-                    with file_path.open("rb") as handle:
-                        data = handle.read(min(MAX_READ_FILE_BYTES, remaining_bytes) + 1)
+                    with bounded_regular_file_chunks(
+                        self.directory, file_path.relative_to(self.directory).as_posix(),
+                        max_bytes=min(MAX_READ_FILE_BYTES, remaining_bytes) + 1,
+                        prefix_only=True,
+                    ) as chunks:
+                        data = b"".join(chunks)
                     scanned_bytes += len(data)
                     if scanned_bytes > MAX_SEARCH_SCAN_BYTES:
                         truncated = True
@@ -390,7 +396,7 @@ class WorkspaceIoMixin:
                                 break
                 except UnicodeError:
                     continue
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     raise WorkspaceError(
                         f"Datei konnte bei der Textsuche nicht sicher gelesen werden: "
                         f"{file_path.name!r}: {exc}"
