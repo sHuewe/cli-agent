@@ -6,7 +6,9 @@ source of authoritative document content.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import math
 import os
 import sqlite3
@@ -33,6 +35,10 @@ MAX_SEARCH_QUERY = 2000
 MAX_SEARCH_RESULTS = 20
 MAX_STALE_CANDIDATES = 100
 MAX_BATCH = 32
+# 32 vectors of up to 8192 values: ample space for ordinary JSON float
+# representations and provider metadata, but never an unbounded body.
+MAX_EMBEDDING_RESPONSE_BYTES = 16 * 1024 * 1024
+EMBEDDING_TIMEOUT_SECONDS = 90
 
 
 def source_root(config: VectorKnowledgeConfig, *, okf_root: Path | None, config_file: Path | None) -> Path:
@@ -247,13 +253,40 @@ class EmbeddingProvider:
         else:
             url = self.base_url + "/embeddings"
             payload = {"model": config.model, "input": texts}
-        async with httpx.AsyncClient(
-            timeout=90, follow_redirects=False, trust_env=False,
-            verify=create_tls_context(url, self.tls_trust),
-        ) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+        headers["Accept-Encoding"] = "identity"
+        headers["Accept"] = "application/json"
+        # The outer deadline also bounds responses that trickle data within
+        # HTTPX's per-operation timeouts. Never buffer an unsuccessful body.
+        async with asyncio.timeout(EMBEDDING_TIMEOUT_SECONDS):
+            async with httpx.AsyncClient(
+                timeout=EMBEDDING_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False,
+                verify=create_tls_context(url, self.tls_trust),
+            ) as client:
+                async with client.stream("POST", url, json=payload, headers=headers) as response:
+                    response.raise_for_status()
+                    if response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise RuntimeError("Compressed embedding responses are not supported.")
+                    declared = response.headers.get("content-length")
+                    if declared is not None:
+                        try:
+                            length = int(declared)
+                        except ValueError:
+                            raise RuntimeError("Invalid embedding response length.") from None
+                        if length < 0:
+                            raise RuntimeError("Invalid embedding response length.")
+                        if length > MAX_EMBEDDING_RESPONSE_BYTES:
+                            raise RuntimeError("Embedding response exceeds the byte limit.")
+                    body = bytearray()
+                    async for chunk in response.aiter_raw():
+                        if len(body) + len(chunk) > MAX_EMBEDDING_RESPONSE_BYTES:
+                            raise RuntimeError("Embedding response exceeds the byte limit.")
+                        body.extend(chunk)
+                    try:
+                        data = json.loads(body)
+                    except (ValueError, RecursionError):
+                        raise RuntimeError("Embedding response is not valid JSON.") from None
+        if not isinstance(data, dict):
+            raise RuntimeError("Embedding response must be a JSON object.")
         if config.provider == "ollama":
             vectors = data.get("embeddings")
         else:

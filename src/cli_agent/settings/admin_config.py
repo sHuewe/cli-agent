@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from cli_agent.settings.a2a_config import A2ACredential, parse_a2a_credentials
 
+import os
 import platform
 import re
+import shutil
+import sys
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -72,7 +75,37 @@ def _string_map(values: Any, *, section: str, key: str) -> tuple[tuple[str, str]
 def _trusted_stdio_command_is_deterministic(command: str) -> bool:
     if command == "{python}":
         return True
-    return Path(command).is_absolute() or PureWindowsPath(command).is_absolute()
+    # A path must be absolute according to the host OS, not merely according
+    # to another platform's path grammar. Only the exact managed interpreter
+    # placeholder is allowed in a command; other placeholders belong in args/env.
+    if "\x00" in command or any(placeholder in command for placeholder in (
+        "{python}", "{workspace_directory}", "{project_directory}", "{config_file}",
+    )):
+        return False
+    return Path(command).is_absolute()
+
+
+def resolve_trusted_stdio_command(command: str) -> str:
+    """Check the admin-selected executable again immediately before launch.
+
+    No workspace-dependent substitution or PATH/extension fallback is allowed.
+    The administrator still owns the file and its parent directories.
+    """
+    if not _trusted_stdio_command_is_deterministic(command):
+        raise ValueError("Trusted stdio command must be a native absolute executable path or exactly {python}.")
+    resolved = sys.executable if command == "{python}" else command
+    path = Path(resolved)
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError("Trusted stdio command must identify an existing native absolute executable file.")
+    if os.name == "nt":
+        # The locked MCP SDK uses shutil.which, then tries Windows extensions.
+        # Require the as-is lookup to select exactly this file, not a sibling.
+        selected = shutil.which(resolved)
+        if selected is None or Path(selected).parts != path.parts:
+            raise ValueError("Trusted stdio command must be executable without Windows extension or PATH fallback.")
+    elif not os.access(path, os.X_OK):
+        raise ValueError("Trusted stdio command must be executable.")
+    return resolved
 
 
 @dataclass(frozen=True)
@@ -391,8 +424,8 @@ def _trusted_server(values: dict[str, Any], index: int) -> TrustedMcpServer:
             )
         if not _trusted_stdio_command_is_deterministic(command):
             raise ValueError(
-                f"{section}.command must be an absolute "
-                "executable path or exactly '{{python}}' for trusted stdio MCPs; PATH-based commands are not allowed."
+                f"{section}.command must be a native absolute "
+                "executable path or exactly '{python}' for trusted stdio MCPs; PATH-based commands are not allowed."
             )
 
     return TrustedMcpServer(
