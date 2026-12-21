@@ -13,7 +13,7 @@ from typing import Any
 
 from cli_agent.sandbox.runtime import (
     MAX_FILE_BYTES, MAX_FILES, MAX_TRANSFER_BYTES,
-    SandboxError, safe_relative_path,
+    SandboxError, safe_relative_path, validate_file_mapping,
 )
 from cli_agent.sandbox.executor import SandboxExecutor, create_sandbox_executor
 from cli_agent.native.sandbox import (
@@ -206,7 +206,7 @@ class SandboxTools:
                            for t in agent._server_tools.get("os", []))):
             raise SandboxError("Workspace imports require enabled OS read access.")
         safe_relative_path(source)
-        workspace = agent._result_artifacts.workspace
+        workspace = agent._result_artifacts.import_workspace
         path = workspace.resolve_readable_file(source, direct=True)
         config_file = getattr(agent, "config_file", None)
         if config_file is not None and Path(config_file).expanduser().resolve() == path:
@@ -347,6 +347,7 @@ class SandboxTools:
             raise SandboxError("Unknown sandbox tool.")
         self._inputs(agent, arguments.get("inputs", []), files,
                      context_skill=skill if name == EXECUTE_SKILL_SCRIPT else None)
+        validate_file_mapping(files)
         if config.network_enabled:
             # Authorization and all input checks precede approval; no network
             # action is taken until the exact visible tool is approved.
@@ -357,6 +358,7 @@ class SandboxTools:
                 if approve is None or not await approve(visible_name, approval_args):
                     raise SandboxInputError("Network-enabled skill execution was not approved. Do not retry without explicit user approval.")
         result = await self.runtime.execute(config, argv, files)
+        validate_file_mapping(result.files)
         identifiers = agent._result_artifacts.save_binary_batch(result.files)
         scope = getattr(agent, "_sub_run_artifact_refs", None)
         if scope is not None:

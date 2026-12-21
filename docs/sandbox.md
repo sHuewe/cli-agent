@@ -320,6 +320,9 @@ Each input has a unique relative name and exactly one of:
 - workspace_path: explicit regular file imported using the current built-in
   OS read capability, workspace access, exclusions, and protected-path policy.
   The OS server and its read tool must be active and allowed by any step policy.
+  This import uses the existing workspace policy without the private session
+  artifact directory grant; import registered artifacts only through the
+  artifact reference, which checks their registered identity and digest.
 
 No automatic workspace snapshot is taken. Configured skill values and context
 files are model context, not sandbox inputs. If necessary, pass their relevant
@@ -433,10 +436,14 @@ Docker CLI; it never binds the workspace or skill root. Output TARs are treated
 as untrusted data and never extracted onto the host. Only bounded regular file
 bytes are registered, with checks against traversal, duplicate entries,
 symlinks, hardlinks, special files, and quotas. Paths use a conservative
-ASCII relative-name format (up to 512 characters total, 128 per component);
+ASCII relative-name format (up to 512 characters total, 128 per component,
+and 32 path components including the file name);
 hidden files and link-containing skill trees are
 not accepted for execution. Per-file limit: 20 MB, total transfer: 32 MB,
-archive limit: 36 MB, file/entry limit: 512, stdout/stderr: 64 KB each.
+archive limit: 36 MB (including TAR headers, GNU long names and padding),
+file/entry limit: 512 (including unique implicit parent directories),
+stdout/stderr: 64 KB each. The same logical file and path budgets apply to
+remote JSON mappings without constructing a temporary TAR archive.
 The session artifact registry has a combined 200 MB quota and 512 in-memory
 artifact limit.
 

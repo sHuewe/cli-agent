@@ -288,6 +288,9 @@ def _trusted_tool_approvals(values: dict[str, Any], *, section: str) -> tuple[Tr
     approvals: list[TrustedMcpToolApproval] = []
     for index, approval_values in enumerate(raw):
         approval_section = f"{section}.auto_approve_tools #{index + 1}"
+        unknown = set(approval_values) - {"name", "contract_sha256"}
+        if unknown:
+            raise ValueError(f"{approval_section} contains unknown fields: {', '.join(sorted(unknown))}.")
         name = str(approval_values.get("name", "")).strip()
         contract = str(approval_values.get("contract_sha256", "")).strip()
         if not name:
@@ -366,6 +369,12 @@ def _trusted_server(values: dict[str, Any], index: int) -> TrustedMcpServer:
         raise ValueError(f"{section}.name darf nicht leer sein.")
     if transport not in {"stdio", "streamable_http"}:
         raise ValueError(f"{section}.transport muss 'stdio' oder 'streamable_http' sein.")
+
+    common_fields = {"name", "transport", "auto_approve_tools", "trust_instructions", "required_workspace_access"}
+    transport_fields = {"command", "args", "env"} if transport == "stdio" else {"url", "headers", "from_env"}
+    unknown = set(values) - common_fields - transport_fields
+    if unknown:
+        raise ValueError(f"{section} contains unknown fields for {transport}: {', '.join(sorted(unknown))}.")
 
     tools = _trusted_tool_approvals(values, section=section)
     trust_instructions = _bool_value(values, "trust_instructions", False, section=section)
