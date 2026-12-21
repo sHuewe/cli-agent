@@ -9,6 +9,8 @@ import cli_agent.settings.config as config_module
 from cli_agent.settings.config import load_config
 from cli_agent.platform.logging_setup import (
     _FileLock,
+    _LOG_OWNER_MARKER,
+    _process_lock_file,
     _cleanup_process_log_files,
     configure_logging,
     process_log_file,
@@ -74,14 +76,14 @@ def test_logging_file_rejects_absolute_paths(tmp_path: Path) -> None:
         f'[logging]\nfile = "{(tmp_path / "outside.log").as_posix()}"\n',
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="relativer Pfad"):
+    with pytest.raises(ValueError, match="safe .log filename"):
         load_config(config_file)
 
 
 def test_logging_file_rejects_parent_traversal(tmp_path: Path) -> None:
     config_file = tmp_path / "config.toml"
     config_file.write_text('[logging]\nfile = "../outside.log"\n', encoding="utf-8")
-    with pytest.raises(ValueError, match="\.\."):
+    with pytest.raises(ValueError, match="safe .log filename"):
         load_config(config_file)
 
 
@@ -122,7 +124,7 @@ def test_configure_logging_writes_file(tmp_path: Path, monkeypatch: pytest.Monke
     config_file.write_text('[logging]\nfile = "agent.log"\n', encoding="utf-8")
     configure_logging(load_config(config_file).logging)
     logging.getLogger("cli_agent.test").info("tool_call name=example")
-    log_file = process_log_file(state_dir / "agent.log")
+    log_file = process_log_file(state_dir / "logs" / "agent.log")
     assert "tool_call name=example" in log_file.read_text(encoding="utf-8")
 
 
@@ -138,6 +140,7 @@ def test_cleanup_process_log_files_bounds_inactive_families(tmp_path: Path) -> N
     newest_log = process_log_file(base_file, pid=300)
     for index, path in enumerate((old_log, middle_log, newest_log), start=1):
         path.write_text(str(index), encoding="utf-8")
+        _process_lock_file(path).write_bytes(_LOG_OWNER_MARKER)
         path.touch()
         path.stat()
     old_log.touch()
@@ -167,6 +170,8 @@ def test_cleanup_process_log_files_preserves_active_family(tmp_path: Path) -> No
 
     active_lock = _FileLock(active_log.with_name(f"{active_log.name}.lock"))
     assert active_lock.acquire()
+    active_lock.mark_owned()
+    _process_lock_file(inactive_log).write_bytes(_LOG_OWNER_MARKER)
     try:
         _cleanup_process_log_files(base_file, current_pid=999, keep_inactive=0)
         assert active_log.exists()
@@ -427,3 +432,33 @@ def test_invalid_additional_knowledge_limit(tmp_path, value):
     path.write_text(f"[agent]\nmax_additional_knowledge_calls = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="agent.max_additional_knowledge_calls"):
         load_config(path)
+
+@pytest.mark.parametrize("filename", [".", "logs", "logs/.", "config.toml", "logs/../../foreign.log", "other/agent.log", "NUL.log", "agent.log:stream"])
+def test_logging_rejects_non_log_namespace(tmp_path, monkeypatch, filename):
+    monkeypatch.setattr(config_module, "application_directory", lambda: tmp_path / "state")
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(f'[logging]\nfile = "{filename}"\n')
+    with pytest.raises(ValueError, match="safe .log filename"):
+        load_config(config_file)
+    assert not (tmp_path / "state").exists()
+
+
+@pytest.mark.parametrize("override", ['file = "."', 'max_bytes = 1', 'backup_count = 0'])
+def test_project_cannot_select_log_storage_or_retention(tmp_path, monkeypatch, override):
+    state = tmp_path / "state"
+    monkeypatch.setattr(config_module, "application_directory", lambda: state)
+    workspace = tmp_path / "workspace"
+    (workspace / ".cli-agent").mkdir(parents=True)
+    (workspace / ".cli-agent" / "project.toml").write_text("[logging]\n" + override)
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("")
+    with pytest.raises(ValueError, match="Project .*logging"):
+        load_config(config_file, workspace=workspace)
+    assert not state.exists()
+
+
+def test_default_log_dir_is_dedicated(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_module, "application_directory", lambda: tmp_path / "state")
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("")
+    assert load_config(config_file).logging.file == tmp_path.resolve() / "state/logs/cli-agent.log"

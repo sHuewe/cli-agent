@@ -363,3 +363,20 @@ def test_metadata_only_is_never_forwarded_to_model_or_evidence(tmp_path, monkeyp
     assert json.loads(text)["error"] == "mcp_result_artifact_failed"
     assert "SYNTHETIC_RAW_RESULT_MARKER" not in text
     assert not agent._evidence_state.tool_results
+
+def test_artifact_writes_are_host_scoped_not_workspace_write_access(tmp_path):
+    store = McpResultArtifacts(tmp_path, ())
+    assert not store.workspace.writable
+    with pytest.raises(WorkspaceError, match="read-only"):
+        store.workspace.write_file("foreign.txt", "bad")
+    with pytest.raises(ArtifactError, match="outside"):
+        store._artifact_writer(tmp_path / "foreign.txt")
+    artifact = store.save("hello", structured=False)
+    export = store.save_export("exported", "csv")
+    assert (tmp_path / artifact).read_text() == "hello"
+    assert (tmp_path / export).read_text() == "exported"
+    writer = store._artifact_writer(tmp_path / artifact)
+    with pytest.raises(WorkspaceError, match="scope"):
+        writer.write_file(export, "modified")
+    store.cleanup()
+    assert not store.session_directory.exists()

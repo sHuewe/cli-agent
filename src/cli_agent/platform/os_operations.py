@@ -32,12 +32,20 @@ class Workspace(WorkspaceIoMixin):
         def collect_workspace_paths(paths: tuple[Path, ...]) -> frozenset[Path]:
             collected: set[Path] = set()
             for path in paths:
-                protected_path = path.expanduser().resolve(strict=False)
+                raw = path.expanduser()
+                win = PureWindowsPath(str(raw))
+                if not raw.is_absolute() and (win.drive or win.root or ".." in raw.parts or ".." in win.parts):
+                    raise WorkspaceError("Relative protection paths must remain inside the workspace.")
+                candidate = raw if raw.is_absolute() else resolved / raw
                 try:
-                    protected_path.relative_to(resolved)
-                except ValueError:
-                    # Paths outside the workspace are unreachable through this
-                    # server and therefore need no additional protection here.
+                    protected_path = candidate.resolve(strict=False)
+                except (OSError, RuntimeError) as exc:
+                    raise WorkspaceError("Protection path could not be safely resolved.") from exc
+                if not protected_path.is_relative_to(resolved):
+                    # An absolute external config path needs no workspace protection.
+                    # Never silently discard a relative or workspace-local policy path.
+                    if not raw.is_absolute() or candidate.absolute().is_relative_to(resolved):
+                        raise WorkspaceError("Protection path escapes the workspace.")
                     continue
                 collected.add(protected_path)
             return frozenset(collected)
@@ -289,6 +297,8 @@ class Workspace(WorkspaceIoMixin):
     def _reject_protected_mutation(self, path: Path, *, directory: bool = False) -> None:
         # Central enforcement protects every modifying OS operation, including
         # delete/copy/move. Tool filtering alone is not a filesystem boundary.
+        if not self.writable:
+            raise WorkspaceError("Workspace is read-only.")
         self._enforce_scoped_mutation(path, directory=directory)
         if self._is_mutation_protected_path(path):
             raise WorkspaceError(

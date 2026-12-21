@@ -239,7 +239,9 @@ def os_mcp_server_config(
                 argument for path in (scoped_mkdir_dirs or ())
                 for argument in ("--scoped-mkdir-dir", str(path))
             )
-            + (("--scoped-writes",) if scoped_write_files is not None else ())
+            + (("--scoped-writes",) if scoped_write_files is not None and scoped_mkdir_dirs is not None
+               else ("--scope-write-files",) if scoped_write_files is not None
+               else ("--scope-mkdir-dirs",) if scoped_mkdir_dirs is not None else ())
             + tuple(
                 argument
                 for path in (mutation_protected_paths if access == "write" else ())

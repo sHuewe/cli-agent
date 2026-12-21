@@ -883,3 +883,51 @@ def test_latin1_range_scan_limit_is_not_reset_on_late_decode_error(
         _workspace(tmp_path).read_file(
             "long.properties", start_line=1, end_line=1
         )
+
+def test_relative_protections_are_workspace_relative(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    cwd = tmp_path / "caller"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    (root / "secret.txt").write_text("secret")
+    (root / "immutable.txt").write_text("immutable")
+    workspace = Workspace.from_directory(
+        root, McpServerConfig(name="os", config={"allow_write_files": True}),
+        protected_paths=(Path("secret.txt"), cwd / "external.toml"),
+        mutation_protected_paths=(Path("immutable.txt"),),
+    )
+    with pytest.raises(WorkspaceError):
+        workspace.read_file("secret.txt")
+    with pytest.raises(WorkspaceError):
+        workspace.write_file("immutable.txt", "modified")
+    assert "immutable" in workspace.read_file("immutable.txt")
+    assert (root / "immutable.txt").read_text() == "immutable"
+
+
+@pytest.mark.parametrize("field", ["protected_paths", "mutation_protected_paths"])
+@pytest.mark.parametrize("path", [Path("../outside"), Path("C:relative"), Path(r"\outside")])
+def test_relative_protection_cannot_silently_escape(tmp_path, field, path):
+    with pytest.raises(WorkspaceError, match="protection paths"):
+        Workspace.from_directory(tmp_path, McpServerConfig(name="os"), **{field: (path,)})
+
+
+def test_readonly_workspace_denies_direct_mutations(tmp_path):
+    root = tmp_path.resolve()
+    (root / "file.txt").write_text("original")
+    workspace = Workspace.from_directory(root, McpServerConfig(name="os"))
+    assert not workspace.writable
+    assert "original" in workspace.read_file("file.txt")
+    for operation, args in (
+        ("resolve_writable_file", ("file.txt",)),
+        ("write_file", ("file.txt", "bad")),
+        ("write_file", ("new.txt", "bad")),
+        ("delete_file", ("file.txt",)),
+        ("copy_file", ("file.txt", "copy.txt")),
+        ("move_file", ("file.txt", "move.txt")),
+        ("make_directory", ("newdir",)),
+    ):
+        with pytest.raises(WorkspaceError, match="read-only"):
+            getattr(workspace, operation)(*args)
+    assert (root / "file.txt").read_text() == "original"
+    assert list(root.iterdir()) == [root / "file.txt"]

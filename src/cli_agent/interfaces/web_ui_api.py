@@ -80,7 +80,7 @@ async def run_web_ui_via_api(
     project_icon = read_project_ui_icon(
         workspace, getattr(getattr(config, "ui", None), "icon", None),
     )
-    config_file = args.config or default_config_file()
+    config_file = (args.config or default_config_file()).expanduser().resolve()
     exclusions = tuple(excluded_paths)
     preview_workspace = (
         Workspace.from_directory(
