@@ -27,7 +27,7 @@ cli-agent --with-os-write --with-data
 
 **Pandas is installed with every cli-agent installation.** With `--with-data --with-os-read` (also `--with-os-write`), `join_data`, `derive_columns`, `resample_data`, `describe_data`, `analyze_intervals`, `integrate_data` and `concat_data` are available. They require no generic code execution and accept no arbitrary Python/Pandas expressions.
 
-Without `--with-os-read` or `--with-os-write`, Data MCP creates no `Workspace` and exposes only `calculate`. Every tabular tool requires OS read access to store complete results as session artifacts and allow subsequent tools to read them. Data MCP registers no mutating file tools.
+Without `--with-os-read` or `--with-os-write`, the built-in Data toolset creates no `Workspace` and exposes only `calculate`. In managed cli-agent this pure function runs directly through a native Pydantic AI toolset, without launching an MCP subprocess. File-processing Data tools remain in the guarded worker. See [native built-in toolsets](native-builtin-toolsets.md). Every tabular tool requires OS read access to store complete results as session artifacts and allow subsequent tools to read them. Data MCP registers no mutating file tools.
 
 Data MCP is built in. Launch arguments are agent-generated, and OS permissions are derived from CLI capabilities outside model control.
 

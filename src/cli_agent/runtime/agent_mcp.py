@@ -24,7 +24,7 @@ from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
 from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.context.agent_knowledge import EXPECTED_KNOWLEDGE_TOOLS
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
-from cli_agent.state.agent_types import ServerConfig, ToolRoute, _RuntimeMcpServerConfig
+from cli_agent.state.agent_types import EffectToolSession, ServerConfig, ToolRoute, _RuntimeMcpServerConfig
 from cli_agent.settings.config import McpServerConfig
 from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
@@ -544,7 +544,21 @@ class McpLifecycleMixin:
             "tls_trust": tls_trust,
         })
 
-    async def _connect_server(self, stack: AsyncExitStack, server_config: ServerConfig) -> tuple[ClientSession, str | None]:
+    async def _connect_server(self, stack: AsyncExitStack, server_config: ServerConfig) -> tuple[EffectToolSession, str | None]:
+        if server_config.transport == "native":
+            # Never accept a project-selected in-process implementation.
+            if (not isinstance(server_config, McpServerConfig)
+                    or not server_config.built_in or server_config.name != "data"
+                    or server_config.config != {"allow_write_files": False}
+                    or server_config.command or server_config.args or server_config.literal_args
+                    or server_config.env or server_config.url or server_config.headers):
+                raise PermissionError("Untrusted native tool configuration.")
+            from cli_agent.data.data_mcp_server import _server_instructions
+            from cli_agent.native.local_calculator import NativeCalculatorSession
+
+            local = NativeCalculatorSession()
+            stack.callback(local.close)
+            return local, _server_instructions("none")
         install_managed_mcp_diagnostics()
         if server_config.transport == "stdio":
             if server_config.command is None: raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
@@ -654,28 +668,19 @@ class McpLifecycleMixin:
             )
             connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection
         else: raise ValueError(f"Unsupported MCP transport: {server_config.transport!r}")
-        if not getattr(server_config, "built_in", False):
-            from cli_agent.native.mcp import create_native_mcp, NativeMCPSession
-            toolset = create_native_mcp(
-                read_stream, write_stream, CancellableClientSession,
-                timeout=MCP_INITIALIZE_TIMEOUT_SECONDS + 1,
-            )
-            await await_mcp_operation(
-                stack.enter_async_context(toolset),
-                timeout_seconds=MCP_INITIALIZE_TIMEOUT_SECONDS,
-                operation=f"MCP-Server {server_config.name!r}: initialize",
-            )
-            return NativeMCPSession(toolset), toolset.instructions
-        # Built-in subprocesses use the explicitly versioned product protocol
-        # and already have the guarded lifecycle. External servers now use the
-        # native MCPToolset on the very same authorized transport.
-        session = await stack.enter_async_context(CancellableClientSession(read_stream, write_stream))
-        initialize_result = await await_mcp_operation(
-            session.initialize(),
+        # Built-ins are also native MCPToolsets. Retain the protected worker
+        # transport and raw protocol result for the product effect broker.
+        from cli_agent.native.mcp import create_native_mcp, NativeMCPSession
+        toolset = create_native_mcp(
+            read_stream, write_stream, CancellableClientSession,
+            timeout=MCP_INITIALIZE_TIMEOUT_SECONDS + 1,
+        )
+        await await_mcp_operation(
+            stack.enter_async_context(toolset),
             timeout_seconds=MCP_INITIALIZE_TIMEOUT_SECONDS,
             operation=f"MCP-Server {server_config.name!r}: initialize",
         )
-        return session, initialize_result.instructions
+        return NativeMCPSession(toolset), toolset.instructions
 
     async def close(self) -> None:
         from cli_agent.runtime.image_extraction import ImageContext

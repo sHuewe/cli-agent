@@ -9,7 +9,7 @@ native telemetry is enabled by this adapter.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
+from mcp.types import ListToolsResult
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -62,9 +62,9 @@ class NativeMCPSession:
 
     async def list_tools(self):
         self._discovered = frozenset()
-        tools = await self.toolset.list_tools()
-        self._discovered = frozenset(tool.name for tool in tools)
-        return SimpleNamespace(tools=tools)
+        result = ListToolsResult(tools=await self.toolset.list_tools())
+        self._discovered = frozenset(tool.name for tool in result.tools)
+        return result
 
     async def call_tool(self, name, arguments):
         if name not in self._discovered:

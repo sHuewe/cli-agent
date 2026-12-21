@@ -163,21 +163,22 @@ flowchart TD
     BUDGET --> AUTH["Product: process_tool_calls / internal policy<br/>validate and approve applicable calls"]:::product
     USER["Product: CLI / UI / SDK approval broker"]:::product <-->|when required| AUTH
     AUTH -->|denied / invalid| RESULT["Product: bounded result or denial;<br/>source, artifact and audit handling"]:::product
-    AUTH -->|built-in OS MCP| OS["Product: built-in MCP session / OS server"]:::product
-    OS --> FS["Harness: FileSystem algorithms<br/>read_file / list_directory / write_file / edit_file / create_directory"]:::harness
+    AUTH -->|direct pure calculator| CALC["Core: FunctionToolset<br/>bounded arithmetic"]:::core
+    AUTH -->|built-in or external MCP| RAW["Extension: NativeMCPSession<br/>raw call; prior discovery required"]:::extension
+    MCP["Core: MCPToolset lifecycle / discovery<br/>on authorized transport"]:::core <-->|lifecycle and discovery| REMOTE["External: MCP server"]:::external
+    MCP -.->|discovered names / existing session| RAW
+    MCP <-->|guarded stdio| WORKER["Product workers: OS / Data / OKF<br/>native FunctionToolset exported via MCP"]:::product
+    RAW <-->|raw SDK call / result| REMOTE
+    RAW <-->|raw SDK call / result| WORKER
+    WORKER --> FS["Harness: FileSystem algorithms<br/>read_file / list_directory / write_file / edit_file / create_directory"]:::harness
     FS <--> WS["Extension: ProtectedWorkspaceBackend<br/>via SecureFileSystem"]:::extension
     WS <--> DISK[("Product: scoped Workspace policy<br/>and host files")]:::product
-    OS --> SPECIAL["Product: document / search / inventory / metadata / other OS tools"]:::product
-    AUTH -->|external MCP| RAW["Extension: NativeMCPSession<br/>raw call; prior discovery required"]:::extension
-    MCP["Core: MCPToolset lifecycle / discovery<br/>on authorized transport"]:::core <-->|"lifecycle and discovery"| REMOTE["External: MCP server"]:::external
-    MCP -.->|"discovered names / existing session"| RAW
-    RAW <-->|"raw SDK call / result"| REMOTE
+    WORKER --> SPECIAL["Product: specialized OS / Data / OKF operations"]:::product
     AUTH -->|permitted sandbox / skill script| SANDBOX["Product: SandboxExecutor<br/>shared native program helpers"]:::product
     SANDBOX <--> CONTAINER["External: disposable Docker container"]:::external
-    AUTH -->|other product / A2A / frontend| OTHER["Product: evidence, planning, knowledge,<br/>delegation, A2A, AG-UI, data tools"]:::product
+    AUTH -->|other product / A2A / frontend| OTHER["Product: evidence, planning, knowledge,<br/>delegation, A2A, AG-UI"]:::product
     SPECIAL <--> DISK
-    FS --> RESULT
-    SPECIAL --> RESULT
+    CALC --> RESULT
     RAW --> RESULT
     SANDBOX --> RESULT
     OTHER --> RESULT
@@ -222,17 +223,23 @@ retain the documented concurrent-mutation limitations. The native algorithm
 is not an OS sandbox. Product search, find, metadata, PDF/large ranged
 reads and copy/move/delete retain their separate contracts.
 
-**MCP:** for external servers, Core `MCPToolset` owns lifecycle/discovery
+**MCP:** for built-in workers and external servers, Core `MCPToolset` owns lifecycle/discovery
 through `BoundedMCPClient` and `GuardedStreams`. The product authorizes
 stdio launch/HTTP transport before connection and checks catalog/contract
 hash/schema. Actual product invocation uses `NativeMCPSession.call_tool()`
 on the discovered raw MCP session, preserving `structuredContent`, `isError`
-and `_meta` instead of native model-result mapping. The built-in, versioned
-product MCP servers retain their guarded SDK sessions; not all MCP calls
-are made through Core's `MCPToolset.call_tool()`. Managed dependency wire
+and `_meta` instead of native model-result mapping. All MCP effects deliberately use the raw discovered session rather than Core's
+`MCPToolset.call_tool()` model-result mapping. Managed dependency wire
 diagnostics and child stderr are discarded independently from product audit
 events; same-session SSE recovery may retrieve an existing result without
 replaying the tool POST. See [MCP diagnostics and SSE resumption](mcp-diagnostics-and-resumption.md).
+
+**Built-in toolsets:** OS, Data and OKF register one native `FunctionToolset`
+each and export the same functions to their guarded subprocess workers. Only
+the pure, workspace-free Data calculator executes directly in-process through
+the product broker. The worker environment and independent lifecycle are
+retained for untrusted file parsing and larger workloads. See
+[native built-in toolsets](native-builtin-toolsets.md).
 
 **Sandbox and Skills:** selected snapshots feed Harness Skills
 (`Skills.load()` and `Skill.render()`; see DFD 1.4). Resource authorization,
@@ -312,7 +319,8 @@ tools alongside the protected ones and expect the capability to constrain them.
 | Image Extraction / Evidence Validation | Core tool-free graph, `BinaryContent` | Isolated one-request graph | Archive, textual evidence, source references and validation/acceptance rules |
 | Tool dispatch / approval | Core `ExternalToolset`, `HandleDeferredToolCalls`, `DeferredToolRequests`/`DeferredToolResults` | `DeferredProductToolset`, strict effect resolver | Tool identity/arguments, batch budget, approvals, exact scope, backend effects |
 | Filesystem | Core workspace interfaces; Harness `FileSystem` | Secure backend and native algorithms in built-in OS MCP | Path/sensitive-file/link policy, specialized tools, platform-specific secure reads |
-| MCP | Core `MCPToolset` | External lifecycle/discovery on guarded streams | Transport and catalog policy, raw invocation/metadata, built-in MCP sessions |
+| MCP | Core `MCPToolset` | Built-in and external lifecycle/discovery on guarded streams | Transport and catalog policy, raw invocation/metadata |
+| Built-in tools | Core `FunctionToolset` | Shared OS/Data/OKF registration; direct pure calculator; guarded MCP export for file workers | Operation-specific policy, process boundary, artifact handoff and product authorization |
 | Skills | Harness `Skills` load/render | Authorized immutable snapshots | Selection, resource/binding/script permissions, context and publication |
 | Sub-runs | Core separate `Agent.run` | Native child graph on selected scope | Nonrecursive delegation, evidence/skill IDs, budget, state restore |
 | Sandbox / generated code | Core extension APIs for standalone interpreter | Product deferred tool uses shared code-construction helpers | Disposable container lifecycle, runtime/image/network/identity policy, artifact handling |

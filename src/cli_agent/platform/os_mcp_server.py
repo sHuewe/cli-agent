@@ -7,6 +7,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.workspaces import WorkspaceReadOnlyError
+
+from cli_agent.native.builtin_toolsets import ProtectedFunctionToolset, export_mcp_tools
 
 from cli_agent.security.mcp_path_policy import read_path_policy
 from cli_agent.settings.config import AppConfig, McpServerConfig, default_config_file, load_config
@@ -22,26 +26,31 @@ from cli_agent.platform.vision_analysis import (
 logger = logging.getLogger(__name__)
 
 
-def create_server(
-    workspace: Workspace,
-    mcp_config: McpServerConfig,
-    vision_config: VisionConfig | None = None,
-) -> FastMCP:
-    instructions = """\
+OS_INSTRUCTIONS = """\
 Use these tools only for files and directories below the project workspace
 fixed when this server started. All tool paths must be relative to that
 workspace. Never use absolute paths or '..'. Read files before changing them.
 Only write, move or delete a file when the user requested a file change.
 """
-    logger.info("MCP server instructions: %s", instructions)
-    mcp = FastMCP(
-        "Workspace OS Operations",
-        instructions=instructions,
-    )
 
+
+def create_workspace_toolset(
+    workspace: Workspace,
+    mcp_config: McpServerConfig,
+    vision_config: VisionConfig | None = None,
+) -> FunctionToolset:
+    """Native tools bound to the host's fixed, protected workspace.
+
+    Standalone native Agents defer mutations and Vision transmission for
+    approval. The managed cli-agent broker approves exported worker effects.
+    """
+    tools = ProtectedFunctionToolset(
+        id="protected-workspace", sequential=True, instructions=OS_INSTRUCTIONS,
+        rejection_errors=(WorkspaceError, PermissionError, WorkspaceReadOnlyError, ValueError),
+    )
     filesystem = SecureFileSystem(workspace)
 
-    @mcp.tool()
+    @tools.tool_plain()
     async def list_directory(path: str = ".") -> str:
         """
         List files and directories directly below a workspace-relative path.
@@ -52,7 +61,7 @@ Only write, move or delete a file when the user requested a file change.
         """
         return await filesystem.list_directory(path)
 
-    @mcp.tool()
+    @tools.tool_plain()
     async def read_file(path: str, offset: int = 1, limit: int | None = None) -> str:
         """Read bounded UTF-8 text with native line numbers (offset is 1-based).
 
@@ -61,7 +70,7 @@ Only write, move or delete a file when the user requested a file change.
         """
         return await filesystem.read_file(path, offset, limit)
 
-    @mcp.tool()
+    @tools.tool_plain()
     def read_document(
         path: str,
         start_line: int | None = None,
@@ -100,7 +109,7 @@ Only write, move or delete a file when the user requested a file change.
             end_page=end_page,
         )
 
-    @mcp.tool()
+    @tools.tool_plain()
     def search_text(path: str, text: str, max_results: int = 50) -> str:
         """
         Search literal text in allowed UTF-8 or ISO-8859-1 text files below a workspace path.
@@ -119,7 +128,7 @@ Only write, move or delete a file when the user requested a file change.
         """
         return workspace.search_text(path, text, max_results)
 
-    @mcp.tool()
+    @tools.tool_plain()
     def find_workspace_files(path: str, pattern: str, max_results: int = 100) -> str:
         """
         Find files recursively below a workspace-relative path using a glob pattern.
@@ -135,7 +144,7 @@ Only write, move or delete a file when the user requested a file change.
         """
         return workspace.find_files(path, pattern, max_results)
 
-    @mcp.tool()
+    @tools.tool_plain()
     def workspace_file_info(path: str) -> str:
         """
         Return safe metadata for one workspace-relative file or directory.
@@ -166,12 +175,12 @@ Only write, move or delete a file when the user requested a file change.
             """
             return await analyze_workspace_image(workspace, path, question, vision_config, context=context, context_path=context_path)
 
-        mcp.tool()(analyze_image)
+        tools.tool_plain(requires_approval=True)(analyze_image)
 
 
-    if mcp_config.allow_write_files():
+    if mcp_config.allow_write_files() and workspace.writable:
 
-        @mcp.tool()
+        @tools.tool_plain(requires_approval=True)
         async def write_file(path: str, content: str) -> str:
             """
             Create a UTF-8 text file, or overwrite while preserving existing UTF-8/Latin-1 encoding.
@@ -187,7 +196,7 @@ Only write, move or delete a file when the user requested a file change.
             """
             return await filesystem.write_file(path, content)
 
-        @mcp.tool()
+        @tools.tool_plain(requires_approval=True)
         async def edit_file(path: str, old_text: str, new_text: str) -> str:
             """Replace one unique exact text occurrence in an authorized UTF-8 file.
 
@@ -197,7 +206,7 @@ Only write, move or delete a file when the user requested a file change.
             """
             return await filesystem.edit_file(path, old_text, new_text)
 
-        @mcp.tool()
+        @tools.tool_plain(requires_approval=True)
         def delete_file(path: str) -> str:
             """
             Delete a file from the project workspace.
@@ -208,7 +217,7 @@ Only write, move or delete a file when the user requested a file change.
             """
             return workspace.delete_file(path)
 
-        @mcp.tool()
+        @tools.tool_plain(requires_approval=True)
         async def create_directory(path: str) -> str:
             """
             Create a directory within the project workspace.
@@ -219,7 +228,7 @@ Only write, move or delete a file when the user requested a file change.
             """
             return await filesystem.create_directory(path)
 
-        @mcp.tool()
+        @tools.tool_plain(requires_approval=True)
         def copy_file(path_src: str, path_dst: str) -> str:
             """
             Copy a file within the project workspace.
@@ -232,7 +241,7 @@ Only write, move or delete a file when the user requested a file change.
             """
             return workspace.copy_file(path_src, path_dst)
 
-        @mcp.tool()
+        @tools.tool_plain(requires_approval=True)
         def move_file(path_src: str, path_dst: str) -> str:
             """
             Move or rename a file within the project workspace.
@@ -247,7 +256,18 @@ Only write, move or delete a file when the user requested a file change.
             """
             return workspace.move_file(path_src, path_dst)
 
-    return mcp
+    return tools
+
+
+def create_server(
+    workspace: Workspace,
+    mcp_config: McpServerConfig,
+    vision_config: VisionConfig | None = None,
+) -> FastMCP:
+    return export_mcp_tools(
+        FastMCP("Workspace OS Operations", instructions=OS_INSTRUCTIONS),
+        create_workspace_toolset(workspace, mcp_config, vision_config),
+    )
 
 
 def parse_args() -> argparse.Namespace:

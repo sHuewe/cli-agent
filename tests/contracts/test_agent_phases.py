@@ -160,7 +160,13 @@ async def test_json_response_contract_on_real_engine(contract):
     assert json.loads(result.answer) == result.parsed
 
 
-async def test_ollama_configuration_and_builtin_data_calculation(contract):
+async def test_ollama_configuration_and_builtin_data_calculation(contract, monkeypatch):
+    from cli_agent.runtime import agent_mcp
+
+    def unexpected_worker(*args, **kwargs):
+        pytest.fail("The pure calculator must execute in-process.")
+
+    monkeypatch.setattr(agent_mcp, "stdio_client", unexpected_worker)
     contract.project()
     config = contract.config.read_text().replace('provider = "openai"', 'provider = "ollama"')
     contract.config.write_text(config, encoding="utf-8")

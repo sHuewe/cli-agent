@@ -19,8 +19,6 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from mcp import ClientSession
-
 from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer, _normalize_mcp_url
 from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.runtime.skills import SkillManager, ACTIVATE_SKILL, SKILL_TOOL_NAMES
@@ -46,7 +44,7 @@ from cli_agent.runtime.agent_prompts import (
     KNOWLEDGE_COVERAGE_PROMPT,
 )
 from cli_agent.context.knowledge_vector import VectorKnowledgeSession, source_root, db_path
-from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, ToolRoute, UserMessageCallback
+from cli_agent.state.agent_types import ApprovalCallback, EffectToolSession, ServerConfig, ToolRoute, UserMessageCallback
 from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig
 from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
@@ -269,7 +267,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self.history: list[dict[str, Any]] = []
         self._dumped_history_json: str | None = None
         self._exit_stack: AsyncExitStack | None = None
-        self._sessions: dict[str, ClientSession] = {}
+        self._sessions: dict[str, EffectToolSession] = {}
         self._server_stacks: dict[str, AsyncExitStack] = {}
         self._server_configs: dict[str, ServerConfig] = {}
         self._tool_routes: dict[str, ToolRoute] = {}
@@ -278,7 +276,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._server_instructions: dict[str, str] = {}
         self._server_untrusted_instructions: dict[str, str] = {}
         self._active_servers: set[str] = set()
-        self._knowledge_session: ClientSession | None = None
+        self._knowledge_session: EffectToolSession | None = None
         self._knowledge_tools: list[dict[str, Any]] = []
         self._knowledge_routes: dict[str, ToolRoute] = {}
         self._knowledge_instructions: str | None = None
