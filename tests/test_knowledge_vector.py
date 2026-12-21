@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from contextlib import closing
 import sqlite3
 from pathlib import Path
@@ -93,28 +94,19 @@ async def test_embedding_provider_contracts(monkeypatch, provider):
     from cli_agent.context.knowledge_vector import EmbeddingProvider
 
     seen = []
-    class Response:
-        def raise_for_status(self):
-            pass
+    real_client = httpx.AsyncClient
 
-        def json(self):
-            if provider == "ollama":
-                return {"embeddings": [[1.0, 2.0], [3.0, 4.0]]}
-            return {"data": [
+    def respond(request):
+        seen.append((str(request.url), json.loads(request.content)))
+        assert request.headers["accept-encoding"] == "identity"
+        if provider == "ollama":
+            value = {"embeddings": [[1.0, 2.0], [3.0, 4.0]]}
+        else:
+            value = {"data": [
                 {"index": 1, "embedding": [3.0, 4.0]},
                 {"index": 0, "embedding": [1.0, 2.0]},
             ]}
-
-    class Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def post(self, url, **kwargs):
-            seen.append((url, kwargs["json"]))
-            return Response()
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(value).encode()))
 
     def secure_client(**kwargs):
         import ssl
@@ -125,7 +117,7 @@ async def test_embedding_provider_contracts(monkeypatch, provider):
         assert context.check_hostname
         assert kwargs["trust_env"] is False
         assert kwargs["follow_redirects"] is False
-        return Client()
+        return real_client(transport=httpx.MockTransport(respond), **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", secure_client)
     config = VectorKnowledgeConfig(
@@ -144,19 +136,12 @@ async def test_embedding_provider_contracts(monkeypatch, provider):
 async def test_embedding_rejects_invalid_vectors(monkeypatch):
     import httpx
     from cli_agent.context.knowledge_vector import EmbeddingProvider
-    class Response:
-        def raise_for_status(self):
-            pass
-        def json(self):
-            return {"embeddings": [[float("nan")]]}
-    class Client:
-        async def __aenter__(self):
-            return self
-        async def __aexit__(self, *args):
-            pass
-        async def post(self, *args, **kwargs):
-            return Response()
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, stream=httpx.ByteStream(b'{"embeddings":[[NaN]]}'),
+        )), **kwargs,
+    ))
     provider = EmbeddingProvider(VectorKnowledgeConfig(), NetworkConfig())
     with pytest.raises(ValueError):
         await provider.embed(["input"])
@@ -275,19 +260,13 @@ def test_readonly_sqlite_uri_handles_query_and_fragment_in_filename(tmp_path):
 async def test_openai_embedding_rejects_bad_indices(monkeypatch, indices):
     import httpx
     from cli_agent.context.knowledge_vector import EmbeddingProvider
-    class Response:
-        def raise_for_status(self):
-            pass
-        def json(self):
-            return {"data": [{"index": ix, "embedding": [1.0, 0.0]} for ix in indices]}
-    class Client:
-        async def __aenter__(self):
-            return self
-        async def __aexit__(self, *args):
-            return False
-        async def post(self, *args, **kwargs):
-            return Response()
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    real_client = httpx.AsyncClient
+    payload = json.dumps({"data": [{"index": ix, "embedding": [1.0, 0.0]} for ix in indices]})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, stream=httpx.ByteStream(payload.encode()),
+        )), **kwargs,
+    ))
     provider = EmbeddingProvider(
         VectorKnowledgeConfig(provider="openai", model="embed", base_url="http://localhost:11434/v1"),
         NetworkConfig(),

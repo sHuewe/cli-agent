@@ -26,6 +26,7 @@ from cli_agent.context.agent_knowledge import EXPECTED_KNOWLEDGE_TOOLS
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.state.agent_types import EffectToolSession, ServerConfig, ToolRoute, _RuntimeMcpServerConfig
 from cli_agent.settings.config import McpServerConfig
+from cli_agent.settings.admin_config import resolve_trusted_stdio_command
 from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
 from cli_agent.security.mcp_limits import (
@@ -563,6 +564,10 @@ class McpLifecycleMixin:
         if server_config.transport == "stdio":
             if server_config.command is None: raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
             built_in = bool(getattr(server_config, "built_in", False))
+            command = (
+                self._resolve_stdio_value(server_config.command) if built_in
+                else resolve_trusted_stdio_command(server_config.command)
+            )
             environment = self._stdio_environment(built_in=built_in)
             environment.update(
                 {
@@ -625,7 +630,7 @@ class McpLifecycleMixin:
                     write_path_policy(manifest_path, paths)
                     literal_args.extend(("--path-policy-file", str(manifest_path)))
             parameters = StdioServerParameters(
-                command=self._resolve_stdio_value(server_config.command),
+                command=command,
                 args=[
                     self._resolve_stdio_value(value)
                     for value in server_config.args

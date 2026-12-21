@@ -544,7 +544,7 @@ def test_external_stdio_receives_core_owned_workspace_access_environment(
                 McpServerConfig(
                     name="external",
                     transport="stdio",
-                    command="unused",
+                    command="{python}",
                     env={"CLI_AGENT_WORKSPACE_ACCESS": "write"},
                 ),
             )
@@ -627,7 +627,7 @@ def test_external_stdio_receives_core_owned_workspace_directory_environment(
                 McpServerConfig(
                     name="external",
                     transport="stdio",
-                    command="unused",
+                    command="{python}",
                     env={
                         "CLI_AGENT_WORKSPACE_DIRECTORY": "/configured/attacker",
                         "CLI_AGENT_WORKSPACE_ACCESS": "none",
@@ -683,7 +683,7 @@ def test_external_stdio_omits_workspace_directory_without_workspace_access(
                 McpServerConfig(
                     name="external",
                     transport="stdio",
-                    command="unused",
+                    command="{python}",
                     env={"CLI_AGENT_WORKSPACE_DIRECTORY": "/configured/attacker"},
                 ),
             )
@@ -805,3 +805,82 @@ def test_http_mcp_denies_unapproved_host_before_client_creation(tmp_path, monkey
                     ),
                 )
     asyncio.run(exercise())
+
+
+@pytest.mark.asyncio
+async def test_external_stdio_invalid_program_never_launches(tmp_path, monkeypatch):
+    import os
+
+    launched = []
+    @asynccontextmanager
+    async def launch(parameters, **kwargs):
+        launched.append(parameters.command)
+        yield object(), object()
+
+    monkeypatch.setattr(agent_mcp_module, "stdio_client", launch)
+    foreign = "C:/Program Files/Company/tool.exe" if os.name == "posix" else "/usr/bin/tool"
+    missing = tmp_path / "missing.exe"
+    # On Windows, a matching extension must never rescue a missing literal path.
+    (tmp_path / "missing.exe.cmd").write_text("echo forbidden", encoding="utf-8")
+    for command in (foreign, "tool", str(missing), str(tmp_path),
+                    str(tmp_path / "{workspace_directory}" / "tool")):
+        agent = make_agent(tmp_path, mcp_policy=McpPolicy(trusted_servers=(
+            TrustedMcpServer(name="external", transport="stdio", command=command),
+        )))
+        async with AsyncExitStack() as stack:
+            with pytest.raises(ValueError, match="Trusted stdio command"):
+                await agent._start_server(McpServerConfig(name="external"), stack)
+    assert launched == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placeholder", [False, True])
+async def test_external_stdio_launches_exact_native_executable(tmp_path, monkeypatch, placeholder):
+    import sys
+
+    launched = []
+    @asynccontextmanager
+    async def launch(parameters, **kwargs):
+        launched.append(parameters.command)
+        yield object(), object()
+
+    class Session:
+        async def initialize(self):
+            return _initialized_mcp()
+
+    @asynccontextmanager
+    async def client(*args):
+        yield Session()
+
+    monkeypatch.setattr(agent_mcp_module, "stdio_client", launch)
+    monkeypatch.setattr(agent_mcp_module, "CancellableClientSession", client)
+    agent = make_agent(tmp_path)
+    async with AsyncExitStack() as stack:
+        await agent._connect_server(stack, McpServerConfig(
+            name="external", command="{python}" if placeholder else sys.executable,
+        ))
+    assert launched == [sys.executable]
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows MCP resolver")
+def test_windows_stdio_rejects_extension_fallback(tmp_path, monkeypatch):
+    from cli_agent.settings import admin_config
+
+    requested = tmp_path / "tool.exe"
+    requested.touch()
+    other = tmp_path / "tool.exe.cmd"
+    other.touch()
+    monkeypatch.setattr(admin_config.shutil, "which", lambda command: str(other))
+    with pytest.raises(ValueError, match="Windows extension or PATH fallback"):
+        admin_config.resolve_trusted_stdio_command(str(requested))
+
+
+@pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX executable bit")
+def test_posix_stdio_rejects_nonexecutable_file(tmp_path):
+    from cli_agent.settings.admin_config import resolve_trusted_stdio_command
+
+    program = tmp_path / "tool"
+    program.write_text("not executable", encoding="utf-8")
+    program.chmod(0o600)
+    with pytest.raises(ValueError, match="must be executable"):
+        resolve_trusted_stdio_command(str(program))

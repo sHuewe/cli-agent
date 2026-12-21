@@ -4,6 +4,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import ssl
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -73,6 +74,7 @@ def create_tls_context(
     Callers must scope the client to the selected URL host and must select a
     fresh context for redirects to another host. Environment CA overrides
     remain ignored; certificate and hostname verification are never disabled.
+    Do not let SSLKEYLOGFILE create a transport-key log.
     """
     if tls_trust and url is None:
         raise ValueError("Host-scoped TLS trust requires a target URL.")
@@ -82,13 +84,17 @@ def create_tls_context(
         if target.scheme.lower() == "https":
             hostname = (target.hostname or "").lower().rstrip(".")
             rule = next((item for item in tls_trust if item.host == hostname), None)
-    if rule is not None and not rule.include_default_cas:
-        # Passing cadata explicitly preserves create_default_context's
-        # verification flags without loading any default roots.
-        context = ssl.create_default_context(cadata=rule.ca_pem)
-    else:
-        context = ssl.create_default_context(cafile=certifi.where())
-        if rule is not None:
-            context.load_verify_locations(cadata=rule.ca_pem)
+    # create_default_context also honors SSLKEYLOGFILE, opening a log file
+    # during construction. Build the client context directly; do not mutate
+    # process-global environment variables (other sessions may be active).
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    # Match CPython's create_default_context verification flags on 3.13+
+    # as well as the older supported minors.
+    if sys.version_info >= (3, 13):
+        context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | ssl.VERIFY_X509_STRICT
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if rule is None or rule.include_default_cas:
+        context.load_verify_locations(cafile=certifi.where())
+    if rule is not None:
+        context.load_verify_locations(cadata=rule.ca_pem)
     return context

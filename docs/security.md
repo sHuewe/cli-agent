@@ -41,7 +41,16 @@ An arbitrary directory is not automatically a generic Markdown root. A readable 
 
 **Risk:** Connecting to stdio MCPs launches a local process before tool approval occurs. Arbitrary user-configured commands are therefore too powerful even if every later tool call requires approval.
 
-**Mitigation:** Every external stdio MCP must have its own `[[mcp.trusted_servers]]` launch profile in machine-wide policy. User/project configuration can select only its name; `command`, `args` and `env` are materialized from admin policy. User-defined launch arguments are rejected. Executable commands must be absolute paths or exactly `{python}`, never arbitrary bare PATH commands.
+**Mitigation:** Every external stdio MCP must have its own `[[mcp.trusted_servers]]` launch profile in machine-wide policy. User/project configuration can select only its name; `command`, `args` and `env` are materialized from admin policy. User-defined launch arguments are rejected. Executable commands must be absolute paths in the running operating system's
+native path syntax or exactly `{python}`, never arbitrary bare PATH commands.
+A Windows drive path is not a valid Linux executable path (and vice versa).
+Only the exact interpreter placeholder may be expanded in a command; other
+runtime placeholders are supported in arguments and environment values only.
+Before launching an external MCP, the resolved command must identify an
+existing executable file. On Windows the SDK's as-is executable lookup must
+select exactly that path, without trying another extension. Distribute native
+profiles for each platform and protect the executable and its parent
+directories; this is not a binary-integrity or concurrent host-mutation guarantee.
 
 The agent resolves runtime placeholders such as `{workspace_directory}` itself, allowing workspace-bound MCP subprocesses without exposing a model-controlled workspace argument. stdio processes inherit a restricted environment; additional values are explicitly administrator-defined. `PYTHONSAFEPATH=1` is set, and `PYTHONPATH` is not inherited.
 
@@ -385,8 +394,11 @@ retrieval and embedding providers) use
 [`create_tls_context()`](../src/cli_agent/security/tls.py), which explicitly
 requires TLS 1.2 or newer and retains certificate and hostname verification.
 The existing certifi CA bundle and `trust_env=False` semantics are retained;
-TLS 1.3 remains available. No user setting can lower this floor. Plain HTTP
-on approved loopback hosts (`localhost`, `127.0.0.1`, `::1`) is unchanged.
+TLS 1.3 remains available. No user setting can lower this floor. Managed
+HTTP TLS contexts ignore ambient `SSLKEYLOGFILE` without creating or opening
+a key-log file or changing the process environment. The verification flags
+from the supported Python versions' default client contexts are retained.
+Plain HTTP on approved loopback hosts (`localhost`, `127.0.0.1`, `::1`) is unchanged.
 The optional loopback OTLP/gRPC exporter uses a separate TLS implementation,
 not this HTTPX context. Local API/UI HTTP, external subprocesses, SDK host
 code, third-party libraries and container networking are not covered by
@@ -400,6 +412,21 @@ cover the unchanged loopback exception.
 
 URLs use exact admin-allowlisted hosts. Remote hosts require HTTPS; HTTP is permitted only for local hosts. HTTP clients do not follow redirects automatically (web redirects are revalidated) and use `trust_env=False`.
 
+
+### Bounded embedding responses
+
+The optional SQLite/vector embedding client (Ollama and OpenAI-compatible)
+requests identity encoding and reads successful responses as raw streamed
+bytes, up to 16 MiB per batch. A declared oversized body is rejected before
+reading, and the actual byte count is enforced even without a length header.
+Compressed replies are rejected. Unsuccessful HTTP responses are rejected
+without consuming or parsing the response body. A 90-second overall async
+request deadline also bounds slow streaming independently of per-operation
+timeouts. JSON parsing and existing vector count/dimension/finite-value
+checks take place only after the byte limit has been enforced.
+This is a body-size limit, not a process memory sandbox; JSON objects can
+consume more memory than their encoded bytes. It does not impose limits on
+optional third-party embedding clients not using this transport.
 
 ### Host-scoped TLS trust
 

@@ -468,3 +468,23 @@ def test_malformed_admin_policy_fails_closed(tmp_path, body, message):
     path.write_text(body, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         load_admin_config(path)
+
+
+def test_trusted_stdio_requires_native_path_syntax(tmp_path):
+    import os
+    import sys
+
+    path = tmp_path / "admin.toml"
+    foreign = "C:/Program Files/Company/tool.exe" if os.name == "posix" else "/usr/bin/tool"
+    for command in (foreign, str(tmp_path / "{workspace_directory}" / "tool")):
+        path.write_text(
+            '[[mcp.trusted_servers]]\nname = "tool"\ntransport = "stdio"\n'
+            f'command = {json.dumps(command)}\n', encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="native absolute"):
+            load_admin_config(path)
+    path.write_text(
+        '[[mcp.trusted_servers]]\nname = "tool"\ntransport = "stdio"\n'
+        f'command = {json.dumps(sys.executable)}\n', encoding="utf-8",
+    )
+    assert load_admin_config(path).mcp.trusted_servers[0].command == sys.executable
