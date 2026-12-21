@@ -3,6 +3,37 @@ from __future__ import annotations
 from cli_agent.platform.workspace_core import *
 from cli_agent.platform.workspace_io import WorkspaceIoMixin
 from cli_agent.platform.workspace_atomic_write import STAGING_PREFIX
+from cli_agent.security.filesystem_security import (
+    exact_path_prefix, validate_portable_relative_path,
+)
+
+
+def _validate_relative(path: str) -> None:
+    try:
+        validate_portable_relative_path(path)
+    except ValueError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _validate_contained(path: Path, root: Path) -> None:
+    if not exact_path_prefix(path, root):
+        raise WorkspaceError("The path points outside the project workspace.")
+    _validate_relative(path.relative_to(root).as_posix())
+
+
+def _check_direct(lexical: Path, canonical: Path, root: Path, message: str) -> None:
+    """Require the exact canonical spelling and reject Windows reparse entries."""
+    if lexical.parts != canonical.parts:
+        raise WorkspaceError(f"{message} Use the exact canonical path spelling.")
+    if os.name == "nt":
+        # Some reparse points are not name surrogates and may retain their
+        # input spelling after resolve(). Check the entire contained path.
+        current = root
+        for part in lexical.relative_to(root).parts:
+            current /= part
+            if path_entry_is_symlink_or_reparse(current):
+                raise WorkspaceError(message)
+
 
 @dataclass(frozen=True)
 class Workspace(WorkspaceIoMixin):
@@ -34,10 +65,14 @@ class Workspace(WorkspaceIoMixin):
             collected: set[Path] = set()
             for path in paths:
                 raw = path.expanduser()
-                win = PureWindowsPath(str(raw))
-                if not raw.is_absolute() and (win.drive or win.root or ".." in raw.parts or ".." in win.parts):
-                    raise WorkspaceError("Relative protection paths must remain inside the workspace.")
                 candidate = raw if raw.is_absolute() else resolved / raw
+                try:
+                    if not raw.is_absolute():
+                        _validate_relative(str(raw))
+                    if candidate.is_relative_to(resolved):
+                        _validate_relative(candidate.relative_to(resolved).as_posix())
+                except WorkspaceError as exc:
+                    raise WorkspaceError(f"Invalid protection paths: {exc}") from exc
                 try:
                     protected_path = candidate.resolve(strict=False)
                 except (OSError, RuntimeError) as exc:
@@ -48,6 +83,7 @@ class Workspace(WorkspaceIoMixin):
                     if not raw.is_absolute() or candidate.absolute().is_relative_to(resolved):
                         raise WorkspaceError("Protection path escapes the workspace.")
                     continue
+                _validate_contained(protected_path, resolved)
                 collected.add(protected_path)
             return frozenset(collected)
 
@@ -56,11 +92,12 @@ class Workspace(WorkspaceIoMixin):
             if not isinstance(item, AllowedPath) or item.access not in {"read", "write"}:
                 raise WorkspaceError("allowed_paths requires AllowedPath with access='read' or 'write'.")
             raw = item.path.expanduser()
-            if ".." in raw.parts or ".." in PureWindowsPath(str(raw)).parts:
-                raise WorkspaceError("allowed_paths must not contain '..'.")
+            if not raw.is_absolute():
+                _validate_relative(str(raw))
             candidate = raw if raw.is_absolute() else resolved / raw
             lexical = candidate.absolute()
             try:
+                _validate_contained(lexical, resolved)
                 relative = lexical.relative_to(resolved)
             except ValueError as exc:
                 raise WorkspaceError("allowed_paths must be inside the workspace.") from exc
@@ -70,8 +107,9 @@ class Workspace(WorkspaceIoMixin):
                 canonical = candidate.resolve(strict=False)
             except (OSError, RuntimeError) as exc:
                 raise WorkspaceError("allowed_paths could not be safely resolved.") from exc
-            if os.path.normcase(str(lexical)) != os.path.normcase(str(canonical)):
-                raise WorkspaceError("Symlinks or junctions are not allowed in allowed_paths.")
+            _validate_contained(canonical, resolved)
+            _check_direct(lexical, canonical, resolved,
+                          "Symlinks or junctions are not allowed in allowed_paths.")
             checked_allowed.append(AllowedPath(canonical, item.access))
 
         def checked_scope(paths: tuple[Path, ...] | None) -> tuple[Path, ...] | None:
@@ -80,17 +118,18 @@ class Workspace(WorkspaceIoMixin):
             result = []
             for path in paths:
                 raw = path.expanduser()
-                if ".." in raw.parts or ".." in PureWindowsPath(str(raw)).parts:
-                    raise WorkspaceError("Scoped mutation paths cannot traverse parents.")
+                if not raw.is_absolute():
+                    _validate_relative(str(raw))
                 candidate = raw if raw.is_absolute() else resolved / raw
                 lexical = candidate.absolute()
                 try:
-                    lexical.relative_to(resolved)
+                    _validate_contained(lexical, resolved)
                     canonical = candidate.resolve(strict=False)
                 except (ValueError, OSError, RuntimeError) as exc:
                     raise WorkspaceError("Scoped mutation paths must remain inside workspace.") from exc
-                if os.path.normcase(str(lexical)) != os.path.normcase(str(canonical)):
-                    raise WorkspaceError("Scoped mutation paths cannot traverse symlinks.")
+                _check_direct(lexical, canonical, resolved,
+                              "Scoped mutation paths cannot traverse symlinks.")
+                _validate_contained(canonical, resolved)
                 result.append(canonical)
             return tuple(result)
 
@@ -108,38 +147,19 @@ class Workspace(WorkspaceIoMixin):
 
     def _enforce_scoped_mutation(self, path: Path, *, directory: bool) -> None:
         allowed = self.scoped_mkdir_dirs if directory else self.scoped_write_files
-        if allowed is not None and path not in allowed:
+        if allowed is not None and not any(path.parts == grant.parts for grant in allowed):
             raise WorkspaceError("Path is outside the scoped OS mutation allowlist.")
 
     def resolve_path(self, path: str, *, must_exist: bool = True) -> Path:
-        if not isinstance(path, str) or not path.strip():
-            raise WorkspaceError("The path must not be empty.")
-
-        raw_path = path.strip()
-        candidate = Path(raw_path)
-        windows_path = PureWindowsPath(raw_path)
-        if (
-            candidate.is_absolute()
-            or windows_path.is_absolute()
-            or windows_path.drive
-            or windows_path.root
-        ):
-            raise WorkspaceError("The path must be relative to the project workspace.")
-
-        # Check the lexical path before resolving it. Resolving first would
-        # normalize ".." away and make the explicit prohibition ineffective.
-        if ".." in PurePath(raw_path).parts or ".." in windows_path.parts:
-            raise WorkspaceError("The path must not contain '..'.")
-
-        resolved = (self.directory / candidate).resolve(strict=must_exist)
-        try:
-            resolved.relative_to(self.directory)
-        except ValueError as exc:
-            # Also blocks symlinks that point outside the workspace.
-            raise WorkspaceError(
-                "The path points outside the project workspace."
-            ) from exc
-
+        _validate_relative(path)
+        lexical = self.directory / Path(path)
+        resolved = lexical.resolve(strict=must_exist)
+        _validate_contained(resolved, self.directory)
+        if os.name == "nt":
+            # Never let Win32 aliases (case, 8.3 names or reparse paths)
+            # silently change the target of an OS tool.
+            _check_direct(lexical, resolved, self.directory,
+                          "Symlinks or junctions are not allowed for this file operation.")
         return resolved
 
     def resolve_direct_path(self, path: str, *, must_exist: bool = True) -> Path:
@@ -151,11 +171,10 @@ class Workspace(WorkspaceIoMixin):
         components.
         """
         resolved = self.resolve_path(path, must_exist=must_exist)
-        lexical = (self.directory / Path(path.strip())).absolute()
-        if os.path.normcase(str(lexical)) != os.path.normcase(str(resolved)):
-            raise WorkspaceError(
-                "Symlinks or junctions are not allowed for this file operation."
-            )
+        lexical = self.directory / Path(path)
+        if os.name != "nt":  # Windows applies the direct check in resolve_path.
+            _check_direct(lexical, resolved, self.directory,
+                          "Symlinks or junctions are not allowed for this file operation.")
         return resolved
 
     @property
@@ -216,7 +235,7 @@ class Workspace(WorkspaceIoMixin):
     def _matching_allowed_path(self, resolved: Path) -> AllowedPath | None:
         matches = (
             item for item in self.allowed_paths
-            if resolved == item.path or item.path in resolved.parents
+            if exact_path_prefix(resolved, item.path)
         )
         # Prefer the narrowest exception, and read-only on an equal path.
         return next(iter(sorted(
@@ -225,12 +244,15 @@ class Workspace(WorkspaceIoMixin):
 
     def _is_protected_path(self, path: Path) -> bool:
         try:
-            # Reject indirection even for paths below a permitted exception.
+            # Reject ambiguous names before touching directory entries, and
+            # indirection even for paths below a permitted exception.
+            _validate_contained(path, self.directory)
             if path_entry_is_symlink_or_reparse(path):
                 return True
             resolved = path.resolve(strict=False)
-            if os.path.normcase(str(path.absolute())) != os.path.normcase(str(resolved)):
-                return True
+            _validate_contained(resolved, self.directory)
+            _check_direct(path.absolute(), resolved, self.directory,
+                          "Workspace path spelling is not canonical.")
         except (OSError, RuntimeError):
             return True
 

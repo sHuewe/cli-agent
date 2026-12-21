@@ -57,7 +57,10 @@ from cli_agent.runtime.skills import SkillManager, validate_skill_resources
 from cli_agent.workflows.flow_json_relations import (
     project_fields, join_by_alias, validate_partition, validate_allowed_values,
 )
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
+from cli_agent.security.filesystem_security import (
+    path_entry_is_symlink_or_reparse, regular_file_has_multiple_links,
+    validate_portable_relative_path,
+)
 from cli_agent.platform.logging_setup import configure_logging
 from cli_agent.models.model import ModelRetryPolicy
 from cli_agent.platform.telemetry import (
@@ -6465,7 +6468,6 @@ async def _execute_model_iteration(
     scoped_mkdir_dirs = None
     if step.tool_policy is not None:
         tool_allowlist = tuple(step.tool_policy["allowed_tools"])
-        from pathlib import PureWindowsPath
 
         def scoped_path(template: str) -> Path:
             rendered = _render_dynamic_text(
@@ -6473,20 +6475,22 @@ async def _execute_model_iteration(
                 conversation_item=None, previous_output=None,
                 outputs=outputs, flow_input=flow_input,
             )
+            try:
+                validate_portable_relative_path(rendered)
+            except ValueError as exc:
+                raise ValueError("tool_policy requires safe workspace-relative paths.") from exc
             path = Path(rendered)
-            win = PureWindowsPath(rendered)
-            if (not rendered or path.is_absolute() or win.drive
-                    or ".." in path.parts or ".." in win.parts):
-                raise ValueError("tool_policy requires safe workspace-relative paths.")
             # Never canonicalize a symlinked ancestor into a new grant:
             # doing so could redirect write permission to another concept.
             current = workspace
-            from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
             for component in path.parts:
                 current = current / component
                 if path_entry_is_symlink_or_reparse(current):
                     raise ValueError("tool_policy paths must not contain symlinks or junctions.")
-            return _workspace_path(workspace, path, purpose="Flow tool-policy path", must_exist=False)
+            target = _workspace_path(workspace, path, purpose="Flow tool-policy path", must_exist=False)
+            if (workspace / path).parts != target.parts:
+                raise ValueError("tool_policy paths must use their exact canonical spelling.")
+            return target
 
         if step.workspace_access == "write":
             scoped_write_files = tuple(

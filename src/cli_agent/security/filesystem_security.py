@@ -3,8 +3,48 @@ from __future__ import annotations
 import os
 import stat
 from contextlib import ExitStack
-from pathlib import PureWindowsPath
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
+
+
+# Restrict agent-selected names to a portable filesystem namespace. In
+# particular Win32 can otherwise reinterpret a component before opening it.
+_WINDOWS_DEVICES = frozenset({
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(prefix + digit for prefix in ("COM", "LPT") for digit in "0123456789¹²³"),
+})
+
+
+def validate_portable_relative_path(value: str) -> None:
+    """Reject ambiguous names before any filesystem or path normalization."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("The path must not be empty.")
+    if Path(value).is_absolute() or PureWindowsPath(value).anchor:
+        raise ValueError("The path must be relative to the project workspace.")
+    # Backslash is a separator on Windows but a literal name on POSIX.
+    # Reject the latter rather than risk a different native interpretation.
+    if os.name != "nt" and "\\" in value:
+        raise ValueError("Use slash-separated workspace paths on POSIX.")
+    for component in value.replace("\\", "/").split("/"):
+        if component in {"", "."}:
+            continue
+        if component == "..":
+            raise ValueError("The path must not contain '..'.")
+        if (
+            component.startswith(" ")
+            or component.endswith((".", " "))
+            or any(ord(char) < 32 or char in '<>:"|?*' for char in component)
+            or component.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_DEVICES
+        ):
+            raise ValueError("The path contains a non-portable or reserved filesystem name.")
+
+
+def exact_path_prefix(path: PurePath, root: PurePath) -> bool:
+    """Containment without WindowsPath's case-insensitive equality.
+
+    Callers compare canonical paths, never use this to resolve aliases.
+    A case-sensitive NTFS directory can contain distinct case variants.
+    """
+    return path.parts[:len(root.parts)] == root.parts
 
 
 def path_entry_is_symlink_or_reparse(path: Path) -> bool:
@@ -165,6 +205,10 @@ def read_bounded_regular_file(
         or max_bytes < 1
     ):
         raise ValueError("Invalid secure file path or read limit.")
+    try:
+        validate_portable_relative_path(relative)
+    except ValueError as exc:
+        raise ValueError("Invalid secure file path or read limit.") from exc
     parts = Path(relative).parts
     read_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     with ExitStack() as stack:
