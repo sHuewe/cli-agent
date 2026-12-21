@@ -55,7 +55,7 @@ real Docker integration remains in its dedicated workflow.
 | Contract file | Behavior covered |
 | --- | --- |
 | `test_workspace_security.py` | None/read/write workspace capabilities, allowlists and toggles, malformed and unadvertised calls, approval defaults/denials/errors/session isolation, traversal/absolute/excluded/protected/symlink paths, request tool budgets, direct SDK tool calls |
-| `test_external_mcp.py` | Admin-registered stdio processes, required workspace capability, denied/approved and invalid tool calls, live schema and contract pinning, user cannot register arbitrary executable |
+| `test_external_mcp.py` | Admin-registered stdio processes, required workspace capability, denied/approved and invalid tool calls, live schema and contract pinning, user cannot register arbitrary executable, wire diagnostic suppression, same-session SSE recovery and cancellation, no effect replay on redirects |
 | `test_network_and_audit.py` | Admin network restrictions, model redirects, credential binding before remote transport, blocked MCP host, debug trace dual opt-in, metadata-only security audit and SDK events, ungranted code execution |
 | `test_a2a_security.py` | Admin host allowlist, discovery without credentials, exact credential binding, actual approved/denied delegation, cross-origin card rejection |
 | `test_agent_phases.py` | Session history/reset, phase events and token usage, planning on/off and no planning writes, evidence/validation on/off and evidence persistence, sub-run switch, image input on/off, JSON response and Ollama/data tool integration, skill activation and bounded resources |

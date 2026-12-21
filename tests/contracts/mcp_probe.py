@@ -8,6 +8,9 @@ from mcp.types import CallToolResult, TextContent
 if __name__ == "__main__":
     journal = Path(sys.argv[1])
     journal.write_text("started\n", encoding="utf-8")
+    if "--diagnostics" in sys.argv:
+        print("SYNTHETIC_STDERR_SECRET", file=sys.stderr, flush=True)
+        print('{"jsonrpc":"2.0","id":123,"result":"SYNTHETIC_MALFORMED_STDIO_SECRET"}', flush=True)
     mcp = FastMCP("contract-probe", instructions="Synthetic tool peer.")
 
     @mcp.tool()

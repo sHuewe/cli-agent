@@ -229,7 +229,10 @@ hash/schema. Actual product invocation uses `NativeMCPSession.call_tool()`
 on the discovered raw MCP session, preserving `structuredContent`, `isError`
 and `_meta` instead of native model-result mapping. The built-in, versioned
 product MCP servers retain their guarded SDK sessions; not all MCP calls
-are made through Core's `MCPToolset.call_tool()`.
+are made through Core's `MCPToolset.call_tool()`. Managed dependency wire
+diagnostics and child stderr are discarded independently from product audit
+events; same-session SSE recovery may retrieve an existing result without
+replaying the tool POST. See [MCP diagnostics and SSE resumption](mcp-diagnostics-and-resumption.md).
 
 **Sandbox and Skills:** selected snapshots feed Harness Skills
 (`Skills.load()` and `Skill.render()`; see DFD 1.4). Resource authorization,
