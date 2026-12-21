@@ -87,3 +87,86 @@ def test_publication_rejects_unregistered_workspace_files(tmp_path: Path):
     store.cleanup()
     with pytest.raises((ValueError, RuntimeError, OSError)):
         store.read_registered(original)
+
+
+@pytest.mark.parametrize("kind", ["result", "export"])
+@pytest.mark.parametrize("modified", [b"HELLO", b"longer than original", b"", b"hi"])
+def test_modified_registered_bytes_cannot_be_published_or_deleted(tmp_path, kind, modified):
+    import os
+    store = McpResultArtifacts(tmp_path, ())
+    relative = store.save("hello", structured=False) if kind == "result" else store.save_export("hello", "csv")
+    path = tmp_path / relative
+    _, published = register_artifact(store, relative, "report.txt")
+    old = path.stat()
+    path.write_bytes(modified)
+    # Even same-size in-place edits with restored mtime must fail.
+    os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+    unchanged = path.stat()
+    assert (unchanged.st_dev, unchanged.st_ino) == (old.st_dev, old.st_ino)
+    with pytest.raises(ArtifactError, match="modified"):
+        store.read_registered(published.path)
+    with pytest.raises(ArtifactError, match="modified"):
+        register_artifact(store, relative, "republication.txt")
+    store.cleanup()
+    assert path.read_bytes() == modified
+
+
+def test_artifact_hardlink_rejected_and_preserved(tmp_path):
+    import os
+    store = McpResultArtifacts(tmp_path, ())
+    relative = store.save("hello", structured=False)
+    path = tmp_path / relative
+    alias = tmp_path / "alias.txt"
+    os.link(path, alias)
+    with pytest.raises(ArtifactError, match="modified"):
+        store.read_registered(relative)
+    store.cleanup()
+    assert path.read_bytes() == alias.read_bytes() == b"hello"
+
+
+def test_empty_artifact_is_valid(tmp_path):
+    store = McpResultArtifacts(tmp_path, ())
+    relative = store.save("", structured=False)
+    assert store.read_registered(relative) == b""
+    store.cleanup()
+    assert not (tmp_path / relative).exists()
+
+
+def test_failed_artifact_write_is_not_registered_and_counts_quota(tmp_path, monkeypatch):
+    from cli_agent.security import mcp_result_artifacts
+    store = McpResultArtifacts(tmp_path, ())
+    original_open = Path.open
+
+    class FailedWrite:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def fileno(self):
+            return self.handle.fileno()
+
+        def write(self, payload):
+            self.handle.write(payload[:1])
+            raise OSError("simulated write failure")
+
+    def fail_open(path, *args, **kwargs):
+        handle = original_open(path, *args, **kwargs)
+        return FailedWrite(handle) if args and args[0] == "xb" else handle
+
+    monkeypatch.setattr(mcp_result_artifacts, "MAX_SESSION_ARTIFACT_BYTES", 5)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_open)
+        with pytest.raises(ArtifactError):
+            store.save("hello", structured=False)
+    partial, = store.session_directory.iterdir()
+    with pytest.raises(ArtifactError, match="registriertes"):
+        store.read_registered(partial.relative_to(tmp_path).as_posix())
+    with pytest.raises(ArtifactError, match="quota"):
+        store.save("x", structured=False)
+    store.cleanup()
+    assert partial.read_bytes() == b"h"
