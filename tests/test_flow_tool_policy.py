@@ -361,3 +361,17 @@ def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
     assert model.calls == 2
     assert model.feedback
     assert state.tool_calls == 1
+
+
+@pytest.mark.parametrize("name", ["report.txt:stream", "dir./report.txt", "report.txt "])
+def test_tool_policy_rejects_ambiguous_paths_before_grant(tmp_path, name):
+    (tmp_path / "prompt.md").write_text("test", encoding="utf-8")
+    (tmp_path / "flow.toml").write_text(
+        'version = 1\n[[steps]]\nid = "x"\nprompt_file = "prompt.md"\n'
+        'workspace_access = "write"\n[steps.tool_policy]\n'
+        f'allowed_tools = ["write_file"]\nwrite_paths = ["{name}"]',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="tool_policy"):
+        flow = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
+        asyncio.run(run_flow(flow, workspace=tmp_path))

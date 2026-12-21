@@ -186,6 +186,26 @@ this internal operation does not enable model-selected workspace writes.
 
 Workspace operations require relative, contained paths and reject traversal, absolute/Windows-drive paths and symlink escapes. Sensitive names such as `.env*`, credentials, keys, `.git`, `.cli-agent`, `.ssh`, `.aws` and logs are blocked for reads and mutation.
 
+The common workspace policy validates each path component before native
+Harness or operating-system normalization. Both Linux and Windows reject
+Windows device names (including names with extensions), alternate data
+stream/colon syntax, Windows-invalid characters, and components with trailing
+dots/spaces or leading ASCII spaces. Use slash-separated paths on Linux;
+Windows also accepts its native path separators. Names are not silently
+trimmed. This deliberately excludes some otherwise valid Linux filenames.
+The shared bounded descriptor reader also enforces this lexical restriction.
+
+Positive grants (including internal artifact exceptions and Flow-scoped
+writes/directory creation) compare exact canonical path components rather
+than Windows' case-insensitive `Path` equality. On Windows, use the actual
+on-disk spelling: case aliases, short-name aliases and reparse indirection
+are rejected rather than silently granting another target. Negative
+exclusions remain conservative and may protect both case variants on Windows.
+This does not require NTFS to be case-insensitive, nor does it defend
+path-based operations against hostile concurrent changes to the host tree.
+Regression tests run on Linux and Windows; the actual per-directory NTFS
+case-sensitivity test requires a filesystem/runner that supports enabling it.
+
 Relative `protected_paths` and `mutation_protected_paths` are resolved against
 the workspace root, never the process working directory. Ambiguous drive/root
 syntax, traversal and relative paths resolving outside the workspace are

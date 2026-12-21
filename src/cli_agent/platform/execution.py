@@ -5,7 +5,7 @@ from cli_agent.settings.config import vision_agent_options
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 import logging
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from cli_agent.settings.admin_config import AdminConfig, _normalize_mcp_url, load_admin_config
@@ -28,6 +28,7 @@ from cli_agent.platform.telemetry import configure_telemetry, effective_telemetr
 from cli_agent.models.model import ModelRetryPolicy, RetryingModelClient
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.platform.workspace_access import normalize_workspace_access, workspace_access_allows
+from cli_agent.security.filesystem_security import exact_path_prefix, validate_portable_relative_path
 
 OS_MCP_SERVER_NAME = "os"
 DATA_MCP_SERVER_NAME = "data"
@@ -170,26 +171,19 @@ def resolve_excluded_paths(
     seen: set[Path] = set()
     for value in paths:
         raw = Path(value).expanduser()
-        text = str(raw)
-        windows = PureWindowsPath(text)
-        if ".." in PurePath(text).parts or ".." in windows.parts:
-            raise ValueError("Excluded paths must not contain '..'.")
-        if windows.drive and not raw.is_absolute():
-            raise ValueError(
-                "Excluded paths must not use a drive-relative Windows path."
-            )
-        candidate = raw if raw.is_absolute() else resolved_workspace / raw
         try:
+            candidate = raw if raw.is_absolute() else resolved_workspace / raw
+            if raw.is_absolute():
+                validate_portable_relative_path(raw.relative_to(resolved_workspace).as_posix())
+            else:
+                validate_portable_relative_path(str(raw))
             resolved = candidate.resolve(strict=False)
-        except (OSError, RuntimeError) as exc:
+            if not exact_path_prefix(resolved, resolved_workspace):
+                raise ValueError("Path leaves workspace.")
+            validate_portable_relative_path(resolved.relative_to(resolved_workspace).as_posix())
+        except (ValueError, OSError, RuntimeError) as exc:
             raise ValueError(
-                f"Excluded path could not be resolved: {value}"
-            ) from exc
-        try:
-            resolved.relative_to(resolved_workspace)
-        except ValueError as exc:
-            raise ValueError(
-                f"Excluded path must remain within the workspace: {value}"
+                f"Excluded path must be safe and remain within the workspace: {value}"
             ) from exc
         if resolved not in seen:
             seen.add(resolved)

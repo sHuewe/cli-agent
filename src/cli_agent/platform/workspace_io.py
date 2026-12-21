@@ -38,18 +38,12 @@ class WorkspaceIoMixin:
                             raise _TraversalBudgetReached
 
                         entry = Path(item.path)
-                        try:
-                            resolved = entry.resolve(strict=True)
-                            resolved.relative_to(self.directory)
-                        except (OSError, ValueError):
+                        # Validate the original name before resolving or
+                        # querying its type. In particular Windows path
+                        # equality cannot detect a case-only symlink alias.
+                        if self._is_protected_path(entry):
                             continue
-                        # Do not recursively traverse symlinks, junctions or
-                        # other path indirection even when their target happens
-                        # to be inside the workspace.
-                        if resolved != entry.absolute():
-                            continue
-                        if self._is_protected_path(resolved):
-                            continue
+                        resolved = entry
                         if resolved.is_dir():
                             pending.append(resolved)
                             continue
@@ -76,12 +70,10 @@ class WorkspaceIoMixin:
 
         lines: list[str] = []
         entries = sorted(
-            directory.iterdir(),
+            (entry for entry in directory.iterdir() if not self._is_protected_path(entry)),
             key=lambda entry: (not entry.is_dir(), entry.name.lower()),
         )
         for entry in entries:
-            if self._is_protected_path(entry):
-                continue
             relative = entry.relative_to(self.directory).as_posix()
             kind = "directory" if entry.is_dir() else "file"
             lines.append(f"{kind}\t{relative}")
