@@ -1367,3 +1367,46 @@ def test_sdk_telemetry_admin_override_is_explicit_and_boolean():
         AgentBuilder().with_admin_config(telemetry_enabled=1)
     with pytest.raises(TypeError):
         AgentBuilder().with_project_config(telemetry_enabled=True)
+
+
+def test_sdk_trusted_mcp_dataclasses_round_trip_through_strict_admin_schema():
+    from cli_agent.settings.admin_config import TrustedMcpServer, TrustedMcpToolApproval
+
+    approval = TrustedMcpToolApproval(name="search", contract_sha256="sha256:" + "a" * 64)
+    servers = (
+        TrustedMcpServer(
+            name="local", transport="stdio", command="{python}",
+            args=("probe.py",), env=(("PROBE_MODE", "safe"),),
+            required_workspace_access="read", trust_instructions=True,
+            auto_approve_tools=(approval,),
+        ),
+        TrustedMcpServer(
+            name="remote", transport="streamable_http", url="https://mcp.example.com/mcp",
+            headers=(("X-Example", "value"),), bearer_token_env="MCP_TEST_TOKEN",
+            auto_approve_tools=(approval,),
+        ),
+    )
+    policy = AgentBuilder().with_admin_config(
+        mcp_allowed_hosts=["mcp.example.com"], trusted_servers=servers,
+    ).build()._policy
+    assert policy.mcp.trusted_servers == servers
+
+
+@pytest.mark.parametrize(("transport", "unexpected"), [
+    ("stdio", {"url": "https://mcp.example.com/mcp"}),
+    ("stdio", {"headers": (("X-Example", "value"),)}),
+    ("stdio", {"bearer_token_env": "MCP_TEST_TOKEN"}),
+    ("streamable_http", {"command": "{python}"}),
+    ("streamable_http", {"args": ("probe.py",)}),
+    ("streamable_http", {"env": (("PROBE_MODE", "safe"),)}),
+])
+def test_sdk_trusted_mcp_rejects_nondefault_other_transport_fields(transport, unexpected):
+    from cli_agent.settings.admin_config import TrustedMcpServer
+
+    definition = (
+        {"command": "{python}"} if transport == "stdio"
+        else {"url": "https://mcp.example.com/mcp"}
+    )
+    server = TrustedMcpServer(name="probe", transport=transport, **definition, **unexpected)
+    with pytest.raises(ValueError, match="Invalid trusted_servers"):
+        AgentBuilder().with_admin_config(trusted_servers=(server,))
