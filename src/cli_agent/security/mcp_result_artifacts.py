@@ -73,6 +73,9 @@ class McpResultArtifacts:
                 else (AllowedPath(self.session_directory, "write"),)
             ),
         )
+        # Workspace imports must never inherit the private registry grant.
+        # Preserve the same validated root and protected-path policy.
+        self.import_workspace = replace(self.workspace, allowed_paths=())
         self._directory: Path | None = None
         self._directory_identity: tuple[int, int] | None = None
         self._files: dict[Path, _ArtifactRegistration] = {}

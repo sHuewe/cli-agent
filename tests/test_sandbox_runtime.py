@@ -503,3 +503,47 @@ async def test_invalid_sandbox_command_never_reaches_docker(argv):
     with pytest.raises(SandboxError, match="Invalid sandbox command"):
         await SandboxRuntime(backend).execute(config(), argv, {})
     assert backend.calls == []
+
+
+def test_sandbox_entry_budget_counts_unique_parent_directories(monkeypatch):
+    from cli_agent.sandbox import runtime
+
+    monkeypatch.setattr(runtime, "MAX_FILES", 4)
+    # Two files plus two shared parents exactly consume the budget.
+    files = {"a/b/first": b"", "a/b/second": b""}
+    assert unpack_outputs(pack_inputs(files)) == files
+
+    # Even empty files can exceed the entry budget through their parents.
+    with pytest.raises(SandboxError, match="entry quota"):
+        pack_inputs({"a/b/c/d/file": b""})
+
+
+def test_sandbox_path_depth_is_bounded():
+    from cli_agent.sandbox.runtime import MAX_PATH_DEPTH
+
+    name = "/".join(["a"] * MAX_PATH_DEPTH)
+    assert safe_relative_path(name) == name
+    with pytest.raises(SandboxError, match="Invalid sandbox file path"):
+        pack_inputs({name + "/file": b""})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quota", ["entries", "headers", "padding"])
+async def test_invalid_archive_fails_before_docker_command(monkeypatch, quota):
+    from cli_agent.sandbox import runtime
+
+    # Long names force the GNU long-name record in addition to the file header.
+    files = {"root/" + "a" * 128: b""}
+    expected = len(pack_inputs(files))
+    if quota == "entries":
+        monkeypatch.setattr(runtime, "MAX_FILES", 1)
+    elif quota == "headers":
+        monkeypatch.setattr(runtime, "MAX_ARCHIVE_BYTES", 1024)
+    else:
+        monkeypatch.setattr(runtime, "MAX_ARCHIVE_BYTES", expected - 1)
+    backend = FakeBackend()
+    with pytest.raises(SandboxError, match="quota"):
+        await SandboxRuntime(backend).execute(
+            config(), ["/usr/local/bin/python"], files,
+        )
+    assert backend.calls == []

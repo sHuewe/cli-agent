@@ -59,6 +59,8 @@ enabled = false
 # config may only reference such a server by name; command, args and env come
 # exclusively from this machine-wide policy. The agent resolves managed
 # placeholders such as {workspace_directory} itself at launch time.
+# Unknown fields in trusted server and pinned approval entries are rejected
+# when loading administrative policy, including misspelled optional fields.
 # required_workspace_access declares the minimum workspace capability needed to
 # start the server: "none", "read" or "write". If the current run grants less,
 # the process is not started and its tools are not exposed. External stdio

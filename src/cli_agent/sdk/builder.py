@@ -95,17 +95,26 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         if urlsplit(provider.base_url).hostname not in result.network.web_allowed_hosts:
             raise ValueError("Web-Provider-Host muss in web_allowed_hosts enthalten sein.")
     for index, server in enumerate(result.mcp.trusted_servers):
-        definition = asdict(server)
-        definition["auto_approve_tools"] = [
-            asdict(approval) for approval in server.auto_approve_tools
-        ]
-        if server.bearer_token_env is not None:
-            definition["from_env"] = {
-                "authentication": {"bearer": server.bearer_token_env}
-            }
-        definition["args"] = list(server.args)
-        definition["env"] = dict(server.env)
-        definition["headers"] = dict(server.headers)
+        # Revalidate against the actual admin policy schema, not the
+        # internal dataclass representation. Transport-specific fields and
+        # the bearer environment name have different serialized forms.
+        definition = {
+            "name": server.name,
+            "transport": server.transport,
+            "auto_approve_tools": [asdict(approval) for approval in server.auto_approve_tools],
+            "trust_instructions": server.trust_instructions,
+            "required_workspace_access": server.required_workspace_access,
+        }
+        if server.transport == "stdio":
+            definition.update(command=server.command, args=list(server.args), env=dict(server.env))
+        elif server.transport == "streamable_http":
+            definition.update(url=server.url, headers=dict(server.headers))
+            if server.bearer_token_env is not None:
+                definition["from_env"] = {
+                    "authentication": {"bearer": server.bearer_token_env}
+                }
+        # The equality check also rejects non-default fields belonging to
+        # the other transport, rather than silently dropping them.
         if _trusted_server(definition, index) != server:
             raise ValueError("Invalid trusted_servers configuration.")
     return result

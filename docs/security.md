@@ -41,7 +41,7 @@ An arbitrary directory is not automatically a generic Markdown root. A readable 
 
 **Risk:** Connecting to stdio MCPs launches a local process before tool approval occurs. Arbitrary user-configured commands are therefore too powerful even if every later tool call requires approval.
 
-**Mitigation:** Every external stdio MCP must have its own `[[mcp.trusted_servers]]` launch profile in machine-wide policy. User/project configuration can select only its name; `command`, `args` and `env` are materialized from admin policy. User-defined launch arguments are rejected. Executable commands must be absolute paths in the running operating system's
+**Mitigation:** Every external stdio MCP must have its own `[[mcp.trusted_servers]]` launch profile in machine-wide policy. User/project configuration can select only its name; `command`, `args` and `env` are materialized from admin policy. User-defined launch arguments are rejected. Unknown fields in trusted server profiles and pinned tool approvals (including transport-inappropriate fields) are rejected at policy load time; an omitted minimum workspace access still means `none`. Executable commands must be absolute paths in the running operating system's
 native path syntax or exactly `{python}`, never arbitrary bare PATH commands.
 A Windows drive path is not a valid Linux executable path (and vice versa).
 Only the exact interpreter placeholder may be expanded in a command; other
