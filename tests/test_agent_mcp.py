@@ -407,20 +407,27 @@ def test_start_server_rejects_collision_with_internal_evidence_tool(
     assert resource.closed is True
 
 
-def test_stdio_error_stream_reuses_valid_stderr(monkeypatch):
+def test_stdio_error_stream_discards_even_with_valid_stderr(monkeypatch, tmp_path):
+    import os
     import sys
     from cli_agent.runtime.agent_mcp import _stdio_error_stream
 
     async def scenario():
-        with open(__file__, encoding="utf-8") as real_stream:
+        output = tmp_path / "host-stderr.txt"
+        with output.open("w", encoding="utf-8") as real_stream:
             monkeypatch.setattr(sys, "stderr", real_stream)
             async with AsyncExitStack() as stack:
-                assert _stdio_error_stream(stack) is real_stream
+                stream = _stdio_error_stream(stack)
+                assert stream.name == os.devnull
+                assert stream is not real_stream
+                stream.write("synthetic MCP diagnostic")
+            assert stream.closed
+        assert output.read_text() == ""
 
     asyncio.run(scenario())
 
 
-def test_stdio_error_stream_falls_back_for_jupyter_and_closes(monkeypatch):
+def test_stdio_error_stream_works_for_jupyter_and_closes(monkeypatch):
     import io
     import sys
     from cli_agent.runtime.agent_mcp import _stdio_error_stream

@@ -346,8 +346,10 @@ TLS 1.2+, certificate verification and hostname verification remain
 mandatory. Environment CA/proxy overrides remain ignored. HTTP outside
 loopback remains forbidden. Ordinary web redirects revalidate the
 destination and create a fresh TLS context for each hop; authenticated
-Confluence and model requests still reject redirects, and MCP requests
-are constrained to their configured origin.
+Confluence and model requests still reject redirects. Managed HTTP MCP
+requests also reject all redirects and are constrained to the exact configured
+endpoint (including path and query); same-session SSE GET resumption is allowed
+there without replaying the tool POST.
 
 This policy does not alter external MCP servers' own outgoing connections,
 sandbox networking, external SDK transports or the separate
@@ -371,6 +373,13 @@ Without `web_allowed_hosts`, web fetching is disabled. Retrieved context is boun
 ## Logging
 
 Prompts, tool args/results, model messages and context dumps are not content-logged without an explicit administrative `[logging].allow_debug_trace = true` grant and a separate diagnostic request. See [Debug Trace](debug-trace.md). Treat the resulting files as sensitive and distinguish them from saved sessions, output files, checkpoints and external services.
+
+Managed MCP dependency wire diagnostics are discarded at their emitters
+(including direct root logging), and managed subprocess stderr goes to the OS
+null device. FastMCP startup does not load a workspace dotenv file. Product
+metadata and the explicitly authorized local debug trace remain separate.
+See [MCP diagnostics and SSE resumption](mcp-diagnostics-and-resumption.md)
+for the scope, SDK-host assumptions and verified recovery contract.
 
 ## Optional Docker MCPs
 

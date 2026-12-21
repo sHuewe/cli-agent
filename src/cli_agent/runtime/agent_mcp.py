@@ -7,7 +7,6 @@ from cli_agent.security.audit import record_security_event
 import json
 import logging
 import os
-import sys
 import tempfile
 from pathlib import Path
 from contextlib import AsyncExitStack
@@ -18,6 +17,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from cli_agent.security.mcp_diagnostics import install_managed_mcp_diagnostics
 from cli_agent.security.mcp_path_policy import write_path_policy
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
@@ -44,20 +44,12 @@ from cli_agent.platform.workspace_access import (
 )
 
 def _stdio_error_stream(stack: AsyncExitStack):
-    """Provide a real OS file descriptor for the MCP subprocess stderr.
+    """Discard untrusted subprocess stderr without persisting it locally.
 
-    Notebook kernels replace sys.stderr with an IPython stream whose fileno()
-    raises UnsupportedOperation. On Windows anyio passes this object through
-    subprocess.Popen, so the stdio MCP subprocess cannot be started.
+    The OS null device also supplies the real descriptor needed by Windows
+    subprocesses and notebook hosts with non-file stderr streams.
     """
-    try:
-        stream = sys.stderr
-        os.fstat(stream.fileno())
-    except (AttributeError, OSError, ValueError, TypeError):
-        # Keep the fallback alive for the entire MCP transport lifetime.
-        # TemporaryFile is removed automatically when the stack closes.
-        return stack.enter_context(tempfile.TemporaryFile(mode="w+t", encoding="utf-8"))
-    return stream
+    return stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
 
 
 logger = logging.getLogger("cli_agent.runtime.agent_mcp")
@@ -100,10 +92,10 @@ class CancellableClientSession(ClientSession):
                         )),
                         related_request_id=request_id,
                     )
-                except Exception:
+                except Exception as exc:
                     logger.warning(
-                        "mcp_cancel_notification_failed request_id=%s",
-                        request_id, exc_info=True,
+                        "mcp_cancel_notification_failed request_id=%s error_type=%s",
+                        request_id, type(exc).__name__,
                     )
             if scope.cancel_called:
                 logger.warning("mcp_cancel_notification_timeout request_id=%s", request_id)
@@ -553,6 +545,7 @@ class McpLifecycleMixin:
         })
 
     async def _connect_server(self, stack: AsyncExitStack, server_config: ServerConfig) -> tuple[ClientSession, str | None]:
+        install_managed_mcp_diagnostics()
         if server_config.transport == "stdio":
             if server_config.command is None: raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
             built_in = bool(getattr(server_config, "built_in", False))
@@ -636,22 +629,27 @@ class McpLifecycleMixin:
                 purpose="MCP-Server",
             )
             headers = self._http_headers(server_config)
-            # A client with host-specific roots must never be reused for a
-            # different origin, even if a future MCP SDK follows redirects.
+            # Restrict every request (including SDK SSE resumption and
+            # redirect handling) to the exact approved endpoint.
             origin = httpx.URL(server_url)
 
-            async def check_origin(request: httpx.Request) -> None:
+            async def check_endpoint(request: httpx.Request) -> None:
                 target = request.url
-                if (target.scheme, target.host, target.port) != (origin.scheme, origin.host, origin.port):
-                    raise ValueError("MCP request attempted to leave the configured origin.")
+                if (target.scheme, target.host, target.port, target.raw_path) != (
+                    origin.scheme, origin.host, origin.port, origin.raw_path
+                ):
+                    raise ValueError("MCP request attempted to leave the configured endpoint.")
 
             http_client = await stack.enter_async_context(
                 httpx.AsyncClient(
                     headers=headers,
                     follow_redirects=False,
+                    # The MCP SDK follows same-origin redirects itself unless
+                    # its redirect budget is explicitly zero (including POST).
+                    max_redirects=0,
                     trust_env=False,
                     verify=create_tls_context(server_url, self.network.tls_trust),
-                    event_hooks={"request": [check_origin]},
+                    event_hooks={"request": [check_endpoint]},
                 )
             )
             connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection
