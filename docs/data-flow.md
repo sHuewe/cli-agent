@@ -38,6 +38,7 @@ flowchart LR
     R <-->|"Model request / response"| L["Approved LLM endpoint"]
     R <-->|"JSON-RPC over HTTP(S)"| M["Approved HTTP MCP host"]
     R <-->|"Reference retrieval"| H["Approved web / embedding services"]
+    R <-->|"Explicit snapshots and outputs over HTTPS"| RS["Admin-selected remote sandbox executor"]
     R <-->|"Text delegation / approved peer"| A2A["Configured A2A peer"]
     AUD -->|"Optional admin-only OTLP/HTTPS export"| AC["Remote security log collector"]
 ```
@@ -173,10 +174,12 @@ flowchart TD
     T --> N
     N <--> R["Approved network services"]
     T --> S
-    S <--> B["Container / explicit data transfer"]
+    S <--> B["Local Docker / explicit data transfer"]
+    S <-->|"HTTPS even with guest networking disabled"| RS["Remote executor (trusted deployment)"]
     H["OS / enterprise egress policy"] -.-> R
     H -.-> M
     H -.-> B
+    H -.-> RS
 ```
 
 Pydantic AI manages graph iteration and deferral, not the administrative
@@ -190,6 +193,45 @@ with host permissions. An approved HTTP MCP is a separate service, not
 part of the local workspace security boundary. Model and prompt instructions
 cannot grant permissions. They can still influence the use of already
 granted capabilities.
+
+### DFD 3.1 — Sandbox transport versus guest networking
+
+```mermaid
+flowchart TD
+    A["Admin sandbox policy: backend, runtime, network grants"] -.-> T["Product validation and tool dispatch"]
+    U["User approval for network-enabled installed Skill"] -.-> T
+    I["Explicit inputs / generated code / installed Skill snapshot"] --> T
+    T <-->|"Bounded TAR and logs/outputs"| L["Local Docker executor (Linux / Windows / WSL)"]
+    T <-->|"Bounded authenticated HTTPS JSON; even for offline code"| R["Remote executor (separate trusted service)"]
+    subgraph Local["Local execution boundary"]
+        L <--> LG["Container: no workspace mounts"]
+    end
+    subgraph Remote["Remote execution boundary (operator must verify)"]
+        R <--> RG["Guest: isolation enforced by executor"]
+    end
+    LG -.->|"Only network-enabled installed Skills"| N["Guest network / external egress controls"]
+    RG -.->|"Only network-enabled installed Skills"| N
+    T --> O["Validated output bytes / registered artifacts"]
+```
+
+| Mode | Transfer outside the local host | Guest network |
+| --- | --- | --- |
+| Local offline | No remote executor transport | Disabled |
+| Local online | No remote executor transport; approved script can transmit data | Explicit installed Skill grant and normal tool approval |
+| Remote offline | Explicit files/code or the selected Skill snapshot go to the configured endpoint | Executor must enforce disabled networking |
+| Remote online | Same HTTPS transport; approved script can also transmit data | Explicit installed Skill grant and normal tool approval; executor enforces its profile |
+
+Remote sandbox configuration is an administrative **data-disclosure grant**
+and is independent of the guest networking flag. Inputs can include
+explicit workspace snapshots and registered MCP result bytes that were not
+shown to the model, plus the selected Skill's complete permitted tree.
+The Core authenticates the fixed HTTPS endpoint using the configured CA
+and bearer token and bounds/validates responses. TLS does not establish
+server-side isolation, data retention, deletion, tenant separation or egress
+behavior. Those must be verified by the operator before enabling the remote
+backend for the relevant data classes. Guest networking approval does not
+approve or replace this separate administrative transport grant. Generated
+code remains offline regardless of the backend. See [Sandbox](sandbox.md#external-sandbox-executors-https-v1).
 
 ## DFD 4 — Data storage and lifecycle
 
@@ -284,7 +326,8 @@ cross-project OS isolation guarantee is provided.
 | Agent to Knowledge | Selected OKF text, vector retrieval results | Local repository / Chroma index or configured service | Selected read boundary, bounded retrieval; root selection is a user disclosure decision |
 | Agent to workspace | Reads, edits, generated files | Filesystem | Built-in OS containment, sensitive-path checks and effective grants |
 | Agent to Skills | Installed instructions, resources and named context | Local reads / model context | Installed Skills are trusted instructions; resource access is bounded |
-| Agent to sandbox | Explicit script, code, input bytes and result artifacts | Container transfer / local process | Admin runtime mapping, resource limits, no host workspace mounts; network-enabled installed scripts are a separate exception |
+| Agent to local sandbox | Explicit script, code, input bytes and result artifacts | Bounded TAR / local Docker process | Admin runtime mapping, resource limits, no host workspace mounts; network-enabled installed scripts are a separate exception |
+| Agent to remote sandbox | Explicit code, inputs (including registered MCP results), complete selected Skill snapshot, logs and outputs | Fixed authenticated HTTPS / bounded JSON | Admin data-disclosure grant even for offline guests; executor is separately trusted for guest isolation, egress and retention |
 | Flow definitions to runner | Static TOML, subflows, prompts, system prompts, JSON Schemas and trusted script/validator sources | Selected fixed Flow Root (workspace by default) | Static path containment and link checks; trusted author/operator; no extra general OS MCP access |
 | Root inputs to runner | Declared typed values and defaults | Flow TOML, explicit workspace-local TOML/JSON file, CLI or SDK | Bounded JSON-compatible values; explicit child mappings; no dynamic resource or capability selection |
 | Flow to Python subprocess | Declared JSON inputs, outputs, diagnostics | Stdin/stdout/stderr | Static fingerprinted script/interpreter, timeout; normal OS rights, imports not fingerprinted |

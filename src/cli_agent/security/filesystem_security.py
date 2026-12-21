@@ -3,9 +3,9 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Callable
+from typing import Iterator
 
 
 # Restrict agent-selected names to a portable filesystem namespace. In
@@ -192,12 +192,10 @@ def read_bounded_regular_file(
     expected_identity: tuple[int, int] | None = None,
 ) -> bytes:
     """Read a workspace-relative regular file via a bounded verified descriptor."""
-    chunks: list[bytes] = []
-    _consume_bounded_regular_file(
-        root, relative, max_bytes=max_bytes,
-        expected_identity=expected_identity, consume=chunks.append,
-    )
-    return b"".join(chunks)
+    with bounded_regular_file_chunks(
+        root, relative, max_bytes=max_bytes, expected_identity=expected_identity,
+    ) as chunks:
+        return b"".join(chunks)
 
 
 def hash_bounded_regular_file(
@@ -209,28 +207,35 @@ def hash_bounded_regular_file(
 ) -> str:
     """Hash a bounded verified regular file without materializing its contents."""
     digest = hashlib.sha256()
-    _consume_bounded_regular_file(
-        root, relative, max_bytes=max_bytes,
-        expected_identity=expected_identity, consume=digest.update,
-    )
+    with bounded_regular_file_chunks(
+        root, relative, max_bytes=max_bytes, expected_identity=expected_identity,
+    ) as chunks:
+        for chunk in chunks:
+            digest.update(chunk)
     return digest.hexdigest()
 
 
-def _consume_bounded_regular_file(
+@contextmanager
+def bounded_regular_file_chunks(
     root: Path,
     relative: str,
     *,
     max_bytes: int,
-    expected_identity: tuple[int, int] | None,
-    consume: Callable[[bytes], None],
-) -> None:
-    """Read a workspace-relative regular file via a bounded verified descriptor.
+    expected_identity: tuple[int, int] | None = None,
+    chunk_size: int = 65536,
+    prefix_only: bool = False,
+) -> Iterator[Iterator[bytes]]:
+    """Yield bounded chunks from a verified regular file, pinned until exit.
 
-    POSIX opens every directory component relative to an already-open parent
-    with O_NOFOLLOW; the final O_NONBLOCK open avoids hanging on a substituted
-    FIFO. Validation is performed on the opened file descriptor, not just on
-    a separately checked pathname. On Windows, reject reparse components and
-    compare the opened descriptor's identity with the path after opening.
+    Full reads reject oversized initial files and growth beyond the byte
+    budget. Prefix scans may inspect part of a larger file; they never read
+    more than max_bytes, and callers may stop early. Use a one-byte probe
+    budget when callers need to distinguish a complete file/scan from a
+    truncated prefix. The context manager closes all handles even on early
+    termination, decode errors or cancellation.
+
+    POSIX opens descendants relative to a pinned directory with O_NOFOLLOW.
+    Windows pins the ancestry and final file against reparse/rename attacks.
     """
     if (
         not isinstance(relative, str)
@@ -242,6 +247,7 @@ def _consume_bounded_regular_file(
         or not Path(relative).parts
         or any(part in {".", "..", ""} for part in Path(relative).parts)
         or max_bytes < 0
+        or chunk_size <= 0
     ):
         raise ValueError("Invalid secure file path or read limit.")
     try:
@@ -277,18 +283,25 @@ def _consume_bounded_regular_file(
             opened.st_dev, opened.st_ino
         ) != expected_identity:
             raise ValueError("The file was replaced while being opened.")
-        if opened.st_size > max_bytes:
+        if not prefix_only and opened.st_size > max_bytes:
             raise FileReadLimitExceeded(f"File size {opened.st_size} bytes exceeds the configured read limit of {max_bytes} bytes.")
         # Windows ancestors and the final file are pinned in the same stack;
         # checking the pathname again would reintroduce a race.
 
-        # Bound total bytes even when file size grows between fstat and read.
-        remaining = max_bytes + 1
-        while remaining > 0:
-            block = os.read(file_fd, min(65536, remaining))
-            if not block:
-                break
-            consume(block)
-            remaining -= len(block)
-        if remaining == 0:
-            raise FileReadLimitExceeded("File exceeds the configured read limit.")
+        def chunks() -> Iterator[bytes]:
+            remaining = max_bytes
+            # Full reads probe one additional byte, even when fstat was
+            # within the budget. Prefix scans stop exactly at the budget.
+            while remaining > 0 or not prefix_only:
+                size = min(chunk_size, remaining if prefix_only else remaining + 1)
+                block = os.read(file_fd, size)
+                if not block:
+                    break
+                if len(block) > remaining:
+                    raise FileReadLimitExceeded("File exceeds the configured read limit.")
+                remaining -= len(block)
+                yield block
+
+        stream = chunks()
+        stack.callback(stream.close)
+        yield stream

@@ -131,7 +131,7 @@ def test_write_preserves_cr_line_endings(tmp_path):
 
 
 @pytest.mark.parametrize("operation,args,target,method,message", [
-    ("read_file", ("file.txt",), Path, "read_bytes", "gelesen"),
+    ("read_file", ("file.txt",), workspace_io, "read_bounded_regular_file", "gelesen"),
     ("write_file", ("file.txt", "replacement"), workspace_io, "atomic_write", "geschrieben"),
     ("delete_file", ("file.txt",), Path, "unlink", "deleted"),
     ("copy_file", ("file.txt", "copy.txt"), os_operations.shutil, "copy2", "kopiert"),
@@ -842,34 +842,24 @@ def test_latin1_ranged_read_uses_one_bounded_scan(tmp_path, monkeypatch):
     monkeypatch.setattr("cli_agent.platform.workspace_io.READ_RANGE_CHUNK_BYTES", 512)
     monkeypatch.setattr("cli_agent.platform.workspace_io.MAX_READ_RANGE_SCAN_BYTES", 10_000)
 
-    original_open = Path.open
+    from cli_agent.security import filesystem_security
+
+    original_read = filesystem_security.os.read
+    identity = path.stat()
     scanned = []
 
-    class TrackedReader:
-        def __init__(self, handle):
-            self.handle = handle
-
-        def __enter__(self):
-            self.handle.__enter__()
-            return self
-
-        def __exit__(self, *args):
-            return self.handle.__exit__(*args)
-
-        def read(self, length=-1):
-            result = self.handle.read(length)
+    def tracked_read(fd, length):
+        result = original_read(fd, length)
+        status = filesystem_security.os.fstat(fd)
+        if (status.st_dev, status.st_ino) == (identity.st_dev, identity.st_ino):
             scanned.append(len(result))
-            return result
+        return result
 
-    def tracked_open(self, *args, **kwargs):
-        handle = original_open(self, *args, **kwargs)
-        return TrackedReader(handle) if self == path else handle
-
-    monkeypatch.setattr(Path, "open", tracked_open)
+    monkeypatch.setattr(filesystem_security.os, "read", tracked_read)
     assert _workspace(tmp_path).read_file(
         "long.properties", start_line=1, end_line=1
     ) == "a" * 9000 + "ä\n"
-    assert sum(scanned) <= 10_000
+    assert sum(scanned) == 9002
 
 
 def test_latin1_range_scan_limit_is_not_reset_on_late_decode_error(
@@ -1107,3 +1097,38 @@ def test_atomic_new_file_cannot_overwrite_created_target_at_commit(tmp_path, mon
         _workspace(tmp_path).write_file(target.name, "new")
     assert target.read_text() == "external"
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("kind", ["full", "range", "search"])
+def test_workspace_text_reads_reject_replaced_symlink(tmp_path, monkeypatch, kind):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "target.txt"
+    outside = tmp_path / "outside.txt"
+    target.write_text("ordinary text\n", encoding="utf-8")
+    outside.write_text("outside-only-secret\n", encoding="utf-8")
+    # Verify that this filesystem supports file symlinks before the swap.
+    probe = workspace / "probe"
+    try:
+        probe.symlink_to(outside)
+    except OSError:
+        pytest.skip("File symlinks are unavailable")
+    probe.unlink()
+    name = "read_bounded_regular_file" if kind == "full" else "bounded_regular_file_chunks"
+    real_reader = getattr(workspace_io, name)
+
+    def swapped(root, relative, **kwargs):
+        assert relative == target.name
+        target.unlink()
+        target.symlink_to(outside)
+        return real_reader(root, relative, **kwargs)
+
+    monkeypatch.setattr(workspace_io, name, swapped)
+    ws = _workspace(workspace)
+    with pytest.raises(WorkspaceError):
+        if kind == "full":
+            ws.read_file(target.name)
+        elif kind == "range":
+            ws.read_file(target.name, start_line=1, end_line=1)
+        else:
+            ws.search_text(target.name, "outside-only-secret")

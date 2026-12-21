@@ -229,6 +229,23 @@ rejected rather than silently dropping a protection. Absolute external config
 locations need no workspace protection because they are unreachable.
 When the active user/project configuration file is inside the workspace, its exact path is additionally dynamically protected against reads, search/find, copies and mutations. `list_files` hides sensitive and dynamically protected items and denies direct listing of protected directories. `read_file` has bounded text sizes. Tests: `tests/test_os_operations.py`, `tests/test_mcp_server_entrypoints.py`.
 
+### Bounded verified text and private project reads
+
+Workspace full-text reads, text searches and selected line ranges use the
+same verified regular-file descriptor primitive. The descriptor and its
+checked ancestry are held for the scan; links/reparse points, multiple
+hardlinks and non-regular files are rejected. Full reads check the initial
+size and probe at most one byte beyond the limit. Line-range and search
+reads use a bounded prefix scan, retaining the existing raw-byte scan and
+selected-result budgets, including UTF-8/Latin-1 handling.
+
+Private project TOML, system prompts and UI files use the same primitive,
+rooted at the workspace with the original file identity checked at open.
+This hardens file replacement and growth between the original path checks
+and reading. It does not change the workspace policy or claim snapshot
+consistency/confinement against hostile concurrent host writers. PDF
+extraction remains a separately bounded parser process.
+
 ### Bounded, staged workspace text writes
 
 The protected Workspace facade (including Harness write/edit and the built-in
@@ -333,8 +350,8 @@ Content recording and full context dumps are denied by default and require an ex
 ### Core sandbox execution
 
 The optional Core sandbox is administrator-authorized and shares a generic byte-oriented
-execution interface across installed scripts and generated code. Images must be pinned
-local IDs; the Docker executable and daemon are local and trusted. Network is none by default; only explicitly mapped skills listed in
+execution interface across installed scripts and generated code. For local Docker/WSL, images must be pinned
+local IDs; the Docker executable and daemon are local and trusted. Guest network is none by default; only explicitly mapped skills listed in
 `sandbox.network_enabled_skills` may use Docker bridge networking (installed scripts only).
 Network-enabled skills are excluded from generated code tool schemas and rejected at execution.
 The general interpreter remains offline. Bridge access is not constrained by model/MCP/web
@@ -349,7 +366,13 @@ protected-path checks and flow allowlists. The independent general interpreter i
 selected active skills can use their mapped runtime for installed scripts and, if offline,
 for generated code; the same isolation boundary applies. Sub-runs receive only coordinator-selected active skills,
 with registered artifact inputs scoped to selected evidence and newly produced results. Container isolation is not a VM boundary; daemon/kernel compromise and cleanup
-failure are residual risks. See [Sandbox](sandbox.md) for the full contract.
+failure are residual risks. For the administrator-selected remote backend, the fixed HTTPS
+transport is a separate data-disclosure grant: code, inputs (including registered MCP
+result bytes) and selected Skill snapshots leave the local host even when guest networking
+is disabled. The remote service is trusted to enforce execution, isolation and retention;
+Core validates responses but cannot attest server-side isolation. See
+[DFD 3.1](data-flow.md#dfd-31--sandbox-transport-versus-guest-networking) and
+[Sandbox](sandbox.md) for the full contract.
 
 ### Docker/code execution
 

@@ -122,10 +122,16 @@ enabled = false
 # contract_sha256 = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 # Optional sandbox (offline by default). Only machine-wide policy can authorize execution.
-# Runtime images must already be installed and referenced by complete local IDs.
-# No host mounts or automatic runtime downloads. Network is disabled by default.
-# Once authorized, internal sandbox calls do not ask for interactive approval.
-# Network-enabled skills cannot use agent__execute_code; general code is offline.
+# Local runtime images must already be installed and referenced by complete local IDs.
+# No host mounts or automatic runtime downloads. Guest networking is disabled by default.
+# Offline sandbox calls need no separate interactive sandbox approval.
+# Network-enabled installed Skill scripts use normal tool approvals.
+# Generated code cannot use network-enabled skills and always runs offline.
+# An optional remote backend transfers code, explicit inputs (including MCP
+# artifacts) and selected Skill snapshots to its admin-selected HTTPS endpoint
+# even with guest networking disabled. This is a separate administrative
+# data-disclosure grant; verify the remote executor before enabling it.
+# See docs/sandbox.md for remote profiles and CA/token configuration.
 # The general interpreter is not offered to Flow steps or sub-runs.
 # [sandbox]
 # enabled = true

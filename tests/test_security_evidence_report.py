@@ -47,7 +47,19 @@ def evidence_fixture(tmp_path):
                                   "percent_covered": 85.7}}
         elif name.endswith("/pip-audit.json"):
             content = {"dependencies": [{"name": "synthetic", "vulns": []}]}
-        if name.endswith(".xml"):
+        if name.endswith("/sandbox-image.json"):
+            content = {
+                "requested_image": "python:3.13-slim-bookworm@sha256:" + "d" * 64,
+                "image_id": "sha256:" + "e" * 64,
+                "repo_digests": ["python@sha256:" + "d" * 64],
+            }
+        if name.endswith("/sandbox-integration.xml"):
+            path.write_text(
+                '<testsuite tests="1" failures="0" errors="0" skipped="0">'
+                '<testcase name="test_real_docker_when_operator_supplies_local_image"/>'
+                '</testsuite>', encoding="utf-8",
+            )
+        elif name.endswith(".xml"):
             path.write_text('<testsuites><testsuite tests="4" failures="0" errors="0" skipped="1"/></testsuites>', encoding="utf-8")
         else:
             path.write_text(json.dumps(content), encoding="utf-8")
@@ -284,3 +296,29 @@ def test_privileged_jobs_recheck_approved_bytes_even_after_download(tmp_path, ev
         )
         assert verify() != 0
         shutil.rmtree(downloaded)
+
+
+def test_release_evidence_requires_actual_docker_and_recorded_image(tmp_path, evidence_fixture):
+    report, needs, sha, _, _ = evidence_fixture
+    directory = tmp_path / f"sandbox-integration-{sha}"
+    result = directory / "sandbox-integration.xml"
+    image = directory / "sandbox-image.json"
+    assert report()["complete"]
+    needs["sandbox-integration"]["result"] = "skipped"
+    assert not report()["complete"]
+    needs["sandbox-integration"]["result"] = "success"
+    original = result.read_text(encoding="utf-8")
+    result.write_text(
+        '<testsuite tests="2" failures="0" errors="0" skipped="1">'
+        '<testcase name="ordinary_unit_test"/>'
+        '<testcase name="test_real_docker_when_operator_supplies_local_image"><skipped/></testcase>'
+        '</testsuite>', encoding="utf-8",
+    )
+    assert not report()["complete"]
+    result.write_text(original, encoding="utf-8")
+    value = json.loads(image.read_text(encoding="utf-8"))
+    value["repo_digests"] = ["python@sha256:" + "f" * 64]
+    image.write_text(json.dumps(value), encoding="utf-8")
+    assert not report()["complete"]
+    image.unlink()
+    assert not report()["complete"]

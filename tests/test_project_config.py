@@ -725,3 +725,54 @@ def test_system_prompt_override_defaults_off_and_project_enables(tmp_path):
     _project(tmp_path, '[ui]\nallow_system_prompt_override = "true"\n')
     with pytest.raises(ValueError, match="allow_system_prompt_override muss true oder false sein"):
         load_config(global_config, workspace=tmp_path)
+
+
+def test_private_project_read_rejects_identity_change(tmp_path, monkeypatch):
+    from cli_agent.settings import project_config
+
+    folder = tmp_path / ".cli-agent"
+    folder.mkdir()
+    target = folder / "prompt.txt"
+    target.write_text("original", encoding="utf-8")
+    replacement = folder / "replacement.txt"
+    replacement.write_text("different", encoding="utf-8")
+    real_read = project_config.read_bounded_regular_file
+
+    def swapped(root, relative, **kwargs):
+        assert root == tmp_path.resolve()
+        assert relative == ".cli-agent/prompt.txt"
+        replacement.replace(target)
+        return real_read(root, relative, **kwargs)
+
+    monkeypatch.setattr(project_config, "read_bounded_regular_file", swapped)
+    with pytest.raises(ValueError, match="replaced"):
+        project_config.read_project_system_prompt(tmp_path, "prompt.txt")
+
+
+def test_private_project_read_rejects_swapped_parent_symlink(tmp_path, monkeypatch):
+    from cli_agent.settings import project_config
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    folder = workspace / ".cli-agent"
+    folder.mkdir()
+    (folder / "prompt.txt").write_text("ordinary", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "prompt.txt").write_text("outside-only", encoding="utf-8")
+    probe = workspace / "probe"
+    try:
+        probe.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks are unavailable")
+    probe.unlink()
+    real_read = project_config.read_bounded_regular_file
+
+    def swapped(root, relative, **kwargs):
+        folder.rename(workspace / "original")
+        folder.symlink_to(outside, target_is_directory=True)
+        return real_read(root, relative, **kwargs)
+
+    monkeypatch.setattr(project_config, "read_bounded_regular_file", swapped)
+    with pytest.raises((OSError, ValueError)):
+        project_config.read_project_system_prompt(workspace, "prompt.txt")
