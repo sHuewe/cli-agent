@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,12 +14,29 @@ def _load(name):
     return module
 
 
-def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path, monkeypatch):
+@pytest.fixture(autouse=True)
+def scripts_import_path(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+
+
+@pytest.fixture
+def evidence_fixture(tmp_path):
+    import release_artifacts as artifacts
+
     module = _load("security_evidence_report")
     needs = {job: {"result": "success"} for job in module.REQUIRED_JOBS}
     sha = "a" * 40
-    report = module.build_report(tmp_path, sha, needs, "1.1.0")
-    assert not report["complete"] and report["missing"]
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_text("synthetic lockfile", encoding="utf-8")
+    kwargs = {"lockfile": lockfile, "build_artifact_id": "123", "package_artifact_id": "456"}
+
+    def report(**overrides):
+        return module.build_report(
+            tmp_path, sha, needs, "1.1.0", **(kwargs | overrides),
+        )
+
+    assert not report()["complete"] and report()["missing"]
+
     for name in module.expected_files(sha):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -33,41 +51,62 @@ def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path, m
             path.write_text('<testsuites><testsuite tests="4" failures="0" errors="0" skipped="1"/></testsuites>', encoding="utf-8")
         else:
             path.write_text(json.dumps(content), encoding="utf-8")
+
+    candidate = tmp_path / f"cli-agent-distributions-{sha}"
     package = tmp_path / f"cli-agent-package-{sha}"
     for name in ("test.whl", "test.tar.gz"):
-        (package / name).write_bytes(b"synthetic")
-    report = module.build_report(tmp_path, sha, needs, "1.1.0")
+        (candidate / name).write_bytes(b"synthetic " + name.encode())
+    identity = artifacts.distribution_identity(candidate, commit=sha, lockfile=lockfile)
+    artifacts.write_json(candidate / artifacts.IDENTITY_FILE, identity)
+    for path in candidate.iterdir():
+        shutil.copyfile(path, package / path.name)
+    (package / artifacts.CHECKSUM_FILE).unlink()
+    artifacts.write_package_checksums(package, commit=sha, lockfile=lockfile)
+
+    for platform in ("ubuntu-latest", "windows-latest"):
+        directory = tmp_path / f"wheel-trust-contracts-{platform}-{sha}"
+        record = artifacts.contract_identity(
+            identity, directory, platform=platform, artifact_id="123",
+        )
+        artifacts.write_json(directory / artifacts.CONTRACT_FILE, record)
+    assert report()["complete"]
+    return report, needs, sha, candidate, package
+
+
+def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path, monkeypatch, evidence_fixture):
+    build_report, needs, sha, _, _ = evidence_fixture
+    report = build_report()
     assert report["complete"] and report["bandit_unresolved_findings"] == 0
     assert all(len(entry["sha256"]) == 64 for entry in report["artifacts"])
     assert report["summaries"]["adversarial"]["ubuntu-latest"]["tests"] == 4
     assert report["summaries"]["optimized_security"]["windows-latest"]["tests"] == 4
     bandit = tmp_path / f"static-security-{sha}/bandit.json"
     bandit.write_text(json.dumps({"errors": [], "results": [{"test_id": "B101"}]}), encoding="utf-8")
-    unresolved = module.build_report(tmp_path, sha, needs, "1.1.0")
+    unresolved = build_report()
     assert not unresolved["complete"] and unresolved["bandit_unresolved_findings"] == 1
     bandit.write_text(json.dumps({"errors": [], "results": []}), encoding="utf-8")
     junit = tmp_path / f"adversarial-security-ubuntu-latest-{sha}/adversarial.xml"
     junit.write_text("<invalid/>", encoding="utf-8")
-    invalid = module.build_report(tmp_path, sha, needs, "1.1.0")
+    invalid = build_report()
     assert not invalid["complete"] and invalid["invalid_or_failed_evidence"]
     junit.write_text('<testsuite tests="1" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
     needs["secret-security"]["result"] = "failure"
-    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    assert not build_report()["complete"]
     needs["secret-security"]["result"] = "success"
     needs["compatibility-test"]["result"] = "skipped"
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/feature/example")
-    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    assert not build_report()["complete"]
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
-    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    assert not build_report()["complete"]
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
-    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    assert not build_report()["complete"]
     monkeypatch.setenv("GITHUB_REF", "refs/tags/v1.1.0")
-    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    assert not build_report()["complete"]
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setenv("GITHUB_REF", "refs/pull/42/merge")
-    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    assert not build_report()["complete"]
 
 
 def test_static_scanner_rejects_incomplete_results_and_preserves_findings():
@@ -94,3 +133,154 @@ def test_static_gate_preserves_findings_and_returns_failure(tmp_path):
     report["results"] = []
     source.write_text(json.dumps(report), encoding="utf-8")
     assert module.main(source, target, 0) == 0
+
+
+@pytest.mark.parametrize("reason", [
+    "missing-contract", "missing-junit", "missing-runtime", "failed-junit", "all-skipped",
+    "wrong-platform", "wrong-build-id", "empty-inventory", "edited-inventory",
+    "wrong-wheel-digest", "changed-build", "changed-package",
+    "different-valid-package", "extra-wheel", "missing-sdist",
+    "bad-checksums", "changed-lockfile", "missing-build-id", "missing-package-id",
+    "same-artifact-id", "failed-contract-job", "skipped-build-job",
+])
+def test_release_gate_rejects_incomplete_or_different_wheel(
+    tmp_path, evidence_fixture, reason,
+):
+    import release_artifacts as artifacts
+
+    report, needs, sha, candidate, package = evidence_fixture
+    directory = tmp_path / f"wheel-trust-contracts-windows-latest-{sha}"
+    record_file = directory / artifacts.CONTRACT_FILE
+    record = json.loads(record_file.read_text(encoding="utf-8"))
+    lockfile = tmp_path / "uv.lock"
+    overrides = {}
+    if reason == "missing-contract":
+        record_file.unlink()
+    elif reason == "missing-junit":
+        (directory / artifacts.JUNIT_FILE).unlink()
+    elif reason == "missing-runtime":
+        (directory / artifacts.RUNTIME_FILE).unlink()
+    elif reason in {"failed-junit", "all-skipped"}:
+        # Even a record with a matching XML hash cannot excuse failed tests.
+        xml = '<testsuite tests="4" failures="1" errors="0" skipped="0"/>' if reason == "failed-junit" else '<testsuite tests="4" failures="0" errors="0" skipped="4"/>'
+        (directory / artifacts.JUNIT_FILE).write_text(xml, encoding="utf-8")
+        record["junit_sha256"] = artifacts.sha256(directory / artifacts.JUNIT_FILE)
+        artifacts.write_json(record_file, record)
+    elif reason == "wrong-platform":
+        record["platform"] = "ubuntu-latest"
+        artifacts.write_json(record_file, record)
+    elif reason == "wrong-build-id":
+        record["build_artifact_id"] = "999"
+        artifacts.write_json(record_file, record)
+    elif reason in {"empty-inventory", "edited-inventory"}:
+        (directory / artifacts.INVENTORY_FILE).write_text(
+            "" if reason == "empty-inventory" else "new package", encoding="utf-8",
+        )
+    elif reason == "wrong-wheel-digest":
+        record["distribution"]["wheel"]["sha256"] = "f" * 64
+        artifacts.write_json(record_file, record)
+    elif reason == "changed-build":
+        (candidate / "test.whl").write_bytes(b"changed")
+    elif reason == "changed-package":
+        (package / "test.whl").write_bytes(b"changed")
+    elif reason == "different-valid-package":
+        # A self-consistent package with freshly generated checksums still
+        # cannot pass unless it is the very same wheel/sdist as the build.
+        (package / "test.whl").write_bytes(b"valid but different")
+        identity = artifacts.distribution_identity(package, commit=sha, lockfile=lockfile)
+        artifacts.write_json(package / artifacts.IDENTITY_FILE, identity)
+        (package / artifacts.CHECKSUM_FILE).unlink()
+        artifacts.write_package_checksums(package, commit=sha, lockfile=lockfile)
+    elif reason == "extra-wheel":
+        (package / "extra.whl").write_bytes(b"extra")
+    elif reason == "missing-sdist":
+        (package / "test.tar.gz").unlink()
+    elif reason == "bad-checksums":
+        (package / artifacts.CHECKSUM_FILE).write_text("wrong\n", encoding="utf-8")
+    elif reason == "changed-lockfile":
+        lockfile.write_text("modified lockfile", encoding="utf-8")
+    elif reason == "missing-build-id":
+        overrides["build_artifact_id"] = ""
+    elif reason == "missing-package-id":
+        overrides["package_artifact_id"] = ""
+    elif reason == "same-artifact-id":
+        overrides["package_artifact_id"] = "123"
+    elif reason == "failed-contract-job":
+        needs["wheel-trust-contracts"]["result"] = "failure"
+    elif reason == "skipped-build-job":
+        needs["build-distributions"]["result"] = "skipped"
+    assert not report(**overrides)["complete"]
+
+
+def test_cli_only_exports_approved_artifact_id_after_full_verification(tmp_path, evidence_fixture):
+    import os
+    import subprocess
+    import sys
+
+    _, needs, sha, _, package = evidence_fixture
+    script = Path(__file__).resolve().parents[1] / "scripts" / "security_evidence_report.py"
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.1.0"\n', encoding="utf-8")
+    output = tmp_path / "github-output.txt"
+    env = {
+        **os.environ,
+        "GITHUB_SHA": sha,
+        "AUDIT_JOB_RESULTS": json.dumps(needs),
+        "BUILD_ARTIFACT_ID": "123",
+        "PACKAGE_ARTIFACT_ID": "456",
+        "GITHUB_OUTPUT": str(output),
+    }
+    command = [sys.executable, str(script), str(tmp_path)]
+    valid = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert valid.returncode == 0, valid.stderr
+    import release_artifacts as artifacts
+    expected = artifacts.sha256(package / artifacts.CHECKSUM_FILE)
+    assert output.read_text(encoding="utf-8") == (
+        f"package-artifact-id=456\npackage-checksums-sha256={expected}\n"
+    )
+    output.unlink()
+    (package / "test.whl").write_bytes(b"tampered wheel")
+    invalid = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert invalid.returncode != 0
+    assert not output.exists()
+    assert not json.loads((tmp_path / "security-evidence.json").read_text(encoding="utf-8"))["complete"]
+
+
+def test_privileged_jobs_recheck_approved_bytes_even_after_download(tmp_path, evidence_fixture):
+    import os
+    import subprocess
+    import yaml
+    import release_artifacts as artifacts
+
+    if os.name != "posix" or not shutil.which("sha256sum") or not shutil.which("bash"):
+        pytest.skip("Linux checksum gate executes only on Ubuntu privileged jobs")
+    _, _, _, _, package = evidence_fixture
+    approved = artifacts.sha256(package / artifacts.CHECKSUM_FILE)
+    downloaded = tmp_path / "package"
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml"
+    jobs = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+    for name in ("provenance", "publish"):
+        shutil.copytree(package, downloaded)
+        run = next(
+            step["run"] for step in jobs[name]["steps"]
+            if step.get("name") == "Verify the exact approved package bytes"
+        )
+        env = {**os.environ, "APPROVED_CHECKSUMS_SHA256": approved}
+        def verify():
+            return subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", run],
+                cwd=tmp_path, env=env, capture_output=True, text=True,
+            ).returncode
+        assert verify() == 0
+        (downloaded / "extra.whl").write_bytes(b"not approved")
+        assert verify() != 0
+        (downloaded / "extra.whl").unlink()
+        (downloaded / "test.whl").write_bytes(b"corrupted")
+        assert verify() != 0
+        # The checksum file itself is separately bound to the evidence gate.
+        (downloaded / artifacts.CHECKSUM_FILE).write_text(
+            (downloaded / artifacts.CHECKSUM_FILE).read_text(encoding="utf-8").replace(
+                artifacts.sha256(package / "test.whl"), artifacts.sha256(downloaded / "test.whl")
+            ), encoding="utf-8",
+        )
+        assert verify() != 0
+        shutil.rmtree(downloaded)

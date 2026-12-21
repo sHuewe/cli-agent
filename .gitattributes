@@ -1,0 +1,2 @@
+# Release evidence compares the locked dependency file byte-for-byte.
+/uv.lock text eol=lf
