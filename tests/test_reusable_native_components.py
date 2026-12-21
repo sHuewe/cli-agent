@@ -210,8 +210,10 @@ async def test_raw_native_mcp_requires_discovery():
 
     calls = []
 
+    from mcp.types import Tool
+
     async def list_tools():
-        return [SimpleNamespace(name="ok")]
+        return [Tool(name="ok", inputSchema={"type": "object"})]
 
     async def call_tool(name, arguments):
         calls.append(name)

@@ -5,6 +5,8 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
+from mcp.types import InitializeResult, Implementation, ServerCapabilities
+
 import pytest
 
 from cli_agent.runtime.agent import CliAgent
@@ -480,7 +482,7 @@ def test_stdio_mcp_connector_passes_valid_errlog_in_notebook(monkeypatch, tmp_pa
             pass
 
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return InitializeResult(protocolVersion="2025-06-18", capabilities=ServerCapabilities(), serverInfo=Implementation(name="test", version="1"))
 
     monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
     monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
@@ -491,7 +493,8 @@ def test_stdio_mcp_connector_passes_valid_errlog_in_notebook(monkeypatch, tmp_pa
             result, instructions = await agent._connect_server(
                 stack, McpServerConfig(name="os", command="unused", built_in=True),
             )
-            assert isinstance(result, FakeSession)
+            from cli_agent.native.mcp import NativeMCPSession
+            assert isinstance(result, NativeMCPSession)
             assert instructions is None
             assert not seen[0].closed
         assert seen[0].closed
@@ -521,7 +524,7 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
             return False
 
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return InitializeResult(protocolVersion="2025-06-18", capabilities=ServerCapabilities(), serverInfo=Implementation(name="test", version="1"))
 
     monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
     monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
@@ -587,7 +590,7 @@ async def test_vision_credential_names_never_become_child_startup_settings(tmp_p
         def __init__(self, *_args): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *_args): pass
-        async def initialize(self): return SimpleNamespace(instructions=None)
+        async def initialize(self): return InitializeResult(protocolVersion="2025-06-18", capabilities=ServerCapabilities(), serverInfo=Implementation(name="test", version="1"))
 
     monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
     monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
@@ -617,3 +620,17 @@ async def test_vision_credential_names_never_become_child_startup_settings(tmp_p
         "provider": "openai", "host": "localhost", "allowed_api_key_envs": [VISION_CREDENTIAL_ENV],
     }]
     assert marker not in environment[VISION_CONFIG_ENV]
+
+
+@pytest.mark.parametrize("config", [
+    McpServerConfig(name="data", transport="native"),
+    McpServerConfig(name="os", transport="native", built_in=True, config={"allow_write_files": False}),
+    McpServerConfig(name="data", transport="native", built_in=True, config={"allow_write_files": True}),
+    McpServerConfig(name="data", transport="native", built_in=True, config={"allow_write_files": False},
+                    command="untrusted"),
+])
+async def test_native_tool_route_cannot_be_chosen_by_external_config(tmp_path, config):
+    agent = _agent(tmp_path)
+    async with AsyncExitStack() as stack:
+        with pytest.raises(PermissionError):
+            await agent._connect_server(stack, config)

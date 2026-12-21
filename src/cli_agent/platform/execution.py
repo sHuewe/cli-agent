@@ -262,6 +262,12 @@ def data_mcp_server_config(
 ) -> McpServerConfig:
     if access not in {"none", "read", "write"}:
         raise ValueError(f"Unsupported Data MCP access mode: {access!r}")
+    if access == "none":
+        # Only the bounded pure calculator is eligible for direct execution.
+        return McpServerConfig(
+            name=DATA_MCP_SERVER_NAME, transport="native", built_in=True,
+            config={"allow_write_files": False},
+        )
     return McpServerConfig(
         name=DATA_MCP_SERVER_NAME,
         transport="stdio",
@@ -685,7 +691,8 @@ def prepare_agent(
 
         servers = []
         for server in config.mcp_servers:
-            if server.built_in and server.name in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME}:
+            if (server.built_in and server.transport == "stdio"
+                    and server.name in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME}):
                 args = list(server.args)
                 marker = args.index("--config-file")
                 del args[marker:marker + 2]

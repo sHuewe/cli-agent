@@ -169,6 +169,7 @@ def test_okf_main_converts_repository_error_to_system_exit(tmp_path, monkeypatch
 
 def _workspace_stub(calls):
     return SimpleNamespace(
+        writable=True,
         list_files=lambda path: calls.append(("list", path)) or "listed",
         read_file=lambda path, start_line=None, end_line=None, start_page=None, end_page=None: (
             calls.append(("read", path, start_line, end_line, start_page, end_page)) or "contents"

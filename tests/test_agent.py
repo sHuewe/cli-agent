@@ -4,6 +4,8 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
+from mcp.types import InitializeResult, Implementation, ServerCapabilities
+
 import pytest
 
 from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer, TrustedMcpToolApproval
@@ -792,7 +794,7 @@ def test_stdio_literal_args_bypass_runtime_placeholder_expansion(
             return None
 
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return InitializeResult(protocolVersion="2025-06-18", capabilities=ServerCapabilities(), serverInfo=Implementation(name="test", version="1"))
 
     def fake_stdio_client(parameters, *, errlog):
         assert errlog.fileno() >= 0
