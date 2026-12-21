@@ -160,7 +160,15 @@ positives individually; never add a blanket waiver.
 The main Tests workflow assembles a same-run evidence bundle, including
 cross-platform coverage, dependency inventory and findings, JUnit XML,
 Bandit results, package/SBOM/checksums and a JSON hash manifest identifying
-the exact CI revision and job conclusions. PR CI may test GitHub's merge
+the exact CI revision and job conclusions. The original immutable distribution
+artifact is compared to the installed-wheel contract records from both
+platforms and the immutable release package, including source revision,
+lockfile SHA-256, distribution names and hashes, and test evidence hashes.
+Both platform contract jobs must succeed; the report fails closed for
+missing or mismatched identities or evidence. Only the approved package
+artifact ID and checksum-manifest hash are supplied to attestation and PyPI
+publication. Both jobs independently recheck the downloaded package bytes
+against that approved manifest. PR CI may test GitHub's merge
 commit rather than the branch head. Missing required files or failed jobs
 mark the report incomplete and fail its job; the evidence is still uploaded
 where available. Optional Chroma RAG and separate Docker integration retain

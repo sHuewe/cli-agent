@@ -1,6 +1,6 @@
 # CI, package builds, SBOM and publishing
 
-The GitHub Actions pipeline tests `cli-agent` and, after a successful test matrix, builds installable Python artifacts and a CycloneDX SBOM.
+The GitHub Actions pipeline tests `cli-agent`, builds one set of installable Python distributions per run, and produces a CycloneDX SBOM in full audit runs.
 
 ## Test matrix
 
@@ -15,7 +15,7 @@ not independently rerun these workflows; PR updates cancel superseded PR runs.
 PRs targeting `main`, pushes to `main`, release tags (`v*`) and manual
 Tests workflow runs additionally execute the complete Python 3.12–3.14
 compatibility matrix on both platforms, separate subprocess/branch coverage,
-extended normal and optimized adversarial tests, package/SBOM builds and
+extended normal and optimized adversarial tests, package smoke checks/SBOM and
 consolidated security evidence. A sub-PR's green checks are **not** release
 evidence. The full gate is required before the release PR is merged and again
 for publication, and no skipped full-audit jobs are accepted for publication.
@@ -56,17 +56,38 @@ replace the existing security, integration or quality evaluation suites.
 
 ## Package build
 
-In a full CI run, after the base test matrix passes, the Windows job `Build distributions and SBOM`:
+For every Tests workflow run, including sub-PRs, the Linux job
+`Build candidate distributions once` runs `uv build --no-sources` once.
+It uploads one wheel, one source distribution and `distribution-identity.json`
+as an immutable GitHub Actions artifact. The identity records the source
+revision, lockfile SHA-256, distribution names and SHA-256 file hashes.
+The lockfile is checked out with LF on both platforms to make its byte hash
+independent of Git line-ending defaults.
 
-1. Checks `uv.lock` again.
-2. Creates a runtime environment without development extras via `uv sync --frozen`.
-3. Builds wheel and source distribution with `uv build --no-sources`.
-4. Test-installs the produced wheel.
-5. Additionally installs the wheel in isolation with optional `web` extras and verifies startup of Web UI dependencies.
-6. Confirms that a source distribution was produced.
-7. Creates a CycloneDX SBOM from the locked runtime environment.
-8. Generates SHA-256 checksums.
-9. Uploads these files as a GitHub Actions artifact.
+Both Windows and Linux wheel contract jobs download that exact artifact by
+ID, verify its identity, install the wheel with locked dependencies (without
+an editable project) and exercise the installed package. Successful contracts
+record the build artifact ID, distribution identity and hashes of the JUnit
+report, installed dependency inventory and interpreter information. These checks are mandatory in both
+the compact and full CI tiers.
+
+In full CI runs, the Windows job `Build distributions and SBOM`:
+
+1. Checks `uv.lock` and downloads the same immutable build artifact by ID.
+2. Verifies its distribution identity and installs the actual wheel into a locked core environment, without installing the editable project.
+3. Performs the existing isolated wheel smoke checks (version, console scripts, bundled resources, Web UI and A2A extras).
+4. Generates the CycloneDX SBOM from the locked core environment containing the built wheel.
+5. Generates SHA-256 checksums over the distributions, identity file and SBOM, and uploads the final package as a new immutable artifact.
+
+The consolidated evidence job downloads that exact final package by ID and
+compares its bytes, checksums and distribution identity against the original
+build and both platform contract records. A missing, failed, skipped,
+mismatched or incomplete wheel contract blocks the full release gate.
+Only the validated final package artifact ID and approved SHA-256 of
+the checksum manifest are passed to the provenance and publishing jobs.
+Both recheck the complete package bytes against that approved checksum
+manifest before attesting or publishing, failing on any mismatches or
+unexpected files. Neither job rebuilds or downloads a package by name.
 
 The build backend `hatchling` is pinned to an exact version in `pyproject.toml`. This prevents the build environment from resolving a different compatible version on every run. `uv build --no-sources` prevents local `tool.uv.sources` overrides from silently entering a releasable build.
 
@@ -116,7 +137,7 @@ Review additional deployment environments separately.
 
 The SBOM uses a pinned `cyclonedx-bom` version to generate CycloneDX JSON. The generator executes as a separate `uv tool`, not as a `cli-agent` runtime dependency.
 
-It uses the runtime environment previously created with `uv sync --frozen`, describing the actually resolved Python packages for the Windows / Python 3.11 reference environment, not merely version ranges from `pyproject.toml`.
+It uses the runtime environment created with `uv sync --frozen --no-install-project` and populated with the exact candidate wheel using `uv pip install --no-deps`, describing the actually resolved Python packages for the Windows / Python 3.11 reference environment, not merely version ranges from `pyproject.toml`.
 
 Filename:
 
@@ -132,7 +153,7 @@ The build also creates:
 dist/SHA256SUMS.txt
 ```
 
-Checksums cover wheel, source distribution and SBOM.
+Checksums cover wheel, source distribution, distribution identity and SBOM.
 
 ## Artifact location
 
@@ -144,11 +165,18 @@ Actions
   -> Artifacts
 ```
 
-The artifact name includes the commit SHA:
+The artifact names include the commit SHA:
 
 ```text
+cli-agent-distributions-<commit-sha>
+wheel-trust-contracts-<platform>-<commit-sha>
 cli-agent-package-<commit-sha>
 ```
+
+The first is the single build, the second is platform-specific contract
+evidence, and the third is the full-run release package including SBOM.
+Immutable artifact IDs, not names, select the build and approved package
+in downstream jobs.
 
 Retention is currently 30 days. An Actions artifact is therefore neither a permanent release nor a Python package repository.
 
@@ -159,7 +187,7 @@ create a GitHub Release. Valid new release tags now trigger PyPI publishing.
 
 ## Tag-driven PyPI publishing
 
-The PyPI distribution is `shuewe-cli-agent`; the product name, five console
+The PyPI distribution is `shuewe-cli-agent`; the product name, six console
 script names and Python import package `cli_agent` remain unchanged.
 
 Use [scripts/bump_version.py](../scripts/bump_version.py) to synchronize
@@ -219,9 +247,11 @@ or reuse release tags. For a failed release, rerun the original workflow
 after resolving external configuration issues; code changes require a new
 version and a new tag.
 
-Publishing uses the same-run wheel and sdist and requires successful tests,
-the full compatibility matrix, dependency audits, consolidated security
-evidence and provenance. The PyPI job uses `uv publish --trusted-publishing always`
+Publishing uses the exact same-run tested wheel and accompanying sdist.
+It requires both platform wheel contract jobs, the full compatibility
+matrix, dependency audits, consolidated identity-checked security evidence
+and provenance. The source distribution is hash-bound to the build, not a
+claim of separately tested source installations. The PyPI job uses `uv publish --trusted-publishing always`
 with fixed production PyPI URLs. The GitHub environment `package-publish`
 and job-scoped `id-token: write` authorize short-lived OIDC authentication.
 No permanent upload token, username/password or configurable upload URL
@@ -275,12 +305,12 @@ The overall deployment strategy is documented in [deployment.md](deployment.md).
 
 ```text
 Git tag
-  -> Tests
-  -> Wheel + sdist
-  -> CycloneDX SBOM
-  -> Checksums
-  -> Vulnerability scan / approval
-  -> Publish to Python Package Index
+  -> Single wheel + sdist build
+  -> Windows/Linux installed-wheel contracts + full tests
+  -> Verify same distributions, CycloneDX SBOM and checksums
+  -> Dependency scans + consolidated identity-checked security evidence
+  -> Attest approved immutable package
+  -> Publish exact wheel + sdist to Python Package Index
   -> optional GitHub Release / permanent evidence assets
   -> optional organization-specific MSI / software package
 ```
@@ -289,4 +319,4 @@ Git tag
 
 See [security audit evidence](security-audit.md) for the deterministic Windows/Linux security test job (including optimized Python), mandatory Bandit static security gate (zero unresolved findings), redacted Gitleaks scan, pinned action references, consolidated same-run evidence bundle and main-branch artifact attestations. Package publishing requires successful evidence and provenance jobs in addition to the existing gates. The report is not an independent audit; optional Chroma and Docker evidence remain separate.
 
-The Python 3.12–3.14 compatibility matrix runs for PRs, main-branch runs and release-tag runs. A deliberate skip on a non-main branch push or dispatch is recorded as not required for that ref; it is not accepted on PR, main or release-tag runs.
+The Python 3.12–3.14 compatibility matrix runs for PRs targeting main, main pushes, release-tag runs and manual full audit runs. Sub-PRs use the compact tier, which still requires both installed-wheel contract jobs. Skipped jobs never count as complete full release evidence.
