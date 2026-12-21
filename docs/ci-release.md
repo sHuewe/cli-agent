@@ -5,8 +5,22 @@ The GitHub Actions pipeline tests `cli-agent` and, after a successful test matri
 ## Test matrix
 
 The [Tests workflow](../.github/workflows/tests.yml) runs on Windows and
-Ubuntu with Python 3.11. Pull requests also run compatibility jobs on both
-platforms with Python 3.12–3.14. Before tests, CI verifies that `uv.lock` is
+Ubuntu with Python 3.11. Sub-PRs targeting branches other than `main`
+run the full base suite with the 85% coverage threshold, installed-wheel
+trust-boundary contracts, optional Chroma contracts, a focused optimized
+Python security check, dependency audits, Bandit and Gitleaks on their
+existing reference platforms. Pushes to feature and release branches do
+not independently rerun these workflows; PR updates cancel superseded PR runs.
+
+PRs targeting `main`, pushes to `main`, release tags (`v*`) and manual
+Tests workflow runs additionally execute the complete Python 3.12–3.14
+compatibility matrix on both platforms, separate subprocess/branch coverage,
+extended normal and optimized adversarial tests, package/SBOM builds and
+consolidated security evidence. A sub-PR's green checks are **not** release
+evidence. The full gate is required before the release PR is merged and again
+for publication, and no skipped full-audit jobs are accepted for publication.
+A manual workflow run can obtain full evidence on the current release branch
+at any time. Before tests, CI verifies that `uv.lock` is
 up to date and synchronizes the locked test environment:
 
 ```text
@@ -20,9 +34,8 @@ parallel data files. They upload raw coverage data, JSON, XML and a Markdown
 security-module report. The aggregate job combines both platforms' data
 for the same commit using source path aliases; it reports the union rather
 than an average. Reports distinguish pure line and branch coverage.
-The original gates are deliberately unchanged while validating the new
-measurement. The audit jobs include platform-specific source even on the
-other OS; abruptly killed processes may not flush coverage data, and
+The coverage threshold and full release gates are unchanged. The audit jobs
+include platform-specific source even on the other OS; abruptly killed processes may not flush coverage data, and
 custom interpreters without coverage installed may remain unmeasured.
 No production environment allowlists are relaxed to collect coverage.
 
@@ -43,7 +56,7 @@ replace the existing security, integration or quality evaluation suites.
 
 ## Package build
 
-After the test matrix passes, the Windows job `Build distributions and SBOM`:
+In a full CI run, after the base test matrix passes, the Windows job `Build distributions and SBOM`:
 
 1. Checks `uv.lock` again.
 2. Creates a runtime environment without development extras via `uv sync --frozen`.

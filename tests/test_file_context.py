@@ -530,3 +530,94 @@ def test_context_snapshot_bounds_file_preview(tmp_path: Path) -> None:
     assert state["content_chars"] == len(content)
     assert len(state["content"]) < len(content)
     assert "truncated" in state["content"]
+
+
+@pytest.mark.parametrize("name", ["file.txt:secret", "NUL.txt", "name.", "name ", " leading"])
+@pytest.mark.parametrize("absolute", [True, False])
+def test_direct_file_paths_reject_nonportable_names_before_resolution(tmp_path, name, absolute):
+    path = (tmp_path / name) if absolute else Path(name)
+    for prepare in (prepare_context_file, prepare_prompt_file):
+        with pytest.raises(ValueError, match="non-portable|reserved"):
+            prepare(tmp_path, path)
+    with pytest.raises(ValueError, match="non-portable|reserved"):
+        prepare_output_target(tmp_path, path, overwrite=False)
+
+
+def test_case_sensitive_windows_containment_for_direct_paths(monkeypatch):
+    from pathlib import PureWindowsPath
+    root = PureWindowsPath("C:/parent/Workspace")
+    outside = PureWindowsPath("C:/parent/workspace/secret.txt")
+
+    class Root(PureWindowsPath):
+        def expanduser(self):
+            return self
+
+        def resolve(self, **kwargs):
+            return root
+
+    class Candidate(PureWindowsPath):
+        def resolve(self, **kwargs):
+            return outside
+
+    # WindowsPath.relative_to would accept this distinct NTFS sibling.
+    assert outside.relative_to(root) == PureWindowsPath("secret.txt")
+    monkeypatch.setattr(file_context_module, "_lexical_workspace_candidate",
+                        lambda *args: Candidate(outside))
+    with pytest.raises(ValueError, match="innerhalb des Workspace"):
+        file_context_module._resolve_workspace_path(
+            Root(root), outside, must_exist=True, purpose="Context",
+        )
+
+
+@pytest.mark.parametrize("kind", ["context", "prompt", "output"])
+def test_direct_file_descriptor_detects_replacement(tmp_path, monkeypatch, kind):
+    path = tmp_path / "doc.txt"
+    path.write_text("original", encoding="utf-8")
+    substitute = tmp_path / "replacement.txt"
+    substitute.write_text("unexpected", encoding="utf-8")
+    original_read = file_context_module.read_bounded_regular_file
+
+    def swap(root, relative, **kwargs):
+        substitute.replace(path)
+        return original_read(root, relative, **kwargs)
+
+    monkeypatch.setattr(file_context_module, "read_bounded_regular_file", swap)
+    with pytest.raises(ValueError, match="replaced"):
+        if kind == "output":
+            file_context_module.read_existing_output_text(tmp_path, path, max_bytes=1024)
+        else:
+            (prepare_context_file if kind == "context" else prepare_prompt_file)(tmp_path, path)
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_prepared_output_rejects_parent_redirection(tmp_path, overwrite):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    parent = workspace / "reports"
+    parent.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if overwrite:
+        (parent / "report.md").write_text("inside", encoding="utf-8")
+    target = prepare_output_target(workspace, parent / "report.md", overwrite=overwrite)
+    parent.rename(workspace / "old-reports")
+    try:
+        parent.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlink creation unavailable")
+    (outside / "report.md").write_text("outside", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="sicher geschrieben"):
+        target.write_text("must not escape")
+    assert (outside / "report.md").read_text(encoding="utf-8") == "outside"
+    assert list(outside.iterdir()) == [outside / "report.md"]
+
+
+def test_empty_context_after_exact_aggregate_budget_is_accepted(tmp_path, monkeypatch):
+    monkeypatch.setattr(file_context_module, "MAX_LLM_CONTEXT_TOTAL_BYTES", 4)
+    (tmp_path / "one.txt").write_text("1234", encoding="utf-8")
+    (tmp_path / "empty.txt").touch()
+    contexts, _, _ = prepare_file_options(
+        tmp_path, context_files=(Path("one.txt"), Path("empty.txt")),
+        prompt_file=None, output=None, overwrite_output=False,
+    )
+    assert [context.input_bytes for context in contexts] == [4, 0]

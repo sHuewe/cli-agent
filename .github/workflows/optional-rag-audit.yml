@@ -4,11 +4,17 @@ name: Optional Chroma RAG dependency audit
 # Findings are reported without waiver; incomplete or failed scans fail CI.
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: optional-rag-audit-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   optional-rag-audit:

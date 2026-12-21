@@ -17,7 +17,7 @@ from cli_agent.models.model import log_model_call_diagnostics
 from cli_agent.runtime.agent_loop import _assign_tool_call_ids
 from cli_agent.runtime.skills import ACTIVATE_SKILL, SKILL_TOOL_NAMES
 from cli_agent.security.mcp_limits import await_mcp_operation
-from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments
+from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments_async
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.security.audit import record_security_event
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
@@ -218,7 +218,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
         except ValueError:
             record_security_event(agent, "tool_rejected", "invalid_arguments")
             raise
-        error = validate_mcp_tool_arguments(
+        error = await validate_mcp_tool_arguments_async(
             tool_name=name, schema=offered[name]["function"]["parameters"], arguments=args,
         )
         if error is not None:

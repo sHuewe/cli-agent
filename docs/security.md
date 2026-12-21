@@ -168,6 +168,13 @@ External MCP tools require explicit interactive approval by default. Permanent a
 
 Interactive users may approve an exact exposed tool for the running process with `[s]`. Trusted automation can preapprove exact names via repeatable `--approve-tool <exposed_name>`. No wildcard or `approve-all` is provided. Preapproval replaces only interactive confirmation, not server activation, admin rules, network, workspace or sensitive-path restrictions. Noninteractive execution without appropriate preapproval fails closed. Unknown tools, invalid JSON arguments and disabled-server tools are rejected before execution.
 
+Metadata and input-schema validation remains process-isolated. Async discovery,
+planning, dispatch and direct SDK calls await a single process-wide admitted
+validation outside the event loop. Waiting for admission has a bounded timeout;
+the existing worker startup and validation timeouts still apply. Cancellation
+discards the validation result, prevents further dispatch by the cancelled
+caller, and does not release admission until the worker request actually ends.
+
 After approval and asynchronous tool-start callbacks, the dispatcher rechecks
 tool enablement, server enablement and the exact live MCP route immediately before
 sending the call. A revoked or replaced route fails closed; an already sent effect
@@ -255,11 +262,21 @@ filesystems. The supported/tested target platforms remain Linux and Windows.
 
 ### Sensitive output destinations
 
-Although `--output` is explicitly user-chosen rather than model-controlled, it must follow the same sensitive-path categories as mutating workspace operations. `.env`, `.git`, `.cli-agent`, key/credential files and logs cannot be written even with `--overwrite-output`. Checks occur before agent/model construction. A necessary sensitive target name can still be created by an explicit manual move/rename outside the agent.
+Although `--output` is explicitly user-chosen rather than model-controlled, it must follow the same sensitive-path categories as mutating workspace operations. `.env`, `.git`, `.cli-agent`, key/credential files and logs cannot be written even with `--overwrite-output`. Checks occur before agent/model construction and again before creation or atomic
+replacement of the prepared canonical target, including AI metadata. This rejects
+observed path redirection but does not guarantee isolation from hostile concurrent
+host mutation between the check and the OS write. A necessary sensitive target name can still be created by an explicit manual move/rename outside the agent.
 
 ### Explicit prompt/context file size limits
 
-`--context-file` and `--prompt-file` are read with a hard but generous **256 MiB per-file** binary limit before UTF-8 decoding. This is a local memory/DoS ceiling, **not** a promise of model capacity. The agent does not query the configured model's context size for this check; if the assembled prompt exceeds model capacity, the endpoint remains authoritative and its error is forwarded.
+Explicit local prompt, context, output and output-checkpoint paths use exact
+canonical containment (including on case-sensitive NTFS) and reject non-portable
+Windows alias/device/stream names before resolution. User-selected absolute
+paths resolving inside the workspace remain supported. Prompt/context reads
+and existing output reads use the common bounded verified descriptor reader,
+including regular-file, identity and hardlink checks. `--context-file` and
+`--prompt-file` are read with a hard but generous **256 MiB per-file** binary
+limit before UTF-8 decoding; all selected context files share a 256 MiB budget. This is a local memory/DoS ceiling, **not** a promise of model capacity. The agent does not query the configured model's context size for this check; if the assembled prompt exceeds model capacity, the endpoint remains authoritative and its error is forwarded.
 
 ### Local runtime path leakage
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from contextlib import ExitStack
 from pathlib import Path, PurePath, PureWindowsPath
+from typing import Callable
 
 
 # Restrict agent-selected names to a portable filesystem namespace. In
@@ -178,6 +180,10 @@ def _windows_open_pinned_file(root: Path, relative_parts: tuple[str, ...], stack
         raise
 
 
+class FileReadLimitExceeded(ValueError):
+    """A verified regular file exceeds its configured byte budget."""
+
+
 def read_bounded_regular_file(
     root: Path,
     relative: str,
@@ -185,6 +191,39 @@ def read_bounded_regular_file(
     max_bytes: int,
     expected_identity: tuple[int, int] | None = None,
 ) -> bytes:
+    """Read a workspace-relative regular file via a bounded verified descriptor."""
+    chunks: list[bytes] = []
+    _consume_bounded_regular_file(
+        root, relative, max_bytes=max_bytes,
+        expected_identity=expected_identity, consume=chunks.append,
+    )
+    return b"".join(chunks)
+
+
+def hash_bounded_regular_file(
+    root: Path,
+    relative: str,
+    *,
+    max_bytes: int,
+    expected_identity: tuple[int, int] | None = None,
+) -> str:
+    """Hash a bounded verified regular file without materializing its contents."""
+    digest = hashlib.sha256()
+    _consume_bounded_regular_file(
+        root, relative, max_bytes=max_bytes,
+        expected_identity=expected_identity, consume=digest.update,
+    )
+    return digest.hexdigest()
+
+
+def _consume_bounded_regular_file(
+    root: Path,
+    relative: str,
+    *,
+    max_bytes: int,
+    expected_identity: tuple[int, int] | None,
+    consume: Callable[[bytes], None],
+) -> None:
     """Read a workspace-relative regular file via a bounded verified descriptor.
 
     POSIX opens every directory component relative to an already-open parent
@@ -202,7 +241,7 @@ def read_bounded_regular_file(
         or PureWindowsPath(relative).anchor
         or not Path(relative).parts
         or any(part in {".", "..", ""} for part in Path(relative).parts)
-        or max_bytes < 1
+        or max_bytes < 0
     ):
         raise ValueError("Invalid secure file path or read limit.")
     try:
@@ -239,19 +278,17 @@ def read_bounded_regular_file(
         ) != expected_identity:
             raise ValueError("The file was replaced while being opened.")
         if opened.st_size > max_bytes:
-            raise ValueError(f"File size {opened.st_size} bytes exceeds the configured read limit of {max_bytes} bytes.")
+            raise FileReadLimitExceeded(f"File size {opened.st_size} bytes exceeds the configured read limit of {max_bytes} bytes.")
         # Windows ancestors and the final file are pinned in the same stack;
         # checking the pathname again would reintroduce a race.
 
         # Bound total bytes even when file size grows between fstat and read.
-        chunks: list[bytes] = []
         remaining = max_bytes + 1
         while remaining > 0:
             block = os.read(file_fd, min(65536, remaining))
             if not block:
                 break
-            chunks.append(block)
+            consume(block)
             remaining -= len(block)
         if remaining == 0:
-            raise ValueError("File exceeds the configured read limit.")
-        return b"".join(chunks)
+            raise FileReadLimitExceeded("File exceeds the configured read limit.")

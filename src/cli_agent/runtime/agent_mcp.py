@@ -34,7 +34,7 @@ from cli_agent.security.mcp_limits import (
     MCP_LIST_TOOLS_TIMEOUT_SECONDS,
     await_mcp_operation,
 )
-from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata
+from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata_async
 from cli_agent.security.network_policy import validate_http_url
 from cli_agent.security.tls import create_tls_context
 from cli_agent.platform.workspace_access import (
@@ -261,7 +261,7 @@ class McpLifecycleMixin:
                 timeout_seconds=MCP_LIST_TOOLS_TIMEOUT_SECONDS,
                 operation=f"MCP-Server {server_config.name!r}: list_tools",
             )
-            validate_mcp_server_metadata(
+            await validate_mcp_server_metadata_async(
                 server_name=server_config.name,
                 instructions=instructions,
                 tools=list(listed.tools),
@@ -352,7 +352,7 @@ class McpLifecycleMixin:
                 timeout_seconds=MCP_LIST_TOOLS_TIMEOUT_SECONDS,
                 operation=f"MCP-Server {server_config.name!r}: list_tools",
             )
-            validate_mcp_server_metadata(
+            await validate_mcp_server_metadata_async(
                 server_name=server_config.name,
                 instructions=instructions,
                 tools=list(listed.tools),
@@ -392,6 +392,10 @@ class McpLifecycleMixin:
                     ),
                 )
             else:
+                from cli_agent.context.knowledge_vector import (
+                    VectorKnowledgeSession, db_path, source_root,
+                )
+
                 root = source_root(
                     config,
                     okf_root=self._okf_options.repository if self._okf_options else None,

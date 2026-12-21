@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -10,6 +10,15 @@ on:
 permissions:
   contents: read
 
+# Superseded PR runs should not consume another set of runners. Never
+# coalesce main, release tag or manually requested evidence runs.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Every PR keeps the base suite and trust-boundary checks on both platforms.
+# Full audit/compatibility evidence is required before merge to main, on
+# main/tag pushes, and on explicitly requested runs.
 jobs:
   release-check:
     name: Validate release tag and stable release ancestry
@@ -71,6 +80,9 @@ jobs:
           --cov-report=term-missing
           --cov-fail-under=85
 
+      - name: Check optimized Python security invariants for sub-PRs
+        if: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' }}
+        run: uv run --frozen --extra dev --extra telemetry python -O -m pytest tests/test_optimized_security.py -q
 
   wheel-trust-contracts:
     name: Built wheel trust-boundary contracts / ${{ matrix.os }}
@@ -142,6 +154,7 @@ jobs:
 
   branch-coverage:
     name: Audit coverage / ${{ matrix.os }}
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -263,7 +276,7 @@ jobs:
 
   compatibility-test:
     name: Compatibility / ${{ matrix.os }} / Python ${{ matrix.python-version }}
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -311,6 +324,7 @@ jobs:
 
   package:
     name: Build distributions and SBOM
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
     needs: test
     runs-on: windows-latest
 
@@ -421,6 +435,7 @@ jobs:
 
   adversarial-security:
     name: Adversarial security regression / ${{ matrix.os }}
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -505,7 +520,7 @@ jobs:
 
   security-evidence:
     name: Consolidated security evidence
-    if: always()
+    if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
     needs: [test, compatibility-test, coverage-summary, dependency-audit, adversarial-security, static-security, secret-security, package]
     runs-on: ubuntu-latest
     steps:
