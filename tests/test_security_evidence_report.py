@@ -57,7 +57,10 @@ def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path, m
     needs["compatibility-test"]["result"] = "skipped"
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/feature/example")
-    assert module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     assert not module.build_report(tmp_path, sha, needs, "1.1.0")["complete"]
     monkeypatch.setenv("GITHUB_REF", "refs/tags/v1.1.0")

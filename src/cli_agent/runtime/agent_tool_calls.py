@@ -34,7 +34,7 @@ from cli_agent.security.mcp_limits import (
     await_mcp_operation,
     enforce_mcp_tool_result_limit,
 )
-from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments
+from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments_async
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.security.mcp_result_artifacts import ArtifactError, ONLY_METADATA_TO_LLM_KEY
 from cli_agent.state.message_visibility import (
@@ -329,7 +329,7 @@ async def process_tool_calls(
             raise RuntimeError(
                 f"No registered input schema is available for MCP tool {exposed_name!r}."
             )
-        validation_error = validate_mcp_tool_arguments(
+        validation_error = await validate_mcp_tool_arguments_async(
             tool_name=str(exposed_name),
             schema=input_schema,
             arguments=arguments,

@@ -564,3 +564,51 @@ def test_adversarial_schema_and_disabled_server_reject_before_approval(capsys):
     records = [json.loads(line) for line in output.splitlines()
                if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
     assert [r["outcome"] for r in records] == ["schema_rejected", "disabled", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_schema_validation_never_approves_or_dispatches(monkeypatch):
+    from cli_agent.security import mcp_schema_guard
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def hold_validation(**kwargs):
+        entered.set()
+        try:
+            assert release.wait(5)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(mcp_schema_guard, "validate_mcp_tool_arguments", hold_validation)
+    agent = ToolAgent()
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    calls = [_tool_call("external__read", {})]
+    assistant = {"role": "assistant", "content": "", "tool_calls": calls}
+    task = asyncio.create_task(process_tool_calls(
+        agent,
+        assistant_message=assistant, messages=[assistant], tool_calls=calls,
+        routes={"external__read": (session, "read", config)},
+        enabled_server_names={"external"}, max_tool_calls=10,
+        phase="main", knowledge_state=None, max_concept_reads=None, calls=0,
+        knowledge_selection_only_mode=False, transient_rejections=[],
+    ))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert agent.approvals == [] and session.calls == []
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        async with asyncio.timeout(3):
+            while not finished.is_set():
+                await asyncio.sleep(.01)
+    assert agent.approvals == [] and session.calls == []

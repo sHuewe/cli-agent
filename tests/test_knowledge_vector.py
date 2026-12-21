@@ -371,3 +371,41 @@ async def test_okf_read_limit_is_bound_to_index_metadata(tmp_path, monkeypatch):
         VectorKnowledgeSession(config, root=root, path=index, network=NetworkConfig(), okf_max_read_bytes=2048)
     with pytest.raises(ValueError, match="neu indexieren"):
         await update_index(config, root=root, path=index, network=NetworkConfig(), okf_max_read_bytes=2048)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [True, False])
+async def test_sqlite_hybrid_starts_with_agent_and_routes_real_retrieval(tmp_path, monkeypatch, required):
+    """The actual agent startup must not silently lose SQLite retrieval."""
+    from cli_agent.context.knowledge_vector import EmbeddingProvider
+    from cli_agent.runtime.agent import CliAgent
+    from cli_agent.settings.config import OkfConfig
+
+    root = tmp_path / "okf"
+    root.mkdir()
+    (root / "index.md").write_text("# Knowledge\n[Service](service.md)", encoding="utf-8")
+    (root / "service.md").write_text(
+        "---\ntype: concept\ntitle: Service\n---\n# Service\nInformation", encoding="utf-8",
+    )
+    config = VectorKnowledgeConfig(mode="okf", database="index.sqlite", required=required)
+
+    async def embed(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(EmbeddingProvider, "embed", embed)
+    assert await build_index(config, root=root, path=tmp_path / config.database, network=NetworkConfig()) == 1
+    agent = CliAgent(
+        tmp_path, object(), (),
+        config_file=tmp_path / "config.toml", sdk_configless=True,
+        okf=OkfConfig(repository=str(root)), knowledge_vector=config,
+    )
+    async with agent:
+        assert agent._knowledge_session is not None
+        assert isinstance(agent._vector_session, VectorKnowledgeSession)
+        assert any(t["function"]["name"] == "vector__knowledge_search" for t in agent._knowledge_tools)
+        session, tool, runtime = agent._knowledge_routes["vector__knowledge_search"]
+        assert runtime.built_in and session is agent._vector_session
+        result = await session.call_tool(tool, {"query": "service"})
+        assert not result.isError
+        assert [x["path"] for x in result.structuredContent["entries"]] == ["service.md"]
+    assert agent._vector_session is None
