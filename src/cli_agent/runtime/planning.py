@@ -163,10 +163,13 @@ def _parse_plan(content: Any) -> dict[str, Any] | None:
         raise ValueError("Planning response requires exactly the plan field.")
     if data["plan"] is None:
         return None
+    # Preserve the product's exact diagnostics and constraints, then apply the
+    # shared typed SDK contract rather than trusting a parsed dict.
     plan = EvidenceState._validate_plan(data["plan"])
     if any(step["status"] != "pending" for step in plan["steps"]):
         raise ValueError("All preparation plan steps must be pending.")
-    return plan
+    from cli_agent.native.phase_contracts import PlanningOutput
+    return PlanningOutput.model_validate({"plan": plan}).plan.model_dump()
 
 
 async def _emit(agent: Any, kind: str, payload: dict[str, Any], *, model: bool = False) -> None:
@@ -264,7 +267,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
         await _emit(agent, "tool_finished", {"call_id": call_id, "tool": name, "status": status})
 
 
-async def run_planning(agent: Any, prompt: str) -> PlanningResult:
+async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> PlanningResult:
     """Run a bounded read-only loop; never fall back to broad initial retrieval."""
     result = PlanningResult()
     run = {
@@ -356,12 +359,50 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
                 return output
 
         preparation = PreparationPhase()
-        native = AgentFactory(ProjectedModel(preparation)).create(
-            instructions="", deps_type=object, toolsets=[ProductToolset(preparation)],
-            retries=2, end_strategy="exhaustive", max_tool_concurrency=1)
-        native.output_validator(preparation.validate)
-        await native.run("Prepare the authorized task.",
-                         usage_limits=UsageLimits(request_limit=budget + 3))
+        from cli_agent.native.phase_agents import replacement, run_replacement
+        if phase_runner is not None or replacement(agent, "planning") is not None:
+            from cli_agent.native.runtime import DeferredProductToolset
+            from pydantic_ai.capabilities import HandleDeferredToolCalls
+            from cli_agent.native.deferred import resolve_effect_batch
+
+            async def resolve(ctx, requests):
+                if requests.approvals:
+                    raise RuntimeError("Unexpected foreign approval request.")
+                offered = {t["function"]["name"]: t for t in preparation.get_tools()}
+                if (len(requests.calls) + run["tool_calls"] > budget
+                        or any(c.tool_name not in offered for c in requests.calls)):
+                    raise RuntimeError("SDK planning call exceeds scope or budget.")
+                calls = [{"id": c.tool_call_id, "type": "function", "function": {
+                    "name": c.tool_name, "arguments": copy.deepcopy(c.args),
+                }} for c in requests.calls]
+                message = {"role": "assistant", "content": "", "tool_calls": calls}
+                original_ids = [c["id"] for c in calls]
+                _assign_tool_call_ids(message, messages)
+                if original_ids != [c["id"] for c in calls]:
+                    raise RuntimeError("SDK planning reused a tool call ID.")
+                messages.append(message)
+                run["tool_calls"] += len(calls)
+                preparation.pending = {c["id"]: (c, offered) for c in calls}
+                return await resolve_effect_batch(requests,
+                    accepted={c["id"]: c["function"]["name"] for c in calls}, rejected={},
+                    execute=preparation.execute)
+
+            messages[0]["content"] = await _planning_system_prompt(agent, preparation.get_tools())
+            if phase_runner is not None:
+                output = await phase_runner(preparation, resolve, messages, budget)
+            else:
+                output = await run_replacement(agent, "planning", messages, request_limit=budget + 3,
+                    tool_limit=budget, toolsets=[DeferredProductToolset(preparation)],
+                    capabilities=[HandleDeferredToolCalls(resolve)])
+            result.plan = _parse_plan(output)
+            messages.append({"role": "assistant", "content": output})
+        else:
+            native = AgentFactory(ProjectedModel(preparation)).create(
+                instructions="", deps_type=object, toolsets=[ProductToolset(preparation)],
+                retries=2, end_strategy="exhaustive", max_tool_concurrency=1)
+            native.output_validator(preparation.validate)
+            await native.run("Prepare the authorized task.",
+                             usage_limits=UsageLimits(request_limit=budget + 3))
     except Exception as exc:
         result.status = "failed"
         run["error_type"] = type(exc).__name__

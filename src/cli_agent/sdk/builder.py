@@ -3,7 +3,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pydantic_ai import Agent as NativeAgent
+    from cli_agent.sdk.phases import (PlanningDependencies, PlanningOutput, KnowledgeDependencies, KnowledgeOutput, MainDependencies, ImageExtractionDependencies, EvidenceValidationDependencies, EvidenceValidationOutput, SubAgentDependencies, SubAgentOutput)
 
 from cli_agent.settings.admin_config import (
     AdminConfig, McpPolicy, WebPolicy, load_admin_config,
@@ -150,6 +154,7 @@ class AgentBuilder:
         self._run_options: dict[str, Any] = {}
         self._event_callback = None
         self._python_tools = []
+        self._phase_agents: dict[str, Any] = {}
         self._knowledge_trace_include_content: bool | None = None
         self._system_prompt_override: str | None = None
         self._tool_trace_include_arguments = False
@@ -330,6 +335,36 @@ class AgentBuilder:
         self._knowledge_trace_include_content = include_content
         return self
 
+    def _with_phase_agent(self, phase: str, agent: Any) -> AgentBuilder:
+        from cli_agent.native.phase_agents import check_replacement
+        check_replacement(phase, agent)
+        self._phase_agents[phase] = agent
+        return self
+
+    def with_planning_agent(self, agent: NativeAgent[PlanningDependencies, PlanningOutput]) -> AgentBuilder:
+        """Use a trusted native planning agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("planning", agent)
+
+    def with_knowledge_agent(self, agent: NativeAgent[KnowledgeDependencies, KnowledgeOutput]) -> AgentBuilder:
+        """Use a trusted native knowledge agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("knowledge", agent)
+
+    def with_main_agent(self, agent: NativeAgent[MainDependencies, str]) -> AgentBuilder:
+        """Use a trusted native main agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("main", agent)
+
+    def with_image_extraction_agent(self, agent: NativeAgent[ImageExtractionDependencies, str]) -> AgentBuilder:
+        """Use a trusted native image_extraction agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("image_extraction", agent)
+
+    def with_evidence_validation_agent(self, agent: NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]) -> AgentBuilder:
+        """Use a trusted native evidence_validation agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("evidence_validation", agent)
+
+    def with_sub_agent(self, agent: NativeAgent[SubAgentDependencies, SubAgentOutput]) -> AgentBuilder:
+        """Use a trusted native sub agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("sub", agent)
+
     def build_deepeval_target(
         self, *, include_knowledge_content: bool = True,
     ) -> "DeepEvalTarget":
@@ -348,6 +383,7 @@ class AgentBuilder:
         snapshot = copy(self)
         snapshot._run_options = dict(self._run_options)
         snapshot._python_tools = list(self._python_tools)
+        snapshot._phase_agents = dict(self._phase_agents)
         snapshot.with_knowledge_trace(include_content=include_knowledge_content)
         return DeepEvalTarget(snapshot.build)
 
@@ -365,4 +401,5 @@ class AgentBuilder:
             system_prompt_override=self._system_prompt_override,
             tool_trace_include_arguments=self._tool_trace_include_arguments,
             tool_trace_redact_keys=self._tool_trace_redact_keys,
+            phase_agents=dict(self._phase_agents),
         )

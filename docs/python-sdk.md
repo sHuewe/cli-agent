@@ -858,3 +858,164 @@ result = await agent.ask("What does this error mean?", images=[image])
 ```
 
 The caller supplies image bytes explicitly; no workspace tool or separate approval is needed for this user input. PNG/JPEG, four images per message, 4 MiB per image and 8 MiB per message are supported. New attachments run a tool-free `image_extraction` phase before Planning and Main. The resulting text is retained as a reference source, not a verified evidence. Original images are kept separately in a bounded 8 MiB session archive and sent only for initial extraction, targeted re-extraction (up to three per turn), or validation of image-linked evidence. Reset clears both. With `vision.enabled = false`, attachments are rejected and `analyze_image` and `agent__request_image_extraction` are unavailable. The Vision model inherits the effective main configuration unless overridden; the main model can be text-only. See [OS MCP Vision](mcp-os.md#optional-image-analysis-vision).
+
+## Native phase agents (experimental SDK-only extension)
+
+The six fixed phase entry points expose **actual `pydantic_ai.Agent` objects**.
+Planning, Knowledge, Main and Sub return a fresh session-bound native agent by
+default. Its constructor registers a native dynamic external toolset and a
+native capability. The model, trusted instructions, and the per-phase tool
+scope come from the configured cli-agent. The SDK worker owns the live MCP
+sessions and remains exclusively reserved while the native graph runs.
+There is no second agent loop hidden behind the returned agent.
+
+Obtain the definitions before or after entering the SDK, but run tool-bearing
+ones only while the SDK is started. Tools are resolved from the current policy,
+servers and skills at run time, so disabling a server changes the next run's
+catalog even when reusing the same native Agent object. The caller does not
+have to pass product toolsets to `run()`.
+
+```python
+from cli_agent.sdk import AgentBuilder
+from cli_agent.sdk.phases import KnowledgeDependencies, KnowledgeOutput
+
+async with (AgentBuilder()
+            .with_admin_config(path="admin.toml")
+            .with_project_config(path="config.toml")
+            .build()) as sdk:
+    knowledge = sdk.get_knowledge_agent()
+    deps = KnowledgeDependencies()
+    result = await knowledge.run("How does the AuthManager work?", deps=deps)
+    assert isinstance(result.output, KnowledgeOutput)
+    # The verified selection, assembled from the real OKF / Chroma backend.
+    print(result.output)
+    print(deps.retrieved)
+    # Standard Pydantic AI interfaces for graph inspection:
+    print(knowledge.toolsets)
+    print(result.all_messages())
+```
+
+Knowledge requires an active configured backend. It executes the normal
+host-initiated index/search preflight, then exposes the authorized follow-up
+tools; selection is checked against the fresh host source registry.
+Planning exposes only read-only preparation tools and may invoke Knowledge.
+Main exposes the configured working tools with the original approval, schema,
+workspace, source-registration and tool-budget broker.
+Sub uses the normal delegated scope (no further sub-runs, no coordinator plan,
+no implicitly delegated skills or findings; requires enabled sub-runs).
+Image extraction and evidence validation are intentionally tool-free and can
+run detached, using explicit native inputs.
+
+Standalone native runs use their own `message_history` and fresh task state
+rather than the SDK chat transcript or its evidence ledger. A native run is
+not an `ask()` call: it does not automatically invoke all preceding phases,
+install a plan in Main, or persist the native history in the SDK. Supply a
+validated plan or selected Knowledge as explicit native history when composing
+phases. SDK session permissions, approvals, active skills and artifact storage
+are shared, and completed effects (such as authorized file writes) are real.
+Concurrent runs and SDK operations are serialized; do not reenter the same
+SDK from a native run or its callbacks. Tool-bearing runs require a nonempty
+text prompt. Closing the SDK ends the session-bound access.
+
+Use `get_*_agent(detached=True)` when only the configured model, phase
+instructions and typed contracts are desired (for example to attach your own
+backends or to substitute a phase in a different SDK). It omits the native
+session toolset and lifecycle capability. The SDK does not expose raw MCP
+connections. For individually reusable tools see the
+[native toolset factories](native-builtin-toolsets.md).
+
+| Getter | Builder override | Native result type |
+| --- | --- | --- |
+| `get_planning_agent()` | `with_planning_agent(agent)` | `PlanningOutput` |
+| `get_knowledge_agent()` | `with_knowledge_agent(agent)` | `KnowledgeOutput` |
+| `get_main_agent()` | `with_main_agent(agent)` | `str` |
+| `get_image_extraction_agent()` | `with_image_extraction_agent(agent)` | `str` |
+| `get_evidence_validation_agent()` | `with_evidence_validation_agent(agent)` | `EvidenceValidationOutput` |
+| `get_sub_agent()` | `with_sub_agent(agent)` | `SubAgentOutput` |
+
+Types are exported from `cli_agent.sdk.phases`. Use the matching
+`*Dependencies` type (or a native agent with no declared dependencies).
+`PlanningOutput.plan` is nullable; when present it contains the existing
+`goal` and pending `steps`. The structured outputs are native Pydantic schemas;
+models must support the selected native output mode. The managed default
+runtime still accepts its existing JSON-text wire protocol for compatibility.
+Image extraction and Main use plain text. Image extraction getter requires
+explicitly enabled Vision and uses the resolved Vision model.
+
+`KnowledgeOutput` selects opaque **host-issued tokens**, not free-text
+assertions or purported verified documents. `selected_okf_tokens` is the
+historical name used by both OKF and Chroma. Pass a fresh
+`KnowledgeDependencies()` to receive the host-assembled retrieval payload in
+`deps.retrieved` (it can be empty on a negative selection).
+For a standalone sub-run, `SubAgentDependencies.evidences` exposes the
+selected, source-linked findings from the temporary ledger. Detached Knowledge
+use still requires the backend's starting context and native search/read tools
+and a host-populated `known_tokens` registry. Neither dependency set is itself
+proof of provenance.
+
+The exported native graph uses Pydantic AI's own history and usage handling.
+It shares the product preparation, scope and effect broker with the managed
+runtime but does not reproduce its per-request transcript projection,
+compaction, all retry/fallback behavior, or SDK `AgentResult` event stream.
+The native result and caller-owned history can contain source data. Treat
+embedding code, custom native tools, provider overrides and additional
+capabilities as trusted Python extensions; they are outside product policy.
+
+### Replace a phase in a managed SDK run
+
+```python
+from pydantic_ai import Agent as NativeAgent
+from cli_agent.sdk.phases import PlanningDependencies, PlanningOutput
+
+replacement = NativeAgent(
+    "openai:your-local-model",  # configure this trusted extension's provider
+    instructions="Return a practical short plan with pending steps.",
+    deps_type=PlanningDependencies,
+    output_type=PlanningOutput,
+)
+
+async with (AgentBuilder()
+            .with_project_config(planning_enabled=True)
+            .with_planning_agent(replacement)
+            .build()) as sdk:
+    answer = await sdk.ask("Inspect the project")
+```
+
+A supplied agent must use the exact phase output type and compatible dependency
+type. It is intentionally retained by reference (the builder snapshots the
+mapping, not the mutable native agent). Getters return the supplied override
+when present. A session-bound export cannot be substituted into another managed
+phase; use a detached definition instead, so that the target runtime alone
+supplies managed effects. Do not mutate it or run it concurrently while it is used by a
+managed SDK run. A setter does not enable a disabled phase or configure a
+missing Knowledge backend. It replaces that phase only when the normal product
+orchestration invokes it, including Knowledge reentry and delegated runs.
+
+Handoffs are normal native `message_history`, including the scoped user/task
+messages, validated planning handoff and retrieved reference data. Do not
+forward the entire planning graph's tool-call transcript to Main. The product
+retains ownership of persistent dialogue, plan installation, source and
+artifact registration, and independently validates replacement outputs.
+
+A managed replacement receives the dynamically offered product toolset through
+native deferred calls (except the isolated tool-free phases). Tool calls through
+that set are routed through product scope, budget, argument validation and
+applicable approval checks. It is **not** authorized to resolve arbitrary foreign
+native approval requests. Custom tool calls supplied by the replacement itself
+are not product tool calls. The experimental replacement path uses native
+history during that run, rather than the standard managed graph's per-model-call
+history projection/compaction; its own tools, provider, logging, cancellation and
+usage remain the extension host's responsibility. The SDK reports bounded phase
+lifecycle events and available native response usage; not all external provider
+activity is observable.
+
+**Security boundary:** `with_*_agent()` is a trusted Python extension API,
+comparable to installing code in the host process. Foreign agents can access
+host resources, use another provider, register their own tools, transmit
+sensitive data, enable instrumentation, or bypass product approvals through
+such independent effects. Passing a compatible schema is not a security review.
+Replacing the grounding verifier also changes who assesses support. Do not use
+arbitrary foreign agents in a deployment that relies on the standard product's
+security guarantees. Overrides are SDK-only, never loaded from project or admin
+TOML; metadata-only security audit records identify active overrides. Plain SDK
+runs without any overrides keep the existing managed graphs and policy paths.

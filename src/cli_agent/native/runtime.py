@@ -319,6 +319,12 @@ class ProductPhase:
             for assistant, call, result in self.rejections:
                 agent._discard_rejected_tool_call(messages, assistant, call, result)
             self.rejections.clear()
+        return self.admit_response(message, tools)
+
+    def admit_response(self, message, tools):
+        """Apply product batch reservation before executing native effects."""
+        agent, phase, messages = self.agent, self.phase, self.messages
+        evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
         if not isinstance(message, dict) or message.get("role") != "assistant":
             raise ValueError("Invalid assistant response")
         reserved = self.reserved_tool_call_ids | set(getattr(evidence, "tool_results", {}))
@@ -469,7 +475,98 @@ class ProductPhase:
             raise ModelRetry(str(error))
         return json.dumps(selection, ensure_ascii=False)
 
+    async def resolve_native(self, ctx, requests):
+        """Shared native external-effect path for SDK overrides and exports."""
+        if requests.approvals:
+            raise RuntimeError("Foreign approval requests cannot be approved by cli-agent.")
+        offered = self.get_tools()
+        names = {t["function"]["name"] for t in offered}
+        if any(c.tool_name not in names for c in requests.calls):
+            raise RuntimeError("Unexpected external tool in SDK phase agent.")
+        ids = [c.tool_call_id for c in requests.calls]
+        message = {"role": "assistant", "content": "", "tool_calls": [
+            {"id": c.tool_call_id, "type": "function", "function": {"name": c.tool_name, "arguments": copy.deepcopy(c.args)}}
+            for c in requests.calls
+        ]}
+        self.admit_response(message, offered)
+        if ids != [c["id"] for c in message["tool_calls"]]:
+            raise RuntimeError("SDK phase agent reused a product tool call ID.")
+        results = await self.resolve_deferred(ctx, requests)
+        for assistant, call, result in self.rejections:
+            self.agent._discard_rejected_tool_call(self.messages, assistant, call, result)
+        self.rejections.clear()
+        return results
+
+    def native_tokens(self):
+        if self.phase == "knowledge":
+            return set(self.knowledge_state.concepts)
+        if self.phase == "sub":
+            evidence = getattr(self.agent, "_evidence_state", None)
+            return set(getattr(evidence, "evidences", {})) - set(getattr(evidence, "_sub_run_inherited_ids", ()))
+        return set()
+
+    def validate_native(self, output):
+        if self.phase == "knowledge":
+            _, error = _validate_knowledge_selection(output.model_dump_json(), self.knowledge_state)
+            if error:
+                raise ModelRetry(error)
+        elif self.phase == "sub":
+            from cli_agent.state.sub_runs import validate_sub_result
+            try:
+                validate_sub_result(output.model_dump_json(), self.native_tokens())
+            except ValueError as exc:
+                raise ModelRetry(str(exc)) from exc
+        return output
+
+    async def run_override(self):
+        from cli_agent.native.phase_agents import run_replacement
+        from cli_agent.native.phase_contracts import KnowledgeDependencies, SubAgentDependencies
+        deps = KnowledgeDependencies() if self.phase == "knowledge" else SubAgentDependencies() if self.phase == "sub" else None
+        evidence = getattr(self.agent, "_evidence_state", None)
+        if deps is not None:
+            tokens = deps.known_tokens if self.phase == "knowledge" else deps.new_evidence_ids
+            tokens.update(self.native_tokens())
+
+        async def resolve(ctx, requests):
+            results = await self.resolve_native(ctx, requests)
+            if deps is not None:
+                tokens.update(self.native_tokens())
+            return results
+
+        if evidence is not None and self.phase in {"main", "sub"}:
+            evidence.sync_evidence_sources()
+            visible = evidence.project(self.messages)
+        else:
+            visible = messages_for_model(self.messages)
+        from pydantic_ai.capabilities import AbstractCapability
+        runner = self
+
+        class ValidateProductOutput(AbstractCapability):
+            async def after_output_validate(self, ctx, *, output_context, output):
+                return runner.validate_native(output)
+
+        output = await run_replacement(
+            self.agent, self.phase, visible, deps=deps,
+            request_limit=max(3, self.max_tool_calls + 8), tool_limit=self.max_tool_calls,
+            toolsets=[DeferredProductToolset(self)],
+            capabilities=[HandleDeferredToolCalls(resolve), ValidateProductOutput()],
+        )
+        if self.phase == "knowledge":
+            # The product registry (not the supplied dependency object) is
+            # authoritative. An unknown or malformed selection fails closed.
+            output = self.validate(output)
+        self.messages.append({"role": "assistant", "content": output})
+        return output
+
     async def run(self):
+        from cli_agent.native.phase_agents import replacement
+        if replacement(self.agent, self.phase) is not None:
+            try:
+                return await self.run_override()
+            except PhaseFinished as exc:
+                return str(exc)
+            finally:
+                self.agent._dump_context(self.messages, phase=self.phase)
         native = AgentFactory(ProjectedModel(self)).create(
             instructions="", deps_type=object, toolsets=[DeferredProductToolset(self)],
             capabilities=[HandleDeferredToolCalls(self.resolve_deferred)],

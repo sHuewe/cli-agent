@@ -240,6 +240,7 @@ def validate_sub_result(answer: str, available: set[str]) -> dict[str, Any]:
 async def execute_sub_run(
     agent: Any, args: dict[str, Any], *,
     coordinator_messages: list[dict[str, Any]] | None = None,
+    phase_runner=None,
 ) -> dict[str, Any]:
     if not getattr(agent, "_sub_run_enabled", True) or getattr(agent, "_evidence_state", None) is None:
         raise ValueError("Sub-runs are disabled or require working memory.")
@@ -484,7 +485,7 @@ async def execute_sub_run(
             "max_tool_calls": MAX_SUB_RUN_TOOLS, "phase": "sub",
             "run_state": run_state, "reserved_tool_call_ids": reserved_tool_call_ids,
         }
-        answer = await run_model_loop(agent, **loop_kwargs)
+        answer = await (phase_runner(**loop_kwargs) if phase_runner is not None else run_model_loop(agent, **loop_kwargs))
         # Use the same bounded response-format retry budget as the main agent.
         # Crucially, keep both messages and run_state: completed analysis and
         # tool-call limits must not be reset for a formatting correction.
@@ -495,6 +496,8 @@ async def execute_sub_run(
                 )
                 break
             except (ValueError, TypeError) as exc:
+                if phase_runner is not None:
+                    raise ValueError("Invalid standalone sub-run result.") from exc
                 if attempt == MAX_RESPONSE_FORMAT_REPAIRS:
                     raise ValueError(
                         "Sub-run failed even after "
