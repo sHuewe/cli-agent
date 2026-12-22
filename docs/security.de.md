@@ -316,7 +316,7 @@ gerendert. Die UI lädt keine externen Skripte, Styles, Fonts oder sonstigen
 Ressourcen. CSP, `frame-ancestors 'none'`, `X-Content-Type-Options`,
 `Referrer-Policy` und eine restriktive Permissions-Policy reduzieren die
 Browser-Angriffsfläche zusätzlich. Die Web-Dependencies werden nur über das
-Extra `cli-agent[web]` installiert.
+Extra `shuewe-cli-agent[web]` installiert.
 
 ### Dependency- und Regression-Risiko
 

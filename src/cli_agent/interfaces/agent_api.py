@@ -278,6 +278,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             system_prompt=project_system_prompt,
             evidence_enabled=config.agent.evidence_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,
+            evidence_validation_enabled=config.agent.evidence_validation_enabled,
             config_file=config_file,
             network=admin.network,
             web_providers=admin.web.providers,
