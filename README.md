@@ -348,8 +348,7 @@ markup, including an inline SVG. The existing CSP blocks external images,
 so use inline markup or a CSS-designed icon.
 
 The JavaScript still relies on certain DOM elements being present exactly
-once, even if a control is hidden. Rendered pages are validated before
-serving. The normal Content-Security-Policy is preserved, so arbitrary
+once, even if a control is hidden. Project templates are rendered once at startup in a disposable worker with a wall-clock deadline and bounded generated output, then validated and served from an immutable snapshot. The deadline is not a hard OS memory quota for all intermediate template evaluation. The normal Content-Security-Policy is preserved, so arbitrary
 inline scripts and styles are not permitted. These project templates are
 trusted local application configuration, not a safe way to render
 untrusted user/LLM-controlled template source.

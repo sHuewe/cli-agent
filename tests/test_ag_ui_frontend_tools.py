@@ -1230,3 +1230,46 @@ async def test_malformed_frontend_arguments_are_rejected_without_handoff():
 def test_frontend_cannot_shadow_internal_names_without_discovery(name):
     with pytest.raises(ValueError, match="colliding"):
         normalize_frontend_tools([definition(name)], server_names=set())
+
+
+def test_frontend_size_and_structure_checked_before_schema_worker(monkeypatch):
+    from cli_agent.security import mcp_schema_guard
+    def no_validation(*args, **kwargs):
+        pytest.fail('over-budget definition reached schema validation')
+    monkeypatch.setattr(mcp_schema_guard, 'check_draft202012_schemas', no_validation)
+    deep = {}
+    for _ in range(60):
+        deep = {'nested': deep}
+    for schema in ({'x': 'z' * 66000}, deep, {'x': [0] * 5000}):
+        with pytest.raises(ValueError, match='too large|structure limit'):
+            normalize_frontend_tools([{'name': 'safe', 'description': 'demo', 'parameters': schema}], server_names=set())
+
+
+@pytest.mark.asyncio
+async def test_frontend_schema_wait_does_not_block_health_or_create_thread(monkeypatch):
+    import asyncio
+    import httpx
+    from cli_agent.security import mcp_schema_guard
+    from cli_agent.interfaces.agent_api import AgentApiService, create_app
+    started, release = asyncio.Event(), asyncio.Event()
+    async def slow_validation(schemas):
+        started.set()
+        await release.wait()
+        raise RuntimeError('over budget')
+    monkeypatch.setattr(mcp_schema_guard, 'check_draft202012_schemas_async', slow_validation)
+    def no_agent(_session):
+        pytest.fail('Invalid schema must not create an agent')
+    service = AgentApiService(no_agent)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service)), base_url='http://127.0.0.1:9191') as client:
+        headers = {'Authorization': 'Bearer ' + service.token, 'Accept': 'text/event-stream'}
+        pending = asyncio.create_task(client.post('/ag-ui', headers=headers, json={
+            'threadId': 'budget', 'runId': 'run', 'messages': [{'id': 'u', 'role': 'user', 'content': 'Hi'}], 'tools': [definition()],
+        }))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            result = await asyncio.wait_for(client.get('/health', headers=headers), 1)
+            assert result.status_code == 200
+            assert not service.sessions
+        finally:
+            release.set()
+        assert (await pending).status_code == 400

@@ -165,6 +165,16 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         if "text/event-stream" not in accept and "*/*" not in accept:
             return error(406, "Accept: text/event-stream erforderlich.")
 
+        from cli_agent.interfaces.ag_ui_frontend_tools import (
+            normalize_frontend_tools_async, checked_frontend_results, history_for_model,
+        )
+        # Bounded async validation before session lookup/lease checks. No new
+        # suspension point between the live lease/name checks and submission.
+        try:
+            frontend_tools = await normalize_frontend_tools_async(incoming.tools)
+        except ValueError as exc:
+            return error(400, str(exc))
+
         browser = (
             ui is not None and request.headers.get("x-cli-agent-browser") == "1"
         )
@@ -197,10 +207,6 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         ) >= MAX_CONCURRENT_BROWSER_RUNS:
             return error(429, "At most four concurrent Web UI runs are allowed.")
 
-        from cli_agent.interfaces.ag_ui_frontend_tools import (
-            normalize_frontend_tools, checked_frontend_results,
-            history_for_model,
-        )
         # normalize_frontend_tools independently reserves product namespaces.
         # Also retain all discovered MCP identities, including disconnected ones.
         reserved_names = set(getattr(session.agent, "_tool_routes", {}))
@@ -209,12 +215,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             reserved_names.update(
                 item["name"] for item in session.agent.tool_states_snapshot()
             )
-        try:
-            frontend_tools = normalize_frontend_tools(
-                incoming.tools, server_names=reserved_names
-            )
-        except ValueError as exc:
-            return error(400, str(exc))
+        if reserved_names.intersection(frontend_tools):
+            return error(400, "Duplicate or MCP-colliding tool name.")
 
         # Only user/assistant and correlated tool messages enter the model's
         # history. System/developer messages cannot modify local policy.

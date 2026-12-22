@@ -646,6 +646,25 @@ async def validate_mcp_tool_arguments_async(
     )
 
 
+def check_draft202012_schemas(schemas: list[dict[str, Any]]) -> None:
+    """Check generic frontend schemas with the existing isolated worker."""
+    if schemas:
+        _run_worker(
+            {"operation": "check_draft202012_schemas", "schemas": schemas},
+            timeout_seconds=MCP_SCHEMA_METADATA_TIMEOUT_SECONDS,
+            operation="Frontend tool JSON Schema validation",
+        )
+
+
+async def check_draft202012_schemas_async(schemas: list[dict[str, Any]]) -> None:
+    if schemas:
+        await _validate_async(
+            partial(check_draft202012_schemas, schemas),
+            timeout_seconds=MCP_SCHEMA_METADATA_TIMEOUT_SECONDS,
+            operation="Frontend tool schema validation admission",
+        )
+
+
 def _canonical_schema_text(schema: dict[str, Any]) -> str:
     return json.dumps(
         schema,
@@ -698,6 +717,15 @@ def _handle_request(request: Any) -> dict[str, Any]:
             if not isinstance(tool_name, str) or not isinstance(schema, dict):
                 raise RuntimeError("Invalid JSON Schema worker request.")
             _worker_schema_validator(schema, tool_name=tool_name)
+        return {"ok": True}
+
+    if operation == "check_draft202012_schemas":
+        from jsonschema import Draft202012Validator
+        schemas = request.get("schemas")
+        if not isinstance(schemas, list) or any(not isinstance(schema, dict) for schema in schemas):
+            raise RuntimeError("Invalid frontend schema request.")
+        for schema in schemas:
+            Draft202012Validator.check_schema(schema)
         return {"ok": True}
 
     if operation == "validate_arguments":

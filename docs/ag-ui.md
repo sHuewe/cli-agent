@@ -97,6 +97,11 @@ requirement.
 Supported: HTTP/SSE, assistant text messages, MCP/backend tool lifecycle,
 context input, thread continuity, human approval interrupts and resumes.
 
+Frontend tool definitions have byte, node, depth and count limits checked
+before schema validation. JSON Schema checks run in a deadline-bounded
+process, with bounded asynchronous admission rather than in the HTTP event
+loop. Invalid or over-budget definitions fail before creating a thread.
+
 Supported frontend tools: The client advertises validated tools in
 `RunAgentInput.tools`. The model may invoke them, the server emits
 `TOOL_CALL_START` / `TOOL_CALL_ARGS` / `TOOL_CALL_END` and completes the run
