@@ -36,17 +36,21 @@ class PhaseLease:
 
     async def wait(self, future):
         # If startup, the session, or the worker dies, no command may hang.
-        assert self.task is not None
-        await asyncio.wait((future, self.task), return_when=asyncio.FIRST_COMPLETED)
+        task = self.task
+        if task is None:
+            raise RuntimeError("The phase worker has not been started.")
+        await asyncio.wait((future, task), return_when=asyncio.FIRST_COMPLETED)
         if future.done():
             return future.result()
-        await self.task
+        await task
         raise RuntimeError(f"No active {self.phase} phase. Check the SDK configuration.")
 
     async def call(self, operation, value=None):
-        assert self.task is not None
-        if self.task.done():
-            await self.task
+        task = self.task
+        if task is None:
+            raise RuntimeError("The phase worker has not been started.")
+        if task.done():
+            await task
             raise RuntimeError("The phase worker is no longer active.")
         future = asyncio.get_running_loop().create_future()
         self.commands.put_nowait((operation, value, future))

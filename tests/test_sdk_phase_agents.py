@@ -94,3 +94,15 @@ def test_session_bound_phase_definitions_are_native_but_not_managed_overrides():
         if tool_bearing:
             with pytest.raises(TypeError, match='Session-bound'):
                 getattr(builder, f'with_{phase}_agent')(native)
+
+
+async def test_phase_lease_rejects_unstarted_worker():
+    from cli_agent.sdk.session_phases import PhaseLease
+
+    lease = PhaseLease("main", "test")
+    with pytest.raises(RuntimeError, match="worker has not been started"):
+        await lease.wait(lease.ready)
+    with pytest.raises(RuntimeError, match="worker has not been started"):
+        await lease.call("tools")
+    assert lease.commands.empty()
+    assert not lease.ready.done()
