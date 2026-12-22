@@ -503,9 +503,10 @@ async def test_agui_rejects_frontend_tools_shadowing_internal_tools(internal_too
             )
             assert response.status_code == 400
             assert "MCP-colliding tool name" in response.text
-            assert len(agents) == 1
-            assert agents[0].history == []
-            assert not next(iter(service.sessions.values()))._busy
+            # Product-reserved tool names are rejected during preflight,
+            # before starting a session or MCP worker.
+            assert agents == []
+            assert not service.sessions
     finally:
         await service.shutdown()
 
