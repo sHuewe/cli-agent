@@ -688,6 +688,24 @@ def test_jinja_rejects_broken_javascript_structure(template):
 
 
 
+
+def test_project_template_output_budget():
+    from cli_agent.settings.config import UiConfig
+    project = '{% extends "cli_agent/index.html" %}{% block footer %}{{ "x" * 600000 }}{% endblock %}'
+    with pytest.raises(ValueError, match='UI template'):
+        web_ui.render_index_html(UiConfig(), project_template=project)
+
+
+def test_project_template_wall_clock_budget(monkeypatch):
+    from cli_agent.settings.config import UiConfig
+    from cli_agent.interfaces import ui_templates
+    monkeypatch.setattr(ui_templates, 'UI_RENDER_TIMEOUT_SECONDS', 0.1)
+    project = '{% extends "cli_agent/index.html" %}{% block footer %}{% for a in range(100000) %}{% for b in range(100000) %}{% set n = a + b %}{% endfor %}{% endfor %}{% endblock %}'
+    with pytest.raises(ValueError, match='time budget'):
+        web_ui.render_index_html(UiConfig(), project_template=project)
+
+
+
 def test_built_in_ui_has_modern_styles_and_theme_links():
     from importlib.resources import files
     from cli_agent.settings.config import UiConfig

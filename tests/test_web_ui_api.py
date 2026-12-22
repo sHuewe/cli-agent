@@ -1349,3 +1349,27 @@ async def test_ui_system_prompt_override_is_project_opt_in_and_session_local(ena
             assert third.system_prompt_snapshot()["overridden"] is False
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_browser_index_renders_only_once(monkeypatch):
+    from cli_agent.interfaces import web_ui
+    calls = []
+    original = web_ui.render_index_html
+    def counted(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(web_ui, 'render_index_html', counted)
+    service = AgentApiService(BrowserAgent)
+    session = await service.create()
+    ui = {'token': 'browser-secret', 'session_id': session.id, 'registry': BrowserSessionRegistry(service, session.id), 'origin': 'http://127.0.0.1:9191', 'info': {}}
+    try:
+        app = create_app(service, ui=ui)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:9191') as client:
+            first = await client.get('/')
+            second = await client.get('/')
+            assert first.status_code == second.status_code == 200
+            assert first.text == second.text
+        assert len(calls) == 1
+    finally:
+        await service.shutdown()

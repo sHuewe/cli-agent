@@ -71,7 +71,7 @@ async def run_web_ui_via_api(
         workspace, getattr(getattr(config, "ui", None), "template", None),
     )
     # Validate custom layouts before entering the API server.
-    render_index_html(getattr(config, "ui", None), project_template=project_template)
+    rendered_ui = render_index_html(getattr(config, "ui", None), project_template=project_template)
     from cli_agent.settings.project_config import read_project_ui_stylesheets
     project_stylesheets = read_project_ui_stylesheets(
         workspace, getattr(getattr(config, "ui", None), "stylesheets", ()),
@@ -174,7 +174,7 @@ async def run_web_ui_via_api(
             "origin": origin,
             "session_id": session.id,
             "ui_config": getattr(config, "ui", None),
-            "ui_template": project_template,
+            "rendered_ui": rendered_ui,
             "ui_stylesheets": project_stylesheets,
             "ui_icon_asset": project_icon,
             "info": {
