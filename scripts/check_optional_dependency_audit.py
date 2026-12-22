@@ -1,10 +1,10 @@
-"""Distinguish a complete advisory audit with findings from scanner failure."""
+"""Validate exact installed dependency coverage for required and advisory audits."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -20,25 +20,25 @@ def _package_key(item: Any) -> tuple[str, str]:
     return re.sub(r"[-_.]+", "-", name).lower(), version
 
 
-def validate_report(inventory: Any, report: Any, status: int) -> dict[str, int]:
-    if status not in (0, 1):
-        raise ValueError("Unexpected scanner exit status")
+def validate_scan(inventory: Any, report: Any) -> dict[str, int]:
     if not isinstance(inventory, list) or not inventory:
         raise ValueError("Missing dependency inventory")
     expected = {_package_key(item) for item in inventory}
-    if len(expected) != len(inventory):
+    if len({name for name, _ in expected}) != len(inventory):
         raise ValueError("Duplicate inventory entries")
     if not isinstance(report, dict) or not isinstance(report.get("dependencies"), list):
         raise ValueError("Missing audit dependency results")
     seen: set[tuple[str, str]] = set()
+    seen_names: set[str] = set()
     findings: dict[str, int] = {}
     for item in report["dependencies"]:
         if not isinstance(item, dict) or "skip_reason" in item:
             raise ValueError("Scanner skipped or returned an invalid package")
         key = _package_key(item)
-        if key in seen:
+        if key[0] in seen_names:
             raise ValueError("Duplicate audit results")
         seen.add(key)
+        seen_names.add(key[0])
         vulns = item.get("vulns")
         if not isinstance(vulns, list) or any(
             not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]
@@ -49,18 +49,36 @@ def validate_report(inventory: Any, report: Any, status: int) -> dict[str, int]:
             findings[key[0]] = findings.get(key[0], 0) + len(vulns)
     if seen != expected:
         raise ValueError("Audit does not cover the exact installed dependency inventory")
+    return findings
+
+
+def validate_report(inventory: Any, report: Any, status: int) -> dict[str, int]:
+    if status not in (0, 1):
+        raise ValueError("Unexpected scanner exit status")
+    findings = validate_scan(inventory, report)
     if status != int(bool(findings)):
         raise ValueError("Scanner exit status does not match the audit results")
     return findings
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("inventory", type=Path)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("status", type=int)
+    parser.add_argument("--require-clean", action="store_true")
+    args = parser.parse_args()
     try:
-        inventory = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
-        report = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8-sig"))
-        findings = validate_report(inventory, report, int(sys.argv[3]))
-    except (OSError, ValueError, IndexError) as exc:
-        raise SystemExit(f"Optional dependency audit failed: {exc}") from exc
+        inventory = json.loads(args.inventory.read_text(encoding="utf-8-sig"))
+        report = json.loads(args.report.read_text(encoding="utf-8-sig"))
+        findings = validate_report(inventory, report, args.status)
+        if args.require_clean and findings:
+            raise ValueError("Required dependency audit has unresolved findings")
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Dependency audit failed: {exc}") from exc
+    if args.require_clean:
+        print(f"Required dependency audit: complete clean scan of {len(inventory)} packages.")
+        return
     total = sum(findings.values())
     if total:
         print(f"::warning title=Optional Chroma RAG audit::{total} findings in {len(findings)} packages. Outside core baseline; not approved or waived.")

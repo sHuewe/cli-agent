@@ -10,10 +10,19 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from check_optional_dependency_audit import validate_scan
 from release_artifacts import (
     CHECKSUM_FILE, CONTRACT_FILE, IDENTITY_FILE, INVENTORY_FILE, JUNIT_FILE, RUNTIME_FILE,
     verify_artifact_id, verify_candidate, verify_contract, verify_package,
 )
+
+AUDIT_PYTHON_VERSIONS = ("3.11", "3.12", "3.13", "3.14")
+AUDIT_PROFILES = ("core", "web", "telemetry")
+
+
+def dependency_audit_directory(os_name: str, python_version: str, profile: str, sha: str) -> str:
+    return f"dependency-audit-{os_name}-py{python_version}-{profile}-{sha}"
+
 
 REQUIRED_JOBS = (
     "test", "compatibility-test", "coverage-summary", "dependency-audit",
@@ -44,11 +53,10 @@ def expected_files(sha: str) -> list[str]:
             f"wheel-trust-contracts-{os_name}-{sha}/{INVENTORY_FILE}",
             f"wheel-trust-contracts-{os_name}-{sha}/{RUNTIME_FILE}",
         ]
-        for profile in ("core", "web", "telemetry"):
-            paths += [
-                f"dependency-audit-{os_name}-{profile}-{sha}/pip-audit.json",
-                f"dependency-audit-{os_name}-{profile}-{sha}/dependencies.json",
-            ]
+        for python_version in AUDIT_PYTHON_VERSIONS:
+            for profile in AUDIT_PROFILES:
+                directory = dependency_audit_directory(os_name, python_version, profile, sha)
+                paths += [f"{directory}/pip-audit.json", f"{directory}/dependencies.json"]
     return paths
 
 
@@ -129,12 +137,10 @@ def build_report(
         return value
 
     def dependencies(path):
-        report = json.loads(path.read_text(encoding="utf-8"))
-        entries = report["dependencies"]
-        if not isinstance(entries, list) or not entries:
-            raise ValueError("Empty dependency report")
-        return {"packages": len(entries),
-                "vulnerabilities": sum(len(entry["vulns"]) for entry in entries)}
+        inventory = json.loads(path.with_name("dependencies.json").read_text(encoding="utf-8-sig"))
+        report = json.loads(path.read_text(encoding="utf-8-sig"))
+        findings = validate_scan(inventory, report)
+        return {"packages": len(inventory), "vulnerabilities": sum(findings.values())}
 
     def bandit(path):
         report = json.loads(path.read_text(encoding="utf-8"))
@@ -189,13 +195,15 @@ def build_report(
             f"adversarial-security-{os_name}-{sha}/adversarial.xml", junit)
         summaries["optimized_security"][os_name] = read(
             f"adversarial-security-{os_name}-{sha}/optimized.xml", junit)
-        for profile in ("core", "web", "telemetry"):
-            key = f"{os_name}/{profile}"
-            path = f"dependency-audit-{os_name}-{profile}-{sha}/pip-audit.json"
-            summary = read(path, dependencies)
-            summaries["dependency_audit"][key] = summary
-            if summary is not None and summary["vulnerabilities"]:
-                invalid.append(path)
+        for python_version in AUDIT_PYTHON_VERSIONS:
+            for profile in AUDIT_PROFILES:
+                key = f"{os_name}/Python {python_version}/{profile}"
+                directory = dependency_audit_directory(os_name, python_version, profile, sha)
+                path = f"{directory}/pip-audit.json"
+                summary = read(path, dependencies)
+                summaries["dependency_audit"][key] = summary
+                if summary is not None and summary["vulnerabilities"]:
+                    invalid.append(path)
     bandit_path = f"static-security-{sha}/bandit.json"
     bandit_findings = read(bandit_path, bandit)
     if bandit_findings:
@@ -251,7 +259,7 @@ def render(report: dict) -> str:
         f"- Linux test and image evidence: {json.dumps(report['summaries']['sandbox_integration'])}",
         "", "## Scope and limitations", "",
         "- CI results for this revision, not an independent penetration test or deployment approval.",
-        "- Core/web/telemetry locked reference profiles only. Optional Chroma RAG is assessed in a separate advisory workflow; its findings are not waived.",
+        "- Core/web/telemetry locked profiles on Windows and Linux for Python 3.11–3.14; actual deployment inventories still require comparison. Optional Chroma RAG is assessed in a separate advisory workflow; its findings are not waived.",
         "- Security tests simulate hostile model/tool behavior; they do not prove semantic immunity to prompt injection.",
         "- Secret scanning is detector-based, not proof of absence of credentials.",
         "- Actual Docker tests cover the recorded Linux image, not Windows/WSL Docker or a deployed remote sandbox executor.",

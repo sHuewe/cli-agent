@@ -93,16 +93,22 @@ The build backend `hatchling` is pinned to an exact version in `pyproject.toml`.
 
 ## Dependency vulnerability assessment
 
-The `dependency-audit` matrix audits the locked Python 3.11 dependencies
-on Windows and Linux for the release-gated profiles: core, core + web,
-and core + telemetry. A separate [Optional Chroma RAG dependency audit](../.github/workflows/optional-rag-audit.yml)
+The `dependency-audit` matrix audits the locked dependencies on Windows and
+Linux for the release-gated profiles: core, core + web, and core + telemetry.
+Release sub-PRs use Python 3.11; full evidence runs (main-targeting PRs,
+main/tag pushes and manual runs) require all supported Python minors
+(3.11–3.14), including any version-dependent resolutions. Artifacts identify
+the platform, Python minor, profile and source commit. A separate [Optional Chroma RAG dependency audit](../.github/workflows/optional-rag-audit.yml)
 checks core + rag on the same reference platforms. Each job installs only the selected dependencies
 from `uv.lock`, without installing the project or its dev extra.
 `pip-audit==2.10.1` runs in a separate uv tool environment against the
 profile's site-packages, not its own dependencies. No scanner dependency
 or advisory queries are added to the installed agent.
 
-A finding or strict scanner failure fails the core release-gated jobs.
+A finding, strict scanner failure or inventory mismatch fails the core
+release-gated jobs. The consolidated gate independently compares the exact
+normalized package names and installed versions for every required matrix
+entry; missing, skipped, duplicate or unmatched packages cannot pass.
 No vulnerabilities are ignored automatically. JSON inventory and scanner output, when
 available, are uploaded even on failure. Preserve those reports with
 the release evidence. Manual package publishing requires all core,

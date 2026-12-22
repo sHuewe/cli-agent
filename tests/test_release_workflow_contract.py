@@ -112,3 +112,24 @@ def test_docker_integration_is_selective_for_sub_prs_and_required_for_full_relea
     assert "@sha256:" in workflow["jobs"]["docker"]["env"]["SANDBOX_TEST_IMAGE_REF"]
     assert all("continue-on-error" not in step for step in workflow["jobs"]["docker"]["steps"])
     assert all("uv build " not in step.get("run", "") for step in workflow["jobs"]["docker"]["steps"])
+
+def test_dependency_audit_covers_full_release_python_matrix_and_validates_profiles():
+    jobs = _jobs()
+    audit = jobs["dependency-audit"]
+    matrix = audit["strategy"]["matrix"]
+    assert set(matrix["os"]) == {"ubuntu-latest", "windows-latest"}
+    assert set(matrix["profile"]) == {"core", "web", "telemetry"}
+    assert matrix["python-version"] == (
+        "${{ fromJSON((github.event_name != 'pull_request' || github.base_ref == 'main') "
+        "&& '[\"3.11\",\"3.12\",\"3.13\",\"3.14\"]' || '[\"3.11\"]') }}"
+    )
+    setup = _steps_with(audit, "actions/setup-python")[0]
+    assert setup["with"]["python-version"] == "${{ matrix.python-version }}"
+    steps = "\n".join(step.get("run", "") for step in audit["steps"])
+    assert 'uv sync --python "$AUDIT_PYTHON" --frozen' in steps
+    assert "pip-audit --strict" in steps and "--require-clean" in steps
+    upload = _steps_with(audit, "actions/upload-artifact")[0]
+    assert upload["with"]["name"] == (
+        "dependency-audit-${{ matrix.os }}-py${{ matrix.python-version }}-${{ matrix.profile }}-${{ github.sha }}"
+    )
+    assert "dependency-audit" in _needs(jobs["security-evidence"])
