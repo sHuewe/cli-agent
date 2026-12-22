@@ -23,7 +23,7 @@ using dependencies from the migration test environment, with cli-agent source fr
 this checkout. The paths and line numbers below are **within the indicated installed
 packages** (site-packages), not within cli-agent. Re-run the source inspection when a
 relevant package changes; do not assume the line numbers or contracts survive an
-upgrade. All listed distribution versions match the release `uv.lock`, SHA256
+upgrade. All listed distribution versions matched the reviewed `uv.lock`, SHA256
 `fd4d5881d0d2cc588f93c3ff28d6e2e6c15c4b189c4f383d12fefd4199d85313`.
 Every hashed `.py` entry in the local installed `RECORD` files of the listed
 packages was read and checked against its digest; there were no mismatches or
@@ -61,6 +61,17 @@ provides the `fastmcp` module; it is not the separate MCP SDK, and `httpx2` is n
 `httpx`. The latter distinction matters: native model chat uses httpx2, while MCP
 streamable HTTP uses httpx. This is an inventory of relevant packages, not the full
 SBOM or endorsement of all their unused features.
+
+**Release follow-up (tests-dependencies F5):** the product now depends directly
+on `pydantic-ai-slim[openai,mcp]==2.82.0` plus the unchanged Harness
+`0.82.0`. The table above is historical review evidence, not the current
+installation inventory. The full `pydantic-ai` metapackage and its unused
+Anthropic, Google, evals, CLI and Logfire SDK extras are no longer required.
+The reachable Core/Harness and provider/MCP wheel versions and identities are
+unchanged; other retained dependency versions are unchanged. cli-agent's
+optional OpenTelemetry export is still supported. The final candidate's lock,
+SBOM and installed inventory (not the historical table) determine its actual
+dependency baseline.
 
 To repeat the inspection on a clean candidate environment:
 
