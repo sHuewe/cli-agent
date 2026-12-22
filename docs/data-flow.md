@@ -285,6 +285,12 @@ of a task. Configuration and existing input sources (including OKF and
 vector indexes) are covered by DFD 0/1 and the inventory; the focus here
 is data generated or retained during execution.
 
+Saved sessions also have a separate bounded `metadata.json` cache containing
+only list metadata and transcript freshness markers. Listing reads at most
+4 KiB per metadata/header read and processes at most 1,000 directory entries
+(with one extra probe for truncation); old snapshots without a cache are
+listed from their bounded metadata prefix.
+
 | Store | Data and lifetime |
 | --- | --- |
 | Agent memory | Dialogue, working context, active plan, evidence and source registry. Not automatically a saved session. |

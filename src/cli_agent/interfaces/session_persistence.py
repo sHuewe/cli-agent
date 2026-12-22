@@ -5,7 +5,9 @@ restore MCP transports, approvals, temporary tool artifacts or active runs.
 """
 from __future__ import annotations
 
+import codecs
 import copy
+import logging
 from datetime import datetime, timezone
 import json
 import os
@@ -16,6 +18,8 @@ import uuid
 from typing import Any
 
 from cli_agent.security.filesystem_security import (
+    bounded_regular_file_chunks,
+    read_bounded_regular_file,
     path_entry_is_symlink_or_reparse,
     regular_file_has_multiple_links,
 )
@@ -29,6 +33,9 @@ SCHEMA_VERSION = 1
 MAX_SNAPSHOT_BYTES = 65 * 1024 * 1024
 MAX_SAVED_SESSIONS = 200
 MAX_NAME_LENGTH = 120
+MAX_METADATA_BYTES = 4096
+MAX_DIRECTORY_ENTRIES = 1000
+logger = logging.getLogger(__name__)
 _SNAPSHOT_ID = re.compile(r"[a-f0-9]{32}\Z")
 _ARTIFACT_FIELDS = {"workspace_path", "records_path", "record_sets"}
 
@@ -102,6 +109,84 @@ def _directory(path: Path, *, create: bool = False) -> None:
         raise ValueError("Session storage must be a real directory.")
 
 
+def _list_metadata(document: dict[str, Any], snapshot_id: str) -> dict[str, str]:
+    if type(document.get("schema_version")) is not int or document["schema_version"] != SCHEMA_VERSION:
+        raise ValueError("Unsupported session snapshot schema.")
+    if document.get("id") != snapshot_id:
+        raise ValueError("Snapshot ID does not match its directory.")
+    name, saved_at = document.get("name"), document.get("saved_at")
+    if not isinstance(name, str) or not name.strip() or len(name) > MAX_NAME_LENGTH:
+        raise ValueError("Invalid saved session name.")
+    if not isinstance(saved_at, str) or len(saved_at) > 64:
+        raise ValueError("Invalid saved session timestamp.")
+    try:
+        timestamp = datetime.fromisoformat(saved_at)
+        if timestamp.utcoffset() is None:
+            raise ValueError("Missing timezone")
+        saved_at = timestamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("Invalid saved session timestamp.") from exc
+    return {"id": snapshot_id, "name": name, "saved_at": saved_at}
+
+
+def _legacy_metadata(raw: bytes) -> dict[str, Any]:
+    """Read only the four ordered leading fields emitted by the v1 writer.
+
+    The remaining transcript need not fit in the prefix and is never parsed
+    during listing. Explicit load still validates the complete snapshot.
+    """
+    prefix = codecs.getincrementaldecoder("utf-8")().decode(raw, final=False)
+    decoder = json.JSONDecoder()
+    if not prefix.startswith("{"):
+        raise ValueError("Invalid legacy session.")
+    pos = 1
+    metadata = {}
+    for expected in ("schema_version", "id", "name", "saved_at"):
+        pos += len(prefix[pos:]) - len(prefix[pos:].lstrip())
+        key, pos = decoder.raw_decode(prefix, pos)
+        pos += len(prefix[pos:]) - len(prefix[pos:].lstrip())
+        if key != expected or prefix[pos:pos + 1] != ":":
+            raise ValueError("Invalid legacy metadata.")
+        pos += 1
+        pos += len(prefix[pos:]) - len(prefix[pos:].lstrip())
+        value, pos = decoder.raw_decode(prefix, pos)
+        if expected == "schema_version":
+            if type(value) is not int:
+                raise ValueError("Invalid legacy schema.")
+        elif not isinstance(value, str):
+            raise ValueError("Invalid legacy metadata.")
+        metadata[key] = value
+        pos += len(prefix[pos:]) - len(prefix[pos:].lstrip())
+        if prefix[pos:pos + 1] != ",":
+            raise ValueError("Invalid legacy metadata.")
+        pos += 1
+    return metadata
+
+
+def _regular_snapshot_info(path: Path) -> os.stat_result:
+    if path_entry_is_symlink_or_reparse(path):
+        raise ValueError("Snapshot file must not be a link.")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Snapshot must be a single regular file.")
+    if info.st_size > MAX_SNAPSHOT_BYTES:
+        raise ValueError("Snapshot exceeds the size limit.")
+    return info
+
+
+def _atomic_private_write(path: Path, raw: bytes) -> None:
+    temp = path.parent / (".tmp-" + uuid.uuid4().hex)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 class SessionPersistence:
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.expanduser().resolve(strict=True)
@@ -122,17 +207,11 @@ class SessionPersistence:
 
     def _read(self, snapshot_id: str) -> dict[str, Any]:
         path = self._file(snapshot_id)
-        if path_entry_is_symlink_or_reparse(path):
-            raise ValueError("Snapshot file must not be a link.")
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode) or regular_file_has_multiple_links(path):
-            raise ValueError("Snapshot must be a single regular file.")
-        if info.st_size > MAX_SNAPSHOT_BYTES:
-            raise ValueError("Snapshot exceeds the size limit.")
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_SNAPSHOT_BYTES + 1)
-        if len(raw) > MAX_SNAPSHOT_BYTES:
-            raise ValueError("Snapshot exceeds the size limit.")
+        info = _regular_snapshot_info(path)
+        raw = read_bounded_regular_file(
+            self.workspace, str(path.relative_to(self.workspace)),
+            max_bytes=MAX_SNAPSHOT_BYTES, expected_identity=(info.st_dev, info.st_ino),
+        )
         try:
             document = json.loads(raw)
         except (UnicodeError, ValueError) as exc:
@@ -143,39 +222,68 @@ class SessionPersistence:
             raise ValueError("Snapshot ID does not match its directory.")
         return document
 
-    def list(self) -> list[dict[str, Any]]:
+    def _slots(self) -> tuple[list[str], bool]:
         root = self.workspace / ".cli-agent"
         if not root.exists() and not root.is_symlink():
-            return []
+            return [], False
         snapshots = self.root
         if not snapshots.exists() and not snapshots.is_symlink():
             _directory(root)
-            return []
-        entries = self._root().iterdir()
+            return [], False
+        slots = []
+        # Count every inspected directory entry, even malformed names and links.
+        with os.scandir(self._root()) as entries:
+            for index, entry in enumerate(entries):
+                if index >= MAX_DIRECTORY_ENTRIES:
+                    return slots, True
+                if _SNAPSHOT_ID.fullmatch(entry.name):
+                    slots.append(entry.name)
+        return slots, False
+
+    def _metadata(self, snapshot_id: str) -> dict[str, str]:
+        path = self._file(snapshot_id)
+        info = _regular_snapshot_info(path)
+        meta = path.with_name("metadata.json")
+        try:
+            raw = read_bounded_regular_file(
+                self.workspace, str(meta.relative_to(self.workspace)), max_bytes=MAX_METADATA_BYTES,
+            )
+        except FileNotFoundError:
+            metadata = None
+        else:
+            metadata = json.loads(raw)
+            if not isinstance(metadata, dict):
+                raise ValueError("Invalid session metadata.")
+            # A crash between atomic transcript and metadata writes can leave a
+            # stale cache. Recover from the bounded legacy prefix in that case.
+            if (metadata.get("transcript_size"), metadata.get("transcript_mtime_ns")) != (
+                info.st_size, info.st_mtime_ns
+            ):
+                metadata = None
+        if metadata is None:
+            with bounded_regular_file_chunks(
+                self.workspace, str(path.relative_to(self.workspace)),
+                max_bytes=MAX_METADATA_BYTES, prefix_only=True,
+                expected_identity=(info.st_dev, info.st_ino),
+            ) as chunks:
+                metadata = _legacy_metadata(b"".join(chunks))
+        return _list_metadata(metadata, snapshot_id)
+
+    def list(self) -> list[dict[str, Any]]:
+        slots, truncated = self._slots()
+        if truncated:
+            logger.warning("session_list_scan_limit_reached")
         results = []
-        for entry in entries:
-            if not _SNAPSHOT_ID.fullmatch(entry.name):
-                continue
-            # Reject rather than follow a malicious directory/link.
+        for snapshot_id in slots:
             try:
-                document = self._read(entry.name)
-                results.append({
-                    "id": entry.name,
-                    "name": document["name"],
-                    "saved_at": document["saved_at"],
-                })
-            except (OSError, ValueError, KeyError, TypeError):
-                # A damaged snapshot is not loadable.
+                results.append(self._metadata(snapshot_id))
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 continue
-            if len(results) >= MAX_SAVED_SESSIONS:
-                break
-        return sorted(results, key=lambda row: row["saved_at"], reverse=True)
+        return sorted(results, key=lambda row: row["saved_at"], reverse=True)[:MAX_SAVED_SESSIONS]
 
     def load(self, snapshot_id: str) -> dict[str, Any]:
         document = self._read(snapshot_id)
-        name = document.get("name")
-        if not isinstance(name, str) or not name.strip() or len(name) > MAX_NAME_LENGTH:
-            raise ValueError("Invalid saved session name.")
+        name = _list_metadata(document, snapshot_id)["name"]
         history = _conversation(document.get("history"))
         ui_history = _conversation(document.get("ui_messages"))
         agui_history = _conversation(document.get("agui_messages"), allow_ids=True)
@@ -242,7 +350,8 @@ class SessionPersistence:
             evidence = EvidenceState()
         creating_new = snapshot_id is None
         if creating_new:
-            if len(self.list()) >= MAX_SAVED_SESSIONS:
+            slots, truncated = self._slots()
+            if truncated or len(slots) >= MAX_SAVED_SESSIONS:
                 raise RuntimeError("Maximum number of saved sessions reached.")
             snapshot_id = uuid.uuid4().hex
         else:
@@ -252,7 +361,7 @@ class SessionPersistence:
             "schema_version": SCHEMA_VERSION,
             "id": snapshot_id,
             "name": name.strip(),
-            "saved_at": datetime.now(timezone.utc).isoformat(),
+            "saved_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
             "history": _conversation(agent.history),
             "ui_messages": _conversation(session.ui_messages),
             "agui_messages": _conversation(session.agui_messages, allow_ids=True),
@@ -282,20 +391,25 @@ class SessionPersistence:
                 raise ValueError("Unsafe session snapshot target.")
             if creating_new:
                 raise ValueError("Snapshot already exists.")
-        temp = path.parent / (".tmp-" + uuid.uuid4().hex)
+        meta_path = path.with_name("metadata.json")
+        if meta_path.exists() or meta_path.is_symlink():
+            # Never follow/overwrite a special file, even for an optional cache.
+            _regular_snapshot_info(meta_path)
+        _atomic_private_write(path, raw)
+        info = path.stat()
+        metadata = {key: document[key] for key in ("schema_version", "id", "name", "saved_at")}
+        metadata.update(transcript_size=info.st_size, transcript_mtime_ns=info.st_mtime_ns)
         try:
-            with temp.open("xb") as stream:
-                os.chmod(temp, 0o600)
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
+            _atomic_private_write(meta_path, json.dumps(metadata, ensure_ascii=False).encode("utf-8"))
+        except OSError:
+            # The transcript is authoritative and already atomically committed.
+            # A missing/stale cache is recoverable through the small header.
+            logger.warning("session_metadata_cache_write_failed")
         return {"id": snapshot_id, "name": document["name"], "saved_at": document["saved_at"]}
 
     def delete(self, snapshot_id: str) -> None:
         path = self._file(snapshot_id)
         self._read(snapshot_id)
         path.unlink()
+        path.with_name("metadata.json").unlink(missing_ok=True)
         path.parent.rmdir()
