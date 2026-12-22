@@ -183,7 +183,6 @@ async def _planning_chat(agent: Any, messages: list[dict[str, Any]],
     projected = messages_for_model(messages)
     run.update(messages=copy.deepcopy(projected), tools=copy.deepcopy(tools),
                model_call_count=run["model_call_count"] + 1, last_response=None)
-    agent._dump_context(messages, phase="planning")
     call_id = f"model_{uuid.uuid4().hex}"
     await _emit(agent, "model_started", {"call_id": call_id}, model=True)
     status = "error"
@@ -416,8 +415,7 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
         run.update(status=result.status, plan=copy.deepcopy(result.plan),
                    duration_ms=int((monotonic() - run["_started"]) * 1000),
                    knowledge_calls=len(result.knowledge))
-        agent._dump_context(messages, phase="planning")
-        agent._dump_value("planning_result.json", {
+        agent._trace_diagnostic("planning_result.json", {
             "status": result.status, "plan": result.plan,
             "knowledge_requests": [{"question": item["question"], "status": item.get("status")}
                                    for item in result.knowledge],

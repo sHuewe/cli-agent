@@ -27,8 +27,6 @@ MAX_SOURCE_CALLS = 1000
 # Bound token overhead in tool schemas while offering the recently completed
 # sources and already cited sources for revisions.
 MAX_SOURCE_ENUM_IDS = 96
-MAX_EVIDENCE_DEBUG_EVENTS = 200
-MAX_EVIDENCE_DEBUG_ARGUMENT_BYTES = 128_000
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 
 EVIDENCE_TOOL = {
@@ -174,9 +172,6 @@ class EvidenceState(EvidenceOperationsMixin):
         self.rejected_evidence_calls: dict[str, str] = {}
         self.pending_error: str | None = None
         # Not part of snapshot(), and never included in model-facing messages.
-        # Populated only when dump_llm_context is explicitly enabled.
-        self.debug_updates: list[dict[str, Any]] = []
-        self.debug_enabled = False
         self._live_tool_definition: dict[str, Any] | None = None
 
     def register_result(
@@ -364,33 +359,6 @@ class EvidenceState(EvidenceOperationsMixin):
             self._live_tool_definition.clear()
             self._live_tool_definition.update(schema)
 
-    def record_debug_update(
-        self, *, call_id: str, arguments: Any, status: str, error: str | None,
-    ) -> None:
-        """Store only bounded diagnostic call inputs, outside model history."""
-        if isinstance(arguments, str):
-            raw = arguments
-        else:
-            try:
-                raw = json.dumps(arguments, ensure_ascii=False, default=repr)
-            except (TypeError, ValueError):
-                raw = repr(arguments)
-        encoded = raw.encode("utf-8", errors="replace")
-        entry = {
-            "call_id": call_id, "status": status,
-            "arguments": (
-                raw if len(encoded) <= MAX_EVIDENCE_DEBUG_ARGUMENT_BYTES
-                else encoded[:MAX_EVIDENCE_DEBUG_ARGUMENT_BYTES].decode(
-                    "utf-8", errors="ignore"
-                ) + " [TRUNCATED]"
-            ),
-            "argument_bytes": len(encoded),
-            "error": error,
-        }
-        self.debug_updates.append(entry)
-        if len(self.debug_updates) > MAX_EVIDENCE_DEBUG_EVENTS:
-            del self.debug_updates[:-MAX_EVIDENCE_DEBUG_EVENTS]
-
     @staticmethod
     def _ids(value: Any, field: str) -> list[str]:
         if not isinstance(value, list) or len(value) > MAX_SOURCE_CALLS:
@@ -432,23 +400,6 @@ class EvidenceState(EvidenceOperationsMixin):
         return copy.deepcopy(value)
 
     def update(self, arguments: dict[str, Any], *, call_id: str = "") -> None:
-        if not self.debug_enabled:
-            self._apply_update(arguments)
-            return
-        try:
-            self._apply_update(arguments)
-        except (EvidenceError, TypeError, ValueError) as exc:
-            self.record_debug_update(
-                call_id=call_id, arguments=arguments, status="error",
-                error=f"{type(exc).__name__}: {exc}",
-            )
-            raise
-        else:
-            self.record_debug_update(
-                call_id=call_id, arguments=arguments, status="success", error=None,
-            )
-
-    def _apply_update(self, arguments: dict[str, Any]) -> None:
         if not isinstance(arguments, dict):
             raise EvidenceError("Evidence arguments must be a JSON object.")
         allowed = {

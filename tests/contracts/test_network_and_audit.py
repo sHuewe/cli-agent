@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from cli_agent.settings.config import LoggingConfig
+
 from .harness import call, calls, offered, serve_provider
 
 
@@ -91,7 +93,7 @@ revision = "contract-regression"
         calls(call("write_file", {"path": "denied.txt", "content": body})),
         secret_answer,
     )
-    async with contract.builder(workspace_access="write", dump_llm_context=True).build() as agent:
+    async with contract.builder(workspace_access="write", logging=LoggingConfig(debug_trace=True)).build() as agent:
         result = await agent.ask(prompt)
         assert result.answer == secret_answer
         assert any(e.type == "approval_decided" and e.status == "denied" for e in result.events)

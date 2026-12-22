@@ -107,9 +107,14 @@ accepted for migration; true entries are rejected with an explicit
 migration message rather than silently expanding selective logging into
 a full trace. Use `debug_trace = true` only after review.
 
-The existing root-level `dump_llm_context = true` remains a separate
-legacy CLI/Flow diagnostic format, but now requires the same administrative
-grant. It is still disabled for managed API/Web UI sessions; the new trace
-works there. Saved sessions, user-requested output/artifact files, Flow
-checkpoints and external telemetry are distinct features and have their
-own controls and retention requirements.
+As of v1.2.0 the root-level `dump_llm_context` feature and its separate JSON
+files have been removed. An old `false` entry remains accepted; an old
+`true` entry is rejected with a migration message. It never silently enables
+the trace. Request `[logging].debug_trace = true` explicitly with the
+administrative grant. Existing legacy files are not automatically deleted,
+read, or modified by cli-agent; remove them under your retention policy.
+Saved sessions, user-requested output/artifact files, Flow checkpoints and
+external telemetry remain distinct features and have their own controls.
+
+The SDK option `dump_file_prefix` is replaced by `trace_step`, an optional
+logical correlation label (not a path or filename).

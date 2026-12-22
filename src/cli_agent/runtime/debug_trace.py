@@ -10,7 +10,7 @@ import time
 from typing import Any
 import uuid
 
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
+from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 
 logger = logging.getLogger(__name__)
 MAX_TRACE_BYTES = 64 * 1024 * 1024
@@ -34,6 +34,61 @@ def _trace_payload(value: Any) -> Any:
     return value
 
 
+def _ensure_trace_gitignore(dump_directory: Path) -> None:
+    gitignore = dump_directory / ".gitignore"
+    if path_entry_is_symlink_or_reparse(gitignore):
+        raise RuntimeError(
+            "Debug trace refused: .cli-agent/.gitignore must not be a "
+            "symlink or reparse point."
+        )
+
+    if gitignore.exists():
+        if not gitignore.is_file():
+            raise RuntimeError(
+                "Debug trace refused: .cli-agent/.gitignore must be "
+                "a regular file."
+            )
+        try:
+            if regular_file_has_multiple_links(gitignore):
+                raise RuntimeError(
+                    "Debug trace refused: .cli-agent/.gitignore "
+                    "has multiple hardlinks."
+                )
+
+            size = gitignore.stat().st_size
+            with gitignore.open("rb") as handle:
+                if size > 8192:
+                    handle.seek(-8192, os.SEEK_END)
+                tail = handle.read()
+            last_line = tail.splitlines()[-1] if tail.splitlines() else b""
+            if last_line == b"*":
+                return
+
+            needs_newline = size > 0 and not tail.endswith((b"\n", b"\r"))
+            with gitignore.open("ab") as handle:
+                if needs_newline:
+                    handle.write(b"\n")
+                handle.write(b"*\n")
+            return
+        except OSError as exc:
+            raise RuntimeError(
+                "Debug trace could not safely "
+                "check or update .cli-agent/.gitignore."
+            ) from exc
+
+    try:
+        with gitignore.open("xb") as handle:
+            handle.write(b"*\n")
+    except FileExistsError:
+        # A concurrent creator won the race. Re-run validation so an
+        # existing permissive file is never silently accepted.
+        _ensure_trace_gitignore(dump_directory)
+    except OSError as exc:
+        raise RuntimeError(
+            "Debug trace could not create .cli-agent/.gitignore."
+        ) from exc
+
+
 class DebugTrace:
     """One exclusively created file per live agent session, with a hard size cap."""
 
@@ -47,8 +102,6 @@ class DebugTrace:
         self.stopped = False
 
     def _open(self) -> None:
-        from cli_agent.runtime.context_dumps import ContextDumpMixin
-
         parent = self.workspace / ".cli-agent"
         directory = parent / "traces"
         for folder in (parent, directory):
@@ -61,7 +114,7 @@ class DebugTrace:
             raise OSError("Unsafe trace directory")
         # No capture until ignore rules have been established. This does not
         # modify project.toml tracking or ignore unrelated workspace files.
-        ContextDumpMixin._ensure_dump_gitignore(directory)
+        _ensure_trace_gitignore(directory)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
         name = f"{stamp}_{self.session_id}.jsonl"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)

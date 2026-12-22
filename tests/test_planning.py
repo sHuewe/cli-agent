@@ -130,10 +130,8 @@ class PlanningHarness:
             knowledge["content"].append({"concept": "inputs.md", "content": "Original inputs"})
         return SimpleNamespace(structuredContent={"status": "ok", "knowledge": knowledge}, isError=False)
 
-    def _dump_context(self, messages, *, phase):
-        assert phase == "planning"
 
-    def _dump_value(self, name, value):
+    def _trace_diagnostic(self, name, value):
         self.dumps.append((name, value))
 
 

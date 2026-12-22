@@ -79,11 +79,11 @@ emits the existing SDK model lifecycle events with that phase. Accepted
 evidence tool results explicitly report successful validation. The
 authenticated Web UI's working-context selector exposes recent attempts with
 the actual source snapshots, skill knowledge, reply, status, tokens and
-duration. This works independently of disk dumps. Diagnostics are per task,
+duration. This works independently of debug recording. Diagnostics are per task,
 bounded to 64 attempts and an approximately 8 MiB serialized budget, and
-are not added to model context or saved sessions. If `dump_llm_context`
-is enabled, `evidence_validation_runs.json` contains the same diagnostics;
-it can include sensitive source data, like existing context dumps.
+are not added to model context or saved sessions. If the administratively granted debug trace is explicitly enabled, logical
+diagnostic snapshot events record the same diagnostics inside the bounded
+JSONL trace. These events can contain sensitive source data.
 
 
 Original user messages are context sources of type `user_message`. The main

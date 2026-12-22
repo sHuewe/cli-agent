@@ -122,7 +122,7 @@ Values must be TOML tables with valid skill names and JSON-compatible values
 total, 16 nested levels. No schema or extra tool is needed. Values are not
 automatically passed to scripts or sandbox files; the agent selects explicit
 arguments as needed. Do not put credentials or secrets here: data is sent to
-the model and may appear in context dumps. Existing flow checkpoints are not
+the model and may appear in explicitly enabled debug traces. Existing flow checkpoints are not
 invalidated automatically by config changes.
 
 ## Skill context files

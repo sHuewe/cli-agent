@@ -51,8 +51,8 @@ async def run_internal(calls, *, monkeypatch=None):
         logging_config=LoggingConfig(),
         _agui_frontend_tools={},
         event_callback=callback,
-        _dump_context=lambda *a, **k: None,
-        _dump_value=lambda *a, **k: None,
+
+        _trace_diagnostic=lambda *a, **k: None,
     )
     agent._append_tool_error = ConversationMixin._append_tool_error.__get__(agent)
     agent._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(agent)

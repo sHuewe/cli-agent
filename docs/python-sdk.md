@@ -138,7 +138,7 @@ Exactly these six keys are accepted:
 | `trusted_servers` | `list[TrustedMcpServer] \| tuple[TrustedMcpServer, ...]` | Trusted MCP server definitions |
 | `web_providers` | `list[WebProviderConfig] \| tuple[WebProviderConfig, ...]` | Administrator-defined web provider connections |
 | `telemetry_enabled` | `bool` | Permit local OpenTelemetry export (default `false`); project opt-in is still required |
-| `allow_debug_trace` | `bool` | Permit sensitive local debug traces and context dumps (default `false`); project opt-in is still required |
+| `allow_debug_trace` | `bool` | Permit sensitive local debug traces (default `false`); project opt-in is still required |
 
 The dataclasses `ModelCredentialRule`, `TrustedMcpServer` and
 `WebProviderConfig` come from `cli_agent.settings.admin_config`.
@@ -175,7 +175,6 @@ correspond to `ModelConfig` in `cli_agent.settings.config`.
 | `okf` | `OkfConfig \| None` | Optional OKF knowledge configuration |
 | `knowledge_vector` | `VectorKnowledgeConfig \| None` | Optional vector knowledge configuration |
 | `logging` | `LoggingConfig` | Project logging configuration; `debug_trace=True` requests a local trace if granted by the SDK admin policy |
-| `dump_llm_context` | `bool` | Request legacy local context dumps; default `False`, requires the same administrative grant |
 | `max_pdf_pages` | `int` | Maximum PDF pages; default `100` |
 
 These additional keys are accepted by `with_project_config`, but are
@@ -199,7 +198,7 @@ These additional keys are accepted by `with_project_config`, but are
 | `approval_callback` | `ApprovalCallback \| None` | Async approval function; prefer `.with_approval_callback(...)` |
 | `user_message_callback` | `Callable[[str, str \| None], Awaitable[None]] \| None` | Messages sent to the user |
 | `add_web_context` | `tuple[str, ...]` | URLs to supply as context during SDK initialization |
-| `dump_file_prefix` | `str \| None` | Diagnostic dump filename prefix |
+| `trace_step` | `str \| None` | Optional trace correlation label; not a filename |
 
 The configuration dataclasses are defined in
 `cli_agent.settings.config`. `ModelRetryPolicy` is defined in

@@ -223,14 +223,12 @@ def test_history_reset_clears_conversation_diagnostics() -> None:
     agent.history = [{"role": "user", "content": "old"}]
     agent._last_working_messages = [{"role": "user", "content": "old"}]
     agent._last_working_tools = [{"type": "function"}]
-    agent._dumped_history_json = "old"
 
     agent.reset_history()
 
     assert agent.history == []
     assert agent.working_messages_snapshot() == []
     assert agent.working_tools_snapshot() == []
-    assert agent._dumped_history_json is None
 
 
 def test_web_ui_broker_sends_mcp_user_message_event() -> None:

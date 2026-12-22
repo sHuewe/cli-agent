@@ -336,7 +336,7 @@ security-audit outcome (`blocked`), not an unsupported audit enum that interrupt
 the run. Cancelling an internal evidence validation propagates cancellation without
 a stale or fabricated tool result.
 
-### Logging, dumps and local artifacts
+### Logging, debug traces and local artifacts
 
 Application logs are written exclusively in the dedicated `logs/` directory
 under the cli-agent state directory. Global or explicitly selected user
@@ -352,7 +352,7 @@ constructing a LoggingConfig directly are responsible for selecting a trusted
 dedicated directory. These rules do not change the administrative security
 audit sink or the debug trace policy.
 
-Content recording and full context dumps are denied by default and require an explicit administrative `[logging].allow_debug_trace = true` grant plus user/project opt-in. The [local debug trace](debug-trace.md) never uses the application or security-audit sink. `.cli-agent/`, `.env*` and logs are Git-ignored; OS MCP protections deny access/mutation for these internal/sensitive artifacts. Diagnostic options intentionally remain privileged and may expose confidential data.
+Content recording is denied by default and requires an explicit administrative `[logging].allow_debug_trace = true` grant plus user/project opt-in. Legacy context dump generation has been removed; old files remain operator-managed. The [local debug trace](debug-trace.md) never uses the application or security-audit sink. `.cli-agent/`, `.env*` and logs are Git-ignored; OS MCP protections deny access/mutation for these internal/sensitive artifacts. Diagnostic options intentionally remain privileged and may expose confidential data.
 
 ### Core sandbox execution
 
@@ -541,7 +541,7 @@ Without `web_allowed_hosts`, web fetching is disabled. Retrieved context is boun
 
 ## Logging
 
-Prompts, tool args/results, model messages and context dumps are not content-logged without an explicit administrative `[logging].allow_debug_trace = true` grant and a separate diagnostic request. See [Debug Trace](debug-trace.md). Treat the resulting files as sensitive and distinguish them from saved sessions, output files, checkpoints and external services.
+Prompts, tool args/results and model messages are not content-logged without an explicit administrative `[logging].allow_debug_trace = true` grant and a separate diagnostic request. See [Debug Trace](debug-trace.md). Treat the resulting files as sensitive and distinguish them from saved sessions, output files, checkpoints and external services.
 
 Managed MCP dependency wire diagnostics are discarded at their emitters
 (including direct root logging), and managed subprocess stderr goes to the OS

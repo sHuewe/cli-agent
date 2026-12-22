@@ -286,7 +286,7 @@ def test_policy_disabled_required_vector_does_not_block_okf(tmp_path, monkeypatc
         _knowledge_tools=[{"function": {"name": "okf__knowledge_index"}}],
         history=[],
         _build_knowledge_system_prompt=lambda **kwargs: "Test",
-        _dump_value=lambda *args: None,
+        _trace_diagnostic=lambda *args: None,
         _run_model_loop=fake_loop,
     )
     assert asyncio.run(ConversationMixin._collect_knowledge(agent, "check")) is None
@@ -346,8 +346,8 @@ def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
         model_client=model,
         logging_config=SimpleNamespace(log_model_messages=False),
         _flow_tool_allowlist=frozenset({"okf__knowledge_index"}),
-        _dump_context=lambda *args, **kwargs: None,
-        _dump_value=lambda *args, **kwargs: None,
+
+        _trace_diagnostic=lambda *args, **kwargs: None,
         _append_tool_error=append_error,
         _discard_rejected_tool_call=lambda *args, **kwargs: None,
     )

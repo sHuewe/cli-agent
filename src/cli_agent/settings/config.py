@@ -399,7 +399,6 @@ def _skills_config(values: Any) -> SkillsConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
-    dump_llm_context: bool = False
     agent: AgentConfig = AgentConfig()
     ui: UiConfig = field(default_factory=UiConfig)
     model: ModelConfig = ModelConfig()
@@ -867,6 +866,8 @@ def _ui_config(values: Any) -> UiConfig:
 
 
 def _parse_config_values(values: dict[str, Any]) -> AppConfig:
+    if _bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"):
+        raise ValueError("dump_llm_context was removed; explicitly request logging.debug_trace instead.")
     """Validate the effective configuration after field-level overrides."""
     if "network" in values:
         raise ValueError(
@@ -916,7 +917,6 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
         output_ai_label=parse_output_policy(values.get("output", {}), "ai_label"),
         output_ai_label_position=parse_output_position(values.get("output", {})),
         knowledge_vector=knowledge_vector,
-        dump_llm_context=_bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"),
         agent=_agent_config(values.get("agent", {})),
         ui=_ui_config(values.get("ui", {})),
         model=_model_config(model_values),

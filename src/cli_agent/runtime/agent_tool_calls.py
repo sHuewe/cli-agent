@@ -779,6 +779,5 @@ async def process_tool_calls(
                         notice["source"],
                         type(exc).__name__,
                     )
-        agent._dump_context(messages, phase=phase)
 
     return calls, knowledge_concept_limit_notice_pending

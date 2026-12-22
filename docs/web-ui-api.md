@@ -34,7 +34,7 @@ credential and can manage the local UI sessions but cannot directly control an
 agent session without its separate exclusive tab lease.
 Browser state-changing requests must carry the same-origin Origin header and
 an explicit browser marker. Host validation and loopback-only binding remain in
-place. The API mode does not write LLM context dumps.
+place.
 
 ## API communication
 
@@ -143,7 +143,7 @@ Knowledge invocation is retained, not a full sequence of request snapshots.
 
 Refresh the dialog during or after a run. Diagnostics are session-local and
 cleared at the next regular question, history reset or session restoration.
-They are not persisted to saved sessions or context dump files. The existing
+They are not persisted to saved sessions or debug trace files. The existing
 authenticated working-context endpoint controls access; no new endpoint or
 configuration option is required.
 

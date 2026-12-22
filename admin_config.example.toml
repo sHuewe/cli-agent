@@ -162,7 +162,7 @@ enabled = false
 # bash = "/bin/bash"
 
 # Privileged diagnostic recording to workspace/.cli-agent/traces/.
-# Also gates legacy dump_llm_context. Never grants automatic trace activation.
+# Never grants automatic trace activation.
 [logging]
 allow_debug_trace = false
 

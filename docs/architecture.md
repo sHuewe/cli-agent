@@ -69,7 +69,7 @@ CliAgent
 
 `CliAgent` is the central agent state object. It holds the workspace/configuration path, `ModelClient`, configured MCP servers, logging configuration, network/MCP policy, conversation history, active MCP sessions, tool metadata/routes, enabled/disabled servers, trusted/untrusted MCP instructions, OKF/Knowledge state and session auto-approvals.
 
-Shared helper logic includes system prompt assembly, placeholder expansion (e.g. `{python}`, `{workspace_directory}`), identity-bound trusted MCP checks, auto-approval contract verification, tool approval decisions and secure LLM context dumps. The main agent functionality is distributed across two mixins.
+Shared helper logic includes system prompt assembly, placeholder expansion (e.g. `{python}`, `{workspace_directory}`), identity-bound trusted MCP checks, auto-approval contract verification, tool approval decisions and admin-gated local debug tracing. The main agent functionality is distributed across two mixins.
 
 ### `McpLifecycleMixin` (`agent_mcp.py`)
 

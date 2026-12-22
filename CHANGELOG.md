@@ -4,6 +4,8 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ## [Unreleased]
 
+- Remove legacy `dump_llm_context` JSON diagnostics; use the existing explicitly admin-gated JSONL debug trace instead.
+
 ### Removed
 
 - Remove the obsolete direct OpenAI chat client, separate standalone workspace Vision HTTP transport and their unused message/response conversions. Deprecated Vision environment configuration uses the shared native provider, including administrative TLS/credentials and a bounded response. Keep token/context limits, retry policy, telemetry, audit and AI output labeling; share the native tool-definition projection across product toolsets and provider requests.

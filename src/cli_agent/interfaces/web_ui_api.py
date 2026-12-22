@@ -117,7 +117,6 @@ async def run_web_ui_via_api(
             evidence_validation_enabled=config.agent.evidence_validation_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,
             config_file=config_file,
-            dump_llm_context=False,
             network=admin_config.network,
             web_providers=admin_config.web.providers,
             mcp_policy=admin_config.mcp,

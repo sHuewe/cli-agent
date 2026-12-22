@@ -279,9 +279,6 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             evidence_enabled=config.agent.evidence_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,
             config_file=config_file,
-            # API sessions never write LLM context dumps, even when enabled
-            # in config.toml for CLI or flow execution.
-            dump_llm_context=False,
             network=admin.network,
             web_providers=admin.web.providers,
             mcp_policy=admin.mcp,

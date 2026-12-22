@@ -106,7 +106,7 @@ async def test_optional_hybrid_vector_start_failure_uses_okf_only():
     }
     agent.history = []
     agent._build_knowledge_system_prompt = lambda **kwargs: "okf-only" if not kwargs["vector_active"] else "hybrid"
-    agent._dump_value = lambda *args: None
+    agent._trace_diagnostic = lambda *args: None
     agent._run_model_loop = AsyncMock(return_value='{"found_content":false,"selected_okf_tokens":[],"warnings":[],"reason_code":"not_applicable"}')
     assert await agent._collect_knowledge("question") is None
     kwargs = agent._run_model_loop.await_args.kwargs

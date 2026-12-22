@@ -29,7 +29,7 @@ cli-agent-flow validate flow.toml --workspace C:\dev\project
 cli-agent-flow run flow.toml --workspace C:\dev\project
 ```
 
-The caller may explicitly select a separate `--flow-root`; the default is the workspace, preserving existing path semantics. The flow TOML, subflows, prompts (including system and conversation final prompts), JSON Schemas and trusted Python scripts/validators resolve against this single fixed **flow root**, not the individual TOML directory. All context and project-data paths, outputs, ordinary and compact checkpoints, and context dumps remain in the fixed **workspace**. Relative `config` paths continue to resolve from the directory of the declaring flow TOML and may be outside the workspace, as with `cli-agent --config`. Relative interpreter paths remain workspace-relative. No child flow may change either root.
+The caller may explicitly select a separate `--flow-root`; the default is the workspace, preserving existing path semantics. The flow TOML, subflows, prompts (including system and conversation final prompts), JSON Schemas and trusted Python scripts/validators resolve against this single fixed **flow root**, not the individual TOML directory. All context and project-data paths, outputs, ordinary and compact checkpoints, and debug traces remain in the fixed **workspace**. Relative `config` paths continue to resolve from the directory of the declaring flow TOML and may be outside the workspace, as with `cli-agent --config`. Relative interpreter paths remain workspace-relative. No child flow may change either root.
 
 Missing parent directories for outputs are created recursively during execution, including dynamic `foreach` outputs, but not during validation. Traversal using `..` is prohibited for resource and data paths; an absolute path must remain in its respective fixed root (Flow Root for orchestration resources, workspace for project data). Symlink/reparse-point escapes are rejected. The existing explicit config and interpreter exceptions remain.
 
@@ -330,11 +330,11 @@ Unlike resume mode, `overwrite_output = false` treats valid existing JSON as a c
 
 Stable IDs may be configured via `iteration_id`, derived from each item. They ensure deterministic output filenames and checkpoint ownership across repetitions. The runner checks uniqueness, path safety and output claims before execution. Details and edge conditions remain in [flow.de.md](flow.de.md).
 
-## Small example and context dumps
+## Small example and debug traces
 
 A complete introductory example is at [examples/flow-basic](../examples/flow-basic/README.md). From that directory, run `cli-agent-flow validate flow.toml` followed by `cli-agent-flow run flow.toml`; the current directory becomes the workspace.
 
-With `dump_llm_context=true` and administrative `[logging].allow_debug_trace=true`, context dumps use the flow step ID as filename prefix. `foreach` adds a reserved separator and iteration number, e.g. `process.foreach-1_main_system_prompt.json`. Long IDs are shortened deterministically with a hash to keep filenames within safe bounds. Alternatively enable `[logging].debug_trace=true` in config.toml or project.toml with the same admin grant to record one JSONL trace per executed agent/step under `.cli-agent/traces/`. See [Debug Trace](debug-trace.md).
+Enable `[logging].debug_trace=true` in config.toml or project.toml with administrative `[logging].allow_debug_trace=true` to record one private JSONL trace per executed agent/step under `.cli-agent/traces/`. The trace records the logical step/foreach correlation label. See [Debug Trace](debug-trace.md).
 
 ## Security model
 

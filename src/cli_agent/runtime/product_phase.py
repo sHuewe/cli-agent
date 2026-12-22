@@ -184,7 +184,6 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
         recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
         if recorder is not None:
             recorder(event_id, debug_args)
-        debug_error = None
         previous_count = len(evidence.evidences)
         previous_compacted = len(evidence.compacted)
         checked = False
@@ -231,9 +230,6 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             try:
                 trace_event(agent, "tool.result", phase=phase, tool=tool_name,
                             call_id=event_id, status="cancelled")
-                if evidence.debug_enabled:
-                    evidence.record_debug_update(call_id=event_id, arguments=debug_args,
-                                                 status="error", error="CancelledError")
                 if event_callback is not None:
                     await event_callback("tool_finished", {
                         "call_id": event_id, "tool": tool_name, "status": "error",
@@ -243,7 +239,6 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             raise
         except EvidenceValidationRejected as exc:
             status = "error"
-            debug_error = f"{type(exc).__name__}: {exc}"
             evidence.note_evidence_validation_result(args["id"], event_id)
             result_text = json.dumps({
                 "status": "rejected",
@@ -259,7 +254,6 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
         except (EvidenceError, EvidenceInputError, TypeError, ValueError, json.JSONDecodeError) as exc:
             status = "error"
-            debug_error = f"{type(exc).__name__}: {exc}"
             if tool_name == PLAN_TOOL_NAME:
                 result_text = json.dumps({
                     "status": "error", "error": str(exc)[:1800],
@@ -272,11 +266,6 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
                 )
             logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
         trace_event(agent, "tool.result", phase=phase, tool=tool_name, call_id=event_id, result=result_text, status=status)
-        if evidence.debug_enabled:
-            evidence.record_debug_update(
-                call_id=event_id, arguments=debug_args,
-                status=status, error=debug_error,
-            )
         # Keep a protocol-complete, short confirmation in the model
         # history, but never repeat the potentially huge evidence
         # payload in the assistant tool call's arguments.
@@ -392,7 +381,6 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             "knowledge_concept_limit_reached limit=%d",
             max_concept_reads,
         )
-        agent._dump_context(messages, phase=phase)
     return knowledge_selection_only_mode
 
 

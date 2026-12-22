@@ -91,70 +91,6 @@ class ConversationMixin:
     def reset_history(self) -> None:
         """Forget conversation turns while preserving configured runtime context."""
 
-        empty_history: list[dict[str, Any]] = []
-        dumped_history_json: str | None = None
-        if getattr(self, "dump_llm_context", False):
-            diagnostic_files = (
-                "history.json",
-                "main_working_messages.json",
-                "main_full_working_messages.json",
-                "main_evidence_state.json",
-                "main_evidence_update_debug.json",
-                "evidence_validation_runs.json",
-                "main_system_prompt.json",
-                "planning_working_messages.json",
-                "planning_system_prompt.json",
-                "planning_result.json",
-                "knowledge_working_messages.json",
-                "knowledge_system_prompt.json",
-                "knowledge_last_model_message.json",
-                "knowledge_selection.json",
-                "knowledge_result.json",
-                "knowledge_selection_fallback.json",
-            )
-            original_dump_values: dict[str, bytes | None] = {}
-            for filename in diagnostic_files:
-                path = self._safe_dump_path(filename)
-                try:
-                    original_dump_values[filename] = path.read_bytes()
-                except FileNotFoundError:
-                    original_dump_values[filename] = None
-
-            try:
-                self._write_dump_json("history.json", empty_history)
-                for filename in diagnostic_files[1:]:
-                    self._remove_dump_value(filename)
-            except Exception as exc:
-                restore_errors: list[str] = []
-                for filename, original in original_dump_values.items():
-                    try:
-                        path = self._safe_dump_path(filename)
-                        if original is None:
-                            try:
-                                path.unlink()
-                            except FileNotFoundError:
-                                pass
-                        else:
-                            path.write_bytes(original)
-                    except Exception as restore_exc:
-                        restore_errors.append(
-                            f"{filename}: {type(restore_exc).__name__}: {restore_exc}"
-                        )
-                if restore_errors:
-                    raise RuntimeError(
-                        "History-Reset fehlgeschlagen und die bisherigen "
-                        "LLM context dumps could not be fully "
-                        "wiederhergestellt werden: "
-                        + "; ".join(restore_errors)
-                    ) from exc
-                raise
-
-            dumped_history_json = json.dumps(
-                empty_history,
-                ensure_ascii=False,
-                indent=2,
-            )
-
         trace_event(self, "history.reset")
         self.history.clear()
         from cli_agent.runtime.image_extraction import ImageContext
@@ -173,7 +109,6 @@ class ConversationMixin:
         self._last_working_tools = []
         if getattr(self, "_evidence_state", None) is not None:
             self._evidence_state = EvidenceState()
-        self._dumped_history_json = dumped_history_json
         artifacts = getattr(self, "_result_artifacts", None)
         if artifacts is not None:
             artifacts.cleanup()
@@ -368,7 +303,6 @@ class ConversationMixin:
                 {"role": "assistant", "content": answer},
             ]
         )
-        self._dump_context(working_messages, phase="main")
         trace_event(self, "turn.completed", answer=answer)
         return answer
 
@@ -510,7 +444,6 @@ class ConversationMixin:
             user_message(prompt, original_images),
             {"role": "assistant", "content": answer},
         ])
-        self._dump_context(messages, phase="main")
         trace_event(self, "turn.completed", answer=answer)
         return answer
 
@@ -913,7 +846,7 @@ class ConversationMixin:
                     selection["warnings"] = list(dict.fromkeys([*selection.get("warnings", []), warning]))
                 else:
                     selection["reason_code"] = "retrieval_incomplete"
-            self._dump_value("knowledge_selection.json", selection)
+            self._trace_diagnostic("knowledge_selection.json", selection)
 
             if not selection.get("found_content", False):
                 reason_code = selection.get("reason_code")
@@ -925,7 +858,7 @@ class ConversationMixin:
                     selection, termination_reason=termination,
                     retrieval_incomplete=reason_code == "retrieval_incomplete",
                 ))
-                self._dump_value("knowledge_result.json", selection)
+                self._trace_diagnostic("knowledge_result.json", selection)
                 if reason_code == "not_applicable":
                     final_status, final_reason = "not_applicable", "unrelated_request"
                     trace_observe(self, "outcome", status="not_applicable")
@@ -957,7 +890,7 @@ class ConversationMixin:
                             **knowledge_coverage_metadata(selection, termination_reason=final_reason,
                                                           retrieval_incomplete=True),
                         }
-                        self._dump_value("knowledge_result.json", payload)
+                        self._trace_diagnostic("knowledge_result.json", payload)
                         return json.dumps(payload, ensure_ascii=False)
                     raise RuntimeError(
                         "The OKF Knowledge run could "
@@ -988,13 +921,13 @@ class ConversationMixin:
                 selection, termination_reason=final_reason,
                 retrieval_incomplete=final_status == "incomplete",
             ))
-            self._dump_value("knowledge_result.json", payload)
+            self._trace_diagnostic("knowledge_result.json", payload)
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
             final_status = "failed"
             error_type = type(exc).__name__
             trace_observe(self, "outcome", status="error")
-            self._dump_value(
+            self._trace_diagnostic(
                 "knowledge_result.json",
                 {
                     "status": "error",
@@ -1142,14 +1075,14 @@ class ConversationMixin:
             termination = state.limit_reason or ("selection_fallback" if selection.get("agent_fallback") else "completed")
             if incomplete and not selection.get("found_content", False):
                 selection["reason_code"] = "retrieval_incomplete"
-            self._dump_value("knowledge_selection.json", selection)
+            self._trace_diagnostic("knowledge_selection.json", selection)
             if not selection.get("found_content", False):
                 reason = selection.get("reason_code")
                 selection.update(knowledge_coverage_metadata(
                     selection, termination_reason=termination,
                     retrieval_incomplete=incomplete or reason == "retrieval_incomplete",
                 ))
-                self._dump_value("knowledge_result.json", selection)
+                self._trace_diagnostic("knowledge_result.json", selection)
                 if reason == "not_applicable":
                     final_status, final_reason = "not_applicable", "unrelated_request"
                     trace_observe(self, "outcome", status="not_applicable")
@@ -1174,7 +1107,7 @@ class ConversationMixin:
                             "Knowledge retrieval was incomplete; no verified relevant material was selected.",
                         ])),
                     }
-                    self._dump_value("knowledge_result.json", payload)
+                    self._trace_diagnostic("knowledge_result.json", payload)
                     return json.dumps(payload, ensure_ascii=False)
                 final_reason = termination if incomplete else "retrieval_incomplete"
                 raise RuntimeError(f"Incomplete Chroma retrieval: {reason!r}")
@@ -1186,13 +1119,13 @@ class ConversationMixin:
                 payload["warnings"].append("Knowledge retrieval stopped before completion; verify missing aspects independently.")
                 trace_observe(self, "outcome", status="incomplete")
             trace_observe(self, "selection", backend="chroma", payload=payload)
-            self._dump_value("knowledge_result.json", payload)
+            self._trace_diagnostic("knowledge_result.json", payload)
             final_status, final_reason = ("incomplete" if incomplete else "selected"), termination
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
             error_type = type(exc).__name__
             trace_observe(self, "outcome", status="error")
-            self._dump_value("knowledge_result.json", {
+            self._trace_diagnostic("knowledge_result.json", {
                 "status": "error", "error": f"{type(exc).__name__}: {exc}",
             })
             if required or phase_runner is not None:

@@ -765,11 +765,12 @@ alternativ über `--debug-trace`. Pro Agent-Session entsteht eine private
 JSONL-Datei in `<workspace>/.cli-agent/traces/`. Die Aufzeichnung bleibt
 vom Application Log und Security Audit getrennt.
 
-Die bisherige Option `dump_llm_context = true` benötigt nun dieselbe
-Admin-Freigabe. Sie schreibt weiterhin die bisherigen Diagnose-Dateien
-unter `<workspace>/.cli-agent/` (CLI/Flow). Die vier alten
-`log_*`-Inhaltslogger wurden entfernt; auf `false` gesetzte Alteinträge
-können stehen bleiben. Details: [Debug Trace](docs/debug-trace.md).
+Die bisherige Option `dump_llm_context` und das separate JSON-Dump-Format
+wurden entfernt. Auf `false` gesetzte Alteinträge können stehen bleiben;
+`true` wird mit einem Migrationshinweis abgelehnt. Aktiviere den Debug Trace
+bei Bedarf explizit mit administrativer Freigabe. Vorhandene alte Dump-Dateien
+werden nicht automatisch gelesen, geändert oder gelöscht. Die vier alten
+`log_*`-Inhaltslogger wurden ebenfalls entfernt. Details: [Debug Trace](docs/debug-trace.md).
 
 ## Technischer Ablauf
 

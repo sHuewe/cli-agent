@@ -201,8 +201,8 @@ async def validate_record(agent: Any, state: Any, record: dict) -> None:
                     "status": "success" if diagnostic["processing_result"]["status"] in
                     ("supported", "contradicted", "insufficient_sources") else "error",
                 })
-            if getattr(agent, "dump_llm_context", False):
-                agent._dump_value("evidence_validation_runs.json", diagnostics)
+            from cli_agent.runtime.debug_trace import trace_event
+            trace_event(agent, "diagnostic.snapshot", name="evidence_validation_runs.json", value=diagnostics)
         if failure is not None:
             if attempt <= MAX_VALIDATION_RETRIES:
                 continue
