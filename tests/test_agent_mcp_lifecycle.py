@@ -40,8 +40,14 @@ def test_start_is_idempotent(tmp_path: Path) -> None:
         agent = make_agent(tmp_path)
         await agent.start()
         first = agent._exit_stack
+        agent._session_approved_tools.add("external__search")
         await agent.start()
         assert agent._exit_stack is first
+        assert agent._session_approved_tools == {"external__search"}
+        await agent.close()
+        assert not agent._session_approved_tools
+        await agent.start()
+        assert not agent._session_approved_tools
         await agent.close()
     asyncio.run(exercise())
 
@@ -66,6 +72,7 @@ def test_start_cleans_state_when_server_start_fails(tmp_path: Path) -> None:
         async def fail(_config, _stack):
             agent._sessions["partial"] = object()
             agent._active_servers.add("partial")
+            agent._session_approved_tools.add("partial__tool")
             raise RuntimeError("boom")
 
         agent._start_server = fail
@@ -74,6 +81,7 @@ def test_start_cleans_state_when_server_start_fails(tmp_path: Path) -> None:
         assert agent._exit_stack is None
         assert agent._sessions == {}
         assert agent._active_servers == set()
+        assert not agent._session_approved_tools
         assert agent.history == []
     asyncio.run(exercise())
 

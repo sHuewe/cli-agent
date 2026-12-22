@@ -225,7 +225,8 @@ def test_exposed_tool_identity_allows_same_server_tool_reconnect(
     tmp_path: Path,
 ) -> None:
     agent = _agent(tmp_path)
-    server = McpServerConfig(name="a", command="unused", built_in=True)
+    server = McpServerConfig(name="a", transport="streamable_http", url="http://localhost/mcp")
+    discoveries = 0
 
     class Session:
         async def list_tools(self):
@@ -234,12 +235,14 @@ def test_exposed_tool_identity_allows_same_server_tool_reconnect(
                     SimpleNamespace(
                         name="b__c",
                         description="test",
-                        inputSchema={"type": "object"},
+                        inputSchema={"type": "object", "description": str(discoveries)},
                     )
                 ]
             )
 
     async def fake_connect(_stack, _server_config):
+        nonlocal discoveries
+        discoveries += 1
         return Session(), None
 
     agent._connect_server = fake_connect
@@ -251,8 +254,12 @@ def test_exposed_tool_identity_allows_same_server_tool_reconnect(
         try:
             await agent._start_server(server, parent)
             agent._active_servers.add(server.name)
+            agent._session_approved_tools.update({"a__b__c", "other__tool"})
+            assert not agent._requires_approval(server, "b__c", "a__b__c")
             await agent.disable_server(server.name)
             await agent.enable_server(server.name)
+            assert agent._requires_approval(server, "b__c", "a__b__c")
+            assert agent._session_approved_tools == {"other__tool"}
         finally:
             await parent.aclose()
 
@@ -366,13 +373,18 @@ def test_set_server_enabled_rejects_unknown_server(tmp_path: Path) -> None:
         asyncio.run(agent.enable_server("missing"))
 
 
-@pytest.mark.parametrize("tool_name", ["update_evidence", "remove_evidence", "update_plan", "add_evidence", "publish_artifact"])
-def test_start_server_rejects_collision_with_internal_evidence_tool(
-    tmp_path: Path, tool_name: str,
+@pytest.mark.parametrize("sub_run_enabled", [True, False])
+@pytest.mark.parametrize("tool_name", [
+    "update_evidence", "remove_evidence", "update_plan", "add_evidence",
+    "publish_artifact", "start_sub_run", "request_image_extraction", "future_internal_tool",
+])
+def test_start_server_rejects_collision_with_internal_tool(
+    tmp_path: Path, tool_name: str, sub_run_enabled: bool,
 ) -> None:
     exposed = f"agent__{tool_name}"
 
     agent = _agent(tmp_path)
+    agent._sub_run_enabled = sub_run_enabled
     resource = _Resource()
 
     class Session:
@@ -390,7 +402,7 @@ def test_start_server_rejects_collision_with_internal_evidence_tool(
         return Session(), None
 
     agent._connect_server = fake_connect
-    server = McpServerConfig(name="agent", command="unused", built_in=True)
+    server = McpServerConfig(name="agent", transport="streamable_http", url="http://localhost/mcp")
 
     async def exercise() -> None:
         parent = AsyncExitStack()

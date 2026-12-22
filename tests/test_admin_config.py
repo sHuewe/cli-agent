@@ -540,3 +540,25 @@ def test_loaded_stdio_profile_minimum_access_is_enforced(tmp_path):
     selected = apply_named_mcp_overrides(AppConfig(), admin_config=admin,
                                          server_names=("tool",), workspace_access="read")
     assert selected.mcp_servers[0].name == "tool"
+
+
+@pytest.mark.parametrize(("body", "unknown"), [
+    ("[security_audti]\nenabled = true", "security_audti"),
+    ("[network]\nmodel_allowed_host = []", "model_allowed_host"),
+    ("[model]\ncredential = []", "credential"),
+    ("[web]\nprovider = []", "provider"),
+    ("[mcp]\ntrusted_server = []", "trusted_server"),
+    ('[[model.credentials]]\nprovider = "openai"\nhost = "localhost"\nallowed_api_key_env = []', "allowed_api_key_env"),
+    ('[network]\nweb_allowed_hosts = ["localhost"]\n[[web.providers]]\ntype = "confluence"\nbase_url = "https://localhost"\ntoken_env = "PAT"\ntoken_en = "OTHER"', "token_en"),
+])
+def test_unknown_admin_keys_fail_closed(tmp_path, body, unknown):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match=f"unknown fields: {unknown}"):
+        load_admin_config(path)
+
+
+def test_empty_admin_policy_retains_defaults(tmp_path):
+    path = tmp_path / "admin.toml"
+    path.write_text("", encoding="utf-8")
+    assert load_admin_config(path) == load_admin_config(tmp_path / "missing.toml")
