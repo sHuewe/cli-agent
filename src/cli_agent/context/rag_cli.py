@@ -92,8 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def init_vector_db(args: argparse.Namespace, *, incremental: bool = False) -> int:
     """Build the index using the same backend as the configured Knowledge-Loop."""
-    root = args.okf_repo.expanduser().resolve()
-    database = args.sqlite_file.expanduser().resolve()
+    from cli_agent.security.local_sources import resolve_local_source
+    root = resolve_local_source(args.okf_repo)
+    database = resolve_local_source(args.sqlite_file)
 
     if not root.is_dir():
         raise ValueError(f"OKF-Repository ist kein vorhandenes Verzeichnis: {root}")

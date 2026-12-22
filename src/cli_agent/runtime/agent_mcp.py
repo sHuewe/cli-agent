@@ -323,6 +323,10 @@ class McpLifecycleMixin:
     async def _start_knowledge_server(self, stack: AsyncExitStack) -> None:
         options = self._okf_options
         if options is None: return
+        from cli_agent.security.local_sources import resolve_local_source
+        # Revalidate before starting/restarting the worker, even for an
+        # optional source: a forbidden destination is not ordinary absence.
+        resolve_local_source(options.repository)
         if not options.repository.is_dir():
             error = ValueError(f"Konfiguriertes OKF-Repository existiert nicht oder kein Verzeichnis: {options.repository}")
             if options.required: raise error

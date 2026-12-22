@@ -613,11 +613,11 @@ def prepare_agent(
         # relative OKF repositories against its workspace before the runtime
         # sees the fallback machine-local config_file path. Explicit project
         # files retain the established config-file-relative semantics.
-        repository = Path(config.okf.repository).expanduser()
-        if not repository.is_absolute():
-            config = replace(
-                config, okf=replace(config.okf, repository=str(workspace / repository)),
-            )
+        from cli_agent.security.local_sources import resolve_knowledge_path
+        repository = resolve_knowledge_path(
+            config.okf.repository, config_file=None, workspace=workspace,
+        )
+        config = replace(config, okf=replace(config.okf, repository=str(repository)))
     config = apply_model_override(config, model=options.model)
     if options.prepared_file_contexts or options.prepared_output_target is not None:
         if options.context_files or options.output is not None:

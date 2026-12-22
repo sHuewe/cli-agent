@@ -339,11 +339,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
                 "best_effort": getattr(config, "best_effort", False),
                 "structured_selection": getattr(config, "structured_selection", False),
             }
-        repository = Path(repository_value).expanduser()
-        if not repository.is_absolute():
-            base_directory = self.config_file.expanduser().resolve().parent if self.config_file is not None else self.workspace_directory
-            repository = base_directory / repository
-        repository = repository.resolve()
+        from cli_agent.security.local_sources import resolve_knowledge_path
+        repository = resolve_knowledge_path(
+            repository_value, config_file=self.config_file, workspace=self.workspace_directory,
+        )
         options = _OkfOptions(
             repository=repository,
             max_tool_calls=int(values.get("max_tool_calls", DEFAULT_OKF_MAX_TOOL_CALLS)),
