@@ -275,8 +275,14 @@ class AgentSession:
                                 try:
                                     self.output_target.write_text(answer)
                                 except Exception:
-                                    finished.emit({"type": "CUSTOM", "name": "output_error",
-                                              "value": {"message": "Ausgabedatei konnte nicht geschrieben werden."}})
+                                    # The generated answer remains available, but a
+                                    # requested export (including its AI label) is
+                                    # part of successful run completion.
+                                    finished.status = "failed"
+                                    finished.error = "Ausgabedatei oder AI-Metadaten konnten nicht geschrieben werden."
+                                    finished.emit({"type": "RUN_ERROR", "code": "output_error",
+                                                   "message": finished.error})
+                                    continue
                         finished.status = "completed"
                         finished.emit({"type": "RUN_FINISHED", "threadId": finished.thread_id, "runId": finished.id,
                                        **({"outcome": {"type": "success"}} if finished.agui else {})})

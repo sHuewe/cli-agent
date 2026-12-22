@@ -12,7 +12,10 @@ The HTTP response has status 200 and `Content-Type: text/event-stream`.
 Each SSE `data:` frame contains one standard AG-UI event. The stream ends
 after `RUN_FINISHED` or `RUN_ERROR`. An interrupted run ends with an
 AG-UI `RUN_FINISHED.outcome.type = "interrupt"`, not with a private approval
-HTTP request.
+HTTP request. A requested output export (including AI metadata) that fails
+terminates with `RUN_ERROR` and `code = "output_error"`, even if a generated
+answer was already emitted. Preserve the answer, but do not assume publication
+succeeded. If metadata writing failed, the primary file may already exist.
 
 Example request:
 

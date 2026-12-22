@@ -270,7 +270,7 @@ def _render_markdown(text: str) -> str:
 
 _WEB_EXTRA_ERROR = (
     "Die Web-UI ist nicht installiert. Installiere cli-agent mit dem optionalen "
-    "Extra 'web', z. B. mit: pipx install 'cli-agent[web]'"
+    "Extra 'web', z. B. mit: pipx install 'shuewe-cli-agent[web]'"
 )
 
 _WEB_UI_COMMANDS: dict[str, tuple[int, str]] = {

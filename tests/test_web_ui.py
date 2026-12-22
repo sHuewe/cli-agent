@@ -1094,3 +1094,11 @@ def test_native_edit_unrenderable_preview_blocks_approval(tmp_path):
         return await task
 
     assert asyncio.run(run()) is False
+
+
+def test_web_extra_install_hint_uses_distribution_name():
+    from pathlib import Path
+    import tomllib
+    from cli_agent.interfaces.web_ui import _WEB_EXTRA_ERROR
+    name = tomllib.loads((Path(__file__).resolve().parents[1] / 'pyproject.toml').read_text(encoding='utf-8'))['project']['name']
+    assert f"pipx install '{name}[web]'" in _WEB_EXTRA_ERROR

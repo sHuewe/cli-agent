@@ -414,7 +414,7 @@ The original design (documented in the [historical version](security.de.md)) use
 
 The UI continues to use the same admin, network, MCP, workspace and sensitive-path rules as terminal execution, without its own weaker authorization path. `--approve-tool` is explicit process-scoped preapproval; pending interactive approvals fail closed on disconnect. Tool arguments use the same bounded preview.
 
-For assistant responses, server-side `markdown-it-py` converts Markdown into HTML with raw HTML disabled (`html=false`) and automatic linkification disabled (`linkify=false`). Only generated HTML is inserted as assistant `innerHTML`; original response text remains available as content. User/system/error messages and tool arguments use `textContent`. No external scripts/styles/fonts/resources are fetched. CSP, `frame-ancestors 'none'`, `X-Content-Type-Options`, `Referrer-Policy` and restrictive Permissions Policy further reduce browser attack surface. Web dependencies are installed only through the `cli-agent[web]` extra.
+For assistant responses, server-side `markdown-it-py` converts Markdown into HTML with raw HTML disabled (`html=false`) and automatic linkification disabled (`linkify=false`). Only generated HTML is inserted as assistant `innerHTML`; original response text remains available as content. User/system/error messages and tool arguments use `textContent`. No external scripts/styles/fonts/resources are fetched. CSP, `frame-ancestors 'none'`, `X-Content-Type-Options`, `Referrer-Policy` and restrictive Permissions Policy further reduce browser attack surface. Web dependencies are installed only through the `shuewe-cli-agent[web]` extra.
 
 ### SDK, Flow scripts and local telemetry
 

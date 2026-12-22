@@ -134,8 +134,9 @@ async def test_session_limit_and_shutdown():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("telemetry_granted", [False, True])
 @pytest.mark.parametrize("audit_enabled", [False, True])
+@pytest.mark.parametrize("evidence_validation_enabled", [False, True])
 async def test_factory_configuration_uses_server_owned_capabilities(
-    tmp_path, monkeypatch, telemetry_granted, audit_enabled, capsys,
+    tmp_path, monkeypatch, telemetry_granted, audit_enabled, evidence_validation_enabled, capsys,
 ):
     from cli_agent.settings import admin_config
     from cli_agent.interfaces import agent_api
@@ -162,7 +163,8 @@ async def test_factory_configuration_uses_server_owned_capabilities(
         knowledge_vector: object = None
 
     fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(),
-                             telemetry=config.TelemetryConfig(enabled=True))
+                             telemetry=config.TelemetryConfig(enabled=True),
+                             agent=config.AgentConfig(evidence_validation_enabled=evidence_validation_enabled))
     fake_admin = SimpleNamespace(
         network=object(), model_credentials=(), web=SimpleNamespace(providers=()),
         mcp=object(), telemetry_enabled=telemetry_granted,
@@ -222,6 +224,7 @@ async def test_factory_configuration_uses_server_owned_capabilities(
     assert captured[0][0][0] == tmp_path.resolve()
     assert captured[0][0][1] == "model-client"
     assert captured[0][1]["workspace_access"] == "read"
+    assert captured[0][1]["evidence_validation_enabled"] is evidence_validation_enabled
     assert "dump_llm_context" not in captured[0][1]
     assert session.agent.telemetry_config.enabled is telemetry_granted
     assert telemetry_started == [session.agent.telemetry_config]
