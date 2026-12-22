@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Convert local documents to Markdown (Python 3.10+).
 
 Install: python -m pip install -r requirements.txt
@@ -117,7 +116,8 @@ def main() -> int:
                     from markitdown import MarkItDown
                 except ImportError as exc:
                     raise RuntimeError(
-                        'Install dependencies from scripts/extract_md/requirements.txt'
+                        f"Cannot import MarkItDown using {sys.executable}: {exc}. "
+                        "Check dependencies from scripts/extract_md/requirements.txt."
                     ) from exc
                 converter = MarkItDown(enable_plugins=False)
 
