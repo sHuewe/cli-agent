@@ -15,6 +15,8 @@ required = true
 
 `repository` may be an absolute path or relative to the configuration file. The OKF root may **intentionally reside outside the project workspace**. This does not extend the workspace OS boundary; OKF is a separate user-selected read-only knowledge source with its own filesystem containment boundary.
 
+On Windows the configured repository and local vector index must use ordinary local-volume paths; UNC shares, mapped network drives, devices, and paths traversing reparse points are rejected before resolution. Use a local copy of remote knowledge sources. POSIX network-mounted filesystems require OS-level egress/mount policy; see [Security](security.md#okf-as-a-separate-local-read-boundary).
+
 After starting the OKF MCP, the resolved repository root is the fixed boundary for all knowledge file accesses. Neither repository content nor the retrieval model can escape it through relative traversal, absolute paths or symlinks. Selecting an external knowledge root is an intended capability, **not** a general grant to access arbitrary files outside that root.
 
 ### Security and operational implications of the chosen root

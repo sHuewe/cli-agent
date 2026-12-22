@@ -38,11 +38,8 @@ async def _run_index(config_file):
 
 
 def source_root_placeholder(path: str, config_file):
-    from pathlib import Path
-    root = Path(path).expanduser()
-    if not root.is_absolute():
-        root = config_file.parent / root
-    return root.resolve()
+    from cli_agent.security.local_sources import resolve_knowledge_path
+    return resolve_knowledge_path(path, config_file=config_file, workspace=config_file.parent)
 
 
 def main() -> None:

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PureWindowsPath
+import os
+
+from cli_agent.security.local_sources import resolve_local_source
 
 
 class WorkspacePathError(RuntimeError):
@@ -21,8 +24,8 @@ class WorkspaceRoot:
     @classmethod
     def from_directory(cls, directory: Path) -> WorkspaceRoot:
         try:
-            resolved = directory.expanduser().resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
+            resolved = resolve_local_source(directory) if os.name == "nt" else directory.expanduser().resolve(strict=True)
+        except (OSError, RuntimeError, ValueError) as exc:
             raise WorkspacePathError(
                 f"Workspace could not be resolved: {directory}"
             ) from exc
@@ -39,7 +42,7 @@ class WorkspaceRoot:
         raw_path = path.strip()
         candidate = Path(raw_path)
         windows_path = PureWindowsPath(raw_path)
-        if candidate.is_absolute() or windows_path.is_absolute() or windows_path.drive:
+        if candidate.is_absolute() or windows_path.is_absolute() or windows_path.anchor:
             raise WorkspacePathError(
                 "Der Pfad muss relativ zum konfigurierten Workspace sein."
             )
@@ -49,7 +52,12 @@ class WorkspaceRoot:
             raise WorkspacePathError("Der Pfad darf '..' nicht enthalten.")
 
         try:
-            resolved = (self.directory / candidate).resolve(strict=must_exist)
+            if os.name == "nt":
+                resolved = resolve_local_source(self.directory / candidate)
+                if must_exist and not resolved.exists():
+                    raise FileNotFoundError("OKF path does not exist.")
+            else:
+                resolved = (self.directory / candidate).resolve(strict=must_exist)
         except (OSError, RuntimeError, ValueError) as exc:
             raise WorkspacePathError(
                 f"Path could not be resolved: {path!r}"

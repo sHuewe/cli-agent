@@ -29,6 +29,27 @@ After resolution, the selected repository root is a fixed **read-only filesystem
 
 Root selection itself is an **explicit local data-disclosure decision by the user**: selecting a repository outside the workspace can expose additional OKF content as reference context to the configured model. The threat model assumes users may explicitly supply locally accessible content to their approved LLM. A centrally managed list of permitted OKF roots is not planned for this design.
 
+
+**Local-source network boundary (Windows):** OKF roots and local vector
+index paths reject UNC/share, device, root-relative and drive-relative
+spellings before resolution. Win32 `GetDriveTypeW` rejects mapped network
+drives and unknown volumes before probing any configured directory.
+Ancestors are inspected for reparse points without following them; a
+junction or symbolic link is rejected rather than traversed. The standalone
+OKF server and indexing commands apply the same local-source policy, and
+OKF link navigation checks Windows path spellings before directory/file
+queries. This does not impose a workspace-root allowlist: ordinary absolute
+or relative paths on local volumes remain selectable.
+
+**Deployment assumption:** this is not an operating-system egress firewall.
+Network-backed POSIX mounts, redirected filesystem implementations not
+identified as such by the OS, and concurrent host-side remapping/mutation
+remain outside the guarantee. The application HTTP allowlists are not
+policies for SMB/NFS authentication. Administrators must restrict OS-level
+file-service egress and protect configured local paths; explicitly selected
+workspace/configuration locations are separate host decisions. Use a
+local copy of a network knowledge repository on Windows.
+
 An arbitrary directory is not automatically a generic Markdown root. A readable `index.md` directly in the configured root is required as repository marker; startup does not recursively search deeper directories. Missing `index.md` fails closed. Nonconforming concept Markdown is not offered. The guarantee is containment **inside the user-selected root**, not restriction of the user's choice of root. See [OKF MCP](mcp-okf.md).
 
 ### Windows admin policy protection

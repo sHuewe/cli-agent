@@ -24,7 +24,8 @@ import httpx
 
 from cli_agent.context.vector_index_lock import vector_index_lock
 from cli_agent.settings.config import VectorKnowledgeConfig
-from cli_agent.security.filesystem_security import regular_file_has_multiple_links
+from cli_agent.security.filesystem_security import regular_file_has_multiple_links, path_entry_is_symlink_or_reparse
+from cli_agent.security.local_sources import resolve_local_source
 from cli_agent.models.model_factory import _validate_api_key_env
 from cli_agent.settings.config import ModelConfig
 from cli_agent.security.network_policy import NetworkConfig, validate_http_url
@@ -46,14 +47,13 @@ def source_root(config: VectorKnowledgeConfig, *, okf_root: Path | None, config_
         raise ValueError("Only OKF-based vector search is supported.")
     if okf_root is None:
         raise ValueError("knowledge.vector.mode='okf' requires [okf].repository.")
-    return okf_root.resolve()
+    return resolve_local_source(okf_root)
 
 
 def db_path(config: VectorKnowledgeConfig, *, config_file: Path | None) -> Path:
-    path = Path(config.database).expanduser()
-    if not path.is_absolute():
-        path = (config_file.parent if config_file else Path.cwd()) / path
-    return path.resolve()
+    return resolve_local_source(
+        config.database, base=config_file.parent if config_file else Path.cwd(),
+    )
 
 
 def _source_file(root: Path, relative: str) -> Path:
@@ -67,9 +67,9 @@ def _source_file(root: Path, relative: str) -> Path:
     current = root
     for part in pure.parts:
         current = current / part
-        if current.is_symlink():
+        if path_entry_is_symlink_or_reparse(current):
             raise ValueError("Symbolic links cannot be Knowledge sources.")
-    resolved = candidate.resolve()
+    resolved = resolve_local_source(candidate)
     if not resolved.is_relative_to(root) or not resolved.is_file():
         raise ValueError("Knowledge path is outside the configured source.")
     if regular_file_has_multiple_links(resolved):
@@ -158,7 +158,7 @@ def _file_paths(root: Path, *, max_files: int) -> list[str]:
     ):
         dirnames[:] = [
             name for name in dirnames
-            if not name.startswith(".") and not (Path(directory) / name).is_symlink()
+            if not name.startswith(".") and not path_entry_is_symlink_or_reparse(Path(directory) / name)
         ]
         for filename in filenames:
             if filename.startswith(".") or Path(filename).suffix.lower() not in {".md", ".txt"}:
