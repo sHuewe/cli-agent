@@ -166,3 +166,16 @@ async def test_native_filesystem_windows_junction_is_not_a_workspace_directory(t
         assert not (outside / "new-dir").exists()
     finally:
         os.rmdir(junction)
+
+
+async def test_product_listing_keeps_format_and_native_result_limit(tmp_path):
+    fs = filesystem(tmp_path, protected_paths=(tmp_path / "excluded.txt",))
+    (tmp_path / "folder").mkdir()
+    for name in ("b.txt", "a.txt", ".env", "excluded.txt"):
+        (tmp_path / name).write_text("content", encoding="utf-8")
+    fs.filesystem.max_list_results = 2
+    assert (await fs.list_files(".")).splitlines() == [
+        "directory\tfolder", "file\ta.txt", "[... truncated at 2 entries]",
+    ]
+    with pytest.raises(Exception):
+        await fs.list_files("../")

@@ -44,7 +44,7 @@ required = true
 
     def select(req):
         assert "vector__knowledge_search" in offered(req)
-        assert not {"read_file", "read_document", "list_directory", "write_file", "edit_file", "create_directory", "search_text", "find_workspace_files", "workspace_file_info", "delete_file", "copy_file", "move_file", "analyze_image"} & offered(req)
+        assert not {"os__read_text_file", "os__read_file", "os__list_files", "os__write_file", "os__edit_file", "os__make_directory", "os__search_text", "os__find_files", "os__file_info", "os__delete_file", "os__copy_file", "os__move_file", "os__analyze_image"} & offered(req)
         assert contains(req, "fixture.pdf")
         assert contains(req, FACT)
         messages = "\n".join(str(m.get("content") or "") for m in req["messages"]

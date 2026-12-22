@@ -280,8 +280,7 @@ class McpLifecycleMixin:
                         and tool.name == "analyze_image" and getattr(self, "_vision_explicit", False)
                         and not getattr(self, "vision_enabled", False)):
                     continue
-                exposed_name = (tool.name if server_config.name == "os" and getattr(server_config, "built_in", False)
-                                else f"{server_config.name}__{tool.name}")
+                exposed_name = f"{server_config.name}__{tool.name}"
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
                 # before committing routes, tool definitions or identity state.

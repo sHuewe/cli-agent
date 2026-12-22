@@ -446,14 +446,14 @@ class WebUiApprovalBroker:
         self, tool_name: str, arguments: dict[str, object],
     ) -> tuple[dict[str, object], tuple[Path, bytes | None] | None]:
         # Do not give external MCP tools access to the local workspace.
-        if tool_name not in {"write_file", "edit_file"} or self._workspace is None:
+        if tool_name not in {"os__write_file", "os__edit_file"} or self._workspace is None:
             return {}, None
         path = arguments.get("path")
         content = arguments.get("content")
         old_text, new_text = arguments.get("old_text"), arguments.get("new_text")
         if (not isinstance(path, str)
-                or (tool_name == "write_file" and not isinstance(content, str))
-                or (tool_name == "edit_file" and (not isinstance(old_text, str) or not old_text
+                or (tool_name == "os__write_file" and not isinstance(content, str))
+                or (tool_name == "os__edit_file" and (not isinstance(old_text, str) or not old_text
                                                   or not isinstance(new_text, str)))):
             return {"diff_error": "Ungültige Schreibargumente."}, None
         try:
@@ -462,7 +462,7 @@ class WebUiApprovalBroker:
             before, encoding = (
                 _decode_workspace_text(original) if original is not None else ("", "utf-8")
             )
-            if tool_name == "edit_file":
+            if tool_name == "os__edit_file":
                 # Match the native single-replacement operation on raw UTF-8
                 # before newline normalization. Never approve a missing,
                 # ambiguous or non-UTF-8 target, or disclose protected bytes.
@@ -544,7 +544,7 @@ class WebUiApprovalBroker:
         )
         preview, snapshot = self._write_preview(tool_name, arguments)
         blocked = (
-            tool_name in {"write_file", "edit_file"}
+            tool_name in {"os__write_file", "os__edit_file"}
             and self._workspace is not None
             and snapshot is None
         )

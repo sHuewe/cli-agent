@@ -1,5 +1,16 @@
 # cli-agent v1.2.0 – Migrationsplan auf Pydantic AI und Harness
 
+> **Nachträgliche Architekturentscheidung:** Die geplante Breaking Change der
+> OS-Tool-Namen wurde vor Release verworfen. Da die produktiven OS-Tools
+> weiterhin über einen eigenen MCP-Worker exportiert werden, gilt einheitlich
+> `<MCP Server>__<Toolname>` wie in v1.1. Die ursprünglichen
+> Migrationsschritte unten beschreiben die historische Planung; soweit sie
+> eine Umbenennung oder Übernahme nativer öffentlicher Schemas verlangen,
+> sind sie durch diese Entscheidung ersetzt. Die direkte native
+> ProtectedFileSystemCapability behält ihre nativen Namen. Siehe
+> [Migration Guide](v1.2.0-migration-guide.md) für den gültigen Vertrag.
+
+
 **Arbeitstitel des Releases:** Native-first Agent Engine
 
 **Stand:** 18.12.2026 · Architektur- und Arbeitsplan, noch keine Umsetzung
@@ -80,14 +91,17 @@ Die Agent Factory komponiert nur geprüfte Einzelkomponenten. `Coder` wird nicht
 
 Die Admin-Policy wird vor der Zusammensetzung ausgewertet. Das effektive Toolset ergibt sich aus der Schnittmenge von System-Policy, Workspace-Recht, Phase, Flow-Schritt, Session und Skill/Sub-Run-Freigaben. Die Ausführungsprüfung ist zusätzlich zu dieser Filterung verpflichtend.
 
-### 5.2 Bewusste Migration der Tool-Namen
+### 5.2 Öffentliche Tool-Namen und native Nutzung
 
-Die v1.2.0 übernimmt bei Standardkomponenten deren native Tool-Namen und erforderliche native Argument-Schemas. Eigene fachliche Tools erhalten eindeutige, passende Namen; bestehende externe MCP-Tools werden nur dort umbenannt bzw. namespaced, wo die native Integration dies erfordert. Es gibt keine Kompatibilitäts-Aliase für frühere Tool-Namen.
-
-- Jeder betroffene Sub-PR erfasst die konkreten alten und neuen Tool-Identitäten anhand der tatsächlich gepinnten Version. Die abschließende Migration erfolgt in PR 13 (einschließlich cli-agent-utils, Flow-Dateien, SDK-Aufrufen, Prompts und Beispielen).
-- Tool-Namensbezüge in Flow-Policies, `approve_tools`, CLI-Preapprovals, Admin-Tool-Allowlisten/Auto-Approvals sowie gegebenenfalls MCP-Contract-Hashes werden gezielt geprüft und migriert. Eine alte Freigabe darf nicht automatisch zusätzliche oder semantisch veränderte Berechtigungen gewähren. Unaufgelöste alte Namensbezüge müssen restriktiv behandelt werden; geänderte Tool-Verträge erfordern ggf. erneute administrative Freigabe.
-- Contract-Tests verwenden die neuen Namen. Die Prüfungen der tatsächlichen Ausführung, Grenzen, Budgets und Approval-Semantik bleiben unverändert. Unbekannte bzw. nicht freigegebene alte Namen müssen weiterhin abgewiesen werden.
-- Eine kurze Alt-Neu-Tool-Liste und ein Migrationsabschnitt dokumentieren die bewusst akzeptierte Breaking Change. Die übrigen funktionalen Verträge bleiben unverändert.
+Alle über MCP bereitgestellten Modell-Tools folgen der bestehenden
+Namensregel `<MCP Server>__<Toolname>`, einschließlich der OS-Tools.
+Keine Aliase oder unpräfixierten Managed-OS-Routen. Die native Capability
+für eigenständige Pydantic-AI-Anwendungen verwendet weiterhin die
+nativen Namen. Der öffentliche Lesevertrag einschließlich PDF und
+Latin-1/Ranges bleibt unter `os__read_file` erhalten. Zusätzliche
+Funktionen `os__read_text_file` und `os__edit_file` haben eigene Verträge.
+Bestehende Namen erlauben keine zusätzlichen Effekte; Pfadscopes,
+exakte Approvals, Admin-Identität und Contract-Hashes bleiben maßgeblich.
 
 ### 5.3 FileSystem: möglichst viel Standard statt neuem OS MCP
 

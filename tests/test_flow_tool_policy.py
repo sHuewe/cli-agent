@@ -64,7 +64,7 @@ response_format = "json"
 workspace_access = "write"
 output = "result.json"
 [steps.tool_policy]
-allowed_tools = ["read_document", "write_file", "create_directory"]
+allowed_tools = ["os__read_file", "os__write_file", "os__make_directory"]
 write_paths = ["output/concept.md"]
 """, encoding="utf-8")
     seen = []
@@ -79,16 +79,16 @@ write_paths = ["output/concept.md"]
     assert len(seen) == 1
     options = seen[0]
     assert options.tool_allowlist == (
-        "read_document", "write_file", "create_directory"
+        "os__read_file", "os__write_file", "os__make_directory"
     )
     assert options.scoped_write_files == (tmp_path / "output/concept.md",)
     assert options.scoped_mkdir_dirs == (tmp_path / "output",)
 
 
 @pytest.mark.parametrize("policy", [
-    'allowed_tools = ["write_file"]',
-    'allowed_tools = ["write_file"]\nwrite_paths = ["" ]',
-    'allowed_tools = ["read_document"]\nwrite_paths = ["output/file.md"]',
+    'allowed_tools = ["os__write_file"]',
+    'allowed_tools = ["os__write_file"]\nwrite_paths = ["" ]',
+    'allowed_tools = ["os__read_file"]\nwrite_paths = ["output/file.md"]',
 ])
 def test_invalid_or_unauthorized_policy_is_not_executed(tmp_path, policy):
     (tmp_path / "prompt.md").write_text("test", encoding="utf-8")
@@ -106,7 +106,7 @@ def test_tool_policy_rejects_parent_traversal_at_runtime(tmp_path):
     (tmp_path / "flow.toml").write_text(
         'version = 1\n[[steps]]\nid = "x"\nprompt_file = "prompt.md"\n'
         'workspace_access = "write"\n[steps.tool_policy]\n'
-        'allowed_tools = ["write_file"]\nwrite_paths = ["../outside.md"]',
+        'allowed_tools = ["os__write_file"]\nwrite_paths = ["../outside.md"]',
         encoding="utf-8",
     )
     flow = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
@@ -128,7 +128,7 @@ def test_flow_policy_rejects_symlinked_parent_even_within_workspace(tmp_path, mo
     (tmp_path / "flow.toml").write_text(
         'version = 1\n[[steps]]\nid = "build"\nprompt_file = "prompt.md"\n'
         'workspace_access = "write"\n[steps.tool_policy]\n'
-        'allowed_tools = ["write_file"]\n'
+        'allowed_tools = ["os__write_file"]\n'
         'write_paths = ["alias/other.md"]\n',
         encoding="utf-8",
     )
@@ -152,7 +152,7 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
     from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
     import cli_agent.runtime.agent_loop as agent_loop
 
-    permitted = {"read_document", START_SUB_RUN}
+    permitted = {"os__read_file", START_SUB_RUN}
     if allowed_evidence:
         permitted.add(ADD_EVIDENCE_TOOL_NAME)
     tool = lambda name: {"type": "function", "function": {"name": name}}
@@ -160,7 +160,7 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
         _sub_runs=[],
         _evidence_state=EvidenceState(),
         _flow_tool_allowlist=frozenset(permitted),
-        _model_tools=lambda: [tool("read_document"), tool(START_SUB_RUN)],
+        _model_tools=lambda: [tool("os__read_file"), tool(START_SUB_RUN)],
         _server_instructions={},
         _active_servers=set(),
         _tool_routes={},
@@ -193,7 +193,7 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
 
 @pytest.mark.parametrize("allowed_tools", [
     (),
-    ("read_document",),
+    ("os__read_file",),
     ("agent__start_sub_run",),
 ])
 @pytest.mark.parametrize("source", ["okf", "chroma"])
@@ -229,7 +229,7 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
 
     agent = CliAgent.__new__(CliAgent)
     agent._server_tools = {
-        "os": [{"type": "function", "function": {"name": "read_document"}}],
+        "os": [{"type": "function", "function": {"name": "os__read_file"}}],
     }
     agent._active_servers = {"os"}
     agent._disabled_tools = set()
@@ -245,7 +245,7 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
 
     agent._flow_tool_allowlist = None
     names = {tool["function"]["name"] for tool in agent._model_tools()}
-    assert "read_document" in names
+    assert "os__read_file" in names
     assert PLAN_TOOL_NAME in names
 
 
@@ -369,7 +369,7 @@ def test_tool_policy_rejects_ambiguous_paths_before_grant(tmp_path, name):
     (tmp_path / "flow.toml").write_text(
         'version = 1\n[[steps]]\nid = "x"\nprompt_file = "prompt.md"\n'
         'workspace_access = "write"\n[steps.tool_policy]\n'
-        f'allowed_tools = ["write_file"]\nwrite_paths = ["{name}"]',
+        f'allowed_tools = ["os__write_file"]\nwrite_paths = ["{name}"]',
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="tool_policy"):

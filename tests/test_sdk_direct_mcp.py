@@ -30,7 +30,7 @@ class Runtime:
         self._active_servers = {"os"}
         self.session = Session()
         self._tool_routes = {
-            "read_document": (
+            "os__read_file": (
                 self.session, "read_file",
                 SimpleNamespace(name="os", built_in=True),
             )
@@ -62,7 +62,7 @@ def test_direct_mcp_call_isolated_from_history_and_evidence():
         runtime = Runtime()
         before = list(runtime.history)
         evidence = dict(runtime._evidence_state.evidences)
-        result = await execute_direct_tool(runtime, "read_document", "Datei.txt")
+        result = await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
         assert result.text == "file content"
         assert result.structured_content == {"path": "Datei.txt"}
         assert result.is_error is False
@@ -76,22 +76,22 @@ def test_direct_mcp_call_validates_before_approval_and_execution():
     async def scenario():
         runtime = Runtime(approval=True)
         with pytest.raises(ValueError, match="Invalid MCP tool arguments"):
-            await execute_direct_tool(runtime, "read_document", {"path": 1})
+            await execute_direct_tool(runtime, "os__read_file", {"path": 1})
         assert runtime.session.calls == []
         assert runtime.approval_calls == []
         with pytest.raises(PermissionError):
-            await execute_direct_tool(runtime, "read_document", {"path": "Datei.txt"})
+            await execute_direct_tool(runtime, "os__read_file", {"path": "Datei.txt"})
         assert runtime.approval_calls == [
-            ("read_document", {"path": "Datei.txt"})
+            ("os__read_file", {"path": "Datei.txt"})
         ]
         assert runtime.session.calls == []
-        runtime._disabled_tools.add("read_document")
+        runtime._disabled_tools.add("os__read_file")
         with pytest.raises(ValueError, match="disabled"):
-            await execute_direct_tool(runtime, "read_document", "Datei.txt")
+            await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
         runtime._disabled_tools.clear()
         runtime._active_servers.clear()
         with pytest.raises(ValueError, match="disabled"):
-            await execute_direct_tool(runtime, "read_document", "Datei.txt")
+            await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
     asyncio.run(scenario())
 
 
@@ -113,7 +113,7 @@ def test_sdk_mcp_facade_dispatches_on_worker(monkeypatch, tmp_path):
 
     async def scenario():
         async with AgentBuilder().with_project_config(workspace=tmp_path).build() as agent:
-            result = await agent.mcp.call_tool("read_document", {"path": "Datei.txt"})
+            result = await agent.mcp.call_tool("os__read_file", {"path": "Datei.txt"})
             assert result.text == "file content"
             assert runtime.history == [{"role": "user", "content": "original"}]
     asyncio.run(scenario())
@@ -149,12 +149,12 @@ def test_direct_mcp_checks_structured_payload_size_independently(monkeypatch):
 
     async def scenario():
         runtime = Runtime()
-        runtime._tool_routes["read_document"] = (
+        runtime._tool_routes["os__read_file"] = (
             HugeSession(), "read_file",
             SimpleNamespace(name="os", built_in=True),
         )
         with pytest.raises(RuntimeError, match="safety limit"):
-            await execute_direct_tool(runtime, "read_document", "Datei.txt")
+            await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
     asyncio.run(scenario())
 
 
@@ -168,5 +168,5 @@ def test_direct_sdk_mcp_respects_configured_timeout():
 
         runtime.session.call_tool = slow_call
         with pytest.raises(RuntimeError, match="exceeded the timeout of 0\\.01 seconds"):
-            await execute_direct_tool(runtime, "read_document", "Datei.txt")
+            await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
     asyncio.run(scenario())

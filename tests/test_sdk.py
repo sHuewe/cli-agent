@@ -475,9 +475,9 @@ def test_sdk_tool_trace_and_events_are_per_run(monkeypatch, tmp_path):
 def test_sdk_default_callback_prints_metadata_only(monkeypatch, tmp_path, capsys):
     from cli_agent.sdk.events import AgentEvent
     from cli_agent.sdk import default_event_callback
-    default_event_callback(AgentEvent("tool_finished", "run", "read_document", "a", "success", duration_ms=25))
+    default_event_callback(AgentEvent("tool_finished", "run", "os__read_file", "a", "success", duration_ms=25))
     output = capsys.readouterr().out
-    assert "read_document" in output
+    assert "os__read_file" in output
     assert "success" in output
     assert "0.03 s" in output
     agent = AgentBuilder().with_default_event_callback(verbose=True).build()
@@ -486,7 +486,7 @@ def test_sdk_default_callback_prints_metadata_only(monkeypatch, tmp_path, capsys
 
 def test_sdk_approval_callback_is_separate_from_events():
     async def approve(tool, args):
-        return tool == "write_file" and args.get("path") == "ok.txt"
+        return tool == "os__write_file" and args.get("path") == "ok.txt"
     a = AgentBuilder().with_approval_callback(approve).build()
     assert a._options["approval_callback"] is approve
 
@@ -502,16 +502,16 @@ def test_runtime_rejects_non_boolean_approval_responses():
             async def approval(_tool, _args, return_value=value):
                 return return_value
             agent.approval_callback = approval
-            assert await agent._approve_tool_call("write_file", {"path": "x"}) is False
+            assert await agent._approve_tool_call("os__write_file", {"path": "x"}) is False
         async def approved(_tool, _args):
             return True
         agent.approval_callback = approved
-        assert await agent._approve_tool_call("write_file", {}) is True
+        assert await agent._approve_tool_call("os__write_file", {}) is True
         async def session(_tool, _args):
             return "session"
         agent.approval_callback = session
-        assert await agent._approve_tool_call("write_file", {}) is True
-        assert "write_file" in agent._session_approved_tools
+        assert await agent._approve_tool_call("os__write_file", {}) is True
+        assert "os__write_file" in agent._session_approved_tools
     asyncio.run(scenario())
 
 
@@ -544,8 +544,8 @@ def test_sdk_worker_commands_and_per_run_usage(monkeypatch, tmp_path):
             self.model_client = Model()
             self.history = []
             self._active_servers = {"os", "data"}
-            self._session_approved_tools = {"write_file"}
-            self._disabled_tools = {"read_document"}
+            self._session_approved_tools = {"os__write_file"}
+            self._disabled_tools = {"os__read_file"}
             self._okf_options = object()
             self._okf_enabled = True
             self._tool_routes = {}
@@ -598,7 +598,7 @@ def test_sdk_worker_commands_and_per_run_usage(monkeypatch, tmp_path):
 
             await agent.reset_history()
             assert runtime.history == []
-            assert runtime._session_approved_tools == {"write_file"}
+            assert runtime._session_approved_tools == {"os__write_file"}
             assert "os" not in runtime._active_servers
             third = await agent.ask("three")
             assert third.session_usage.total_tokens == 30
@@ -707,8 +707,8 @@ def test_sdk_state_snapshot_is_non_sensitive(monkeypatch, tmp_path):
             self._active_servers = {"os"}
             self._server_configs = {"os": object(), "data": object()}
             self.mcp_servers = ()
-            self._session_approved_tools = {"write_file"}
-            self._disabled_tools = {"delete_file"}
+            self._session_approved_tools = {"os__write_file"}
+            self._disabled_tools = {"os__delete_file"}
             self._okf_enabled = False
             self.model_client = SimpleNamespace(usage_history=[TokenUsage(2, 1, 3)])
         async def __aenter__(self):
@@ -725,7 +725,7 @@ def test_sdk_state_snapshot_is_non_sensitive(monkeypatch, tmp_path):
             assert state.history_length == 1
             assert state.enabled_servers == ("os",)
             assert state.disabled_servers == ("data",)
-            assert state.approved_tools == ("write_file",)
+            assert state.approved_tools == ("os__write_file",)
             assert "VERY_PRIVATE" not in repr(state)
     asyncio.run(scenario())
 

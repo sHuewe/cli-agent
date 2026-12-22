@@ -48,7 +48,7 @@ workspace. For Windows CMD (replace the example paths and hostname):
       --workspace C:/dev/authmanager ^
       --with-os-read ^
       --add-file-context README.md ^
-      --approve-tool read_document ^
+      --approve-tool os__read_file ^
       --host 0.0.0.0 ^
       --port 8443 ^
       --public-url https://authmanager-agent.intern:8443/a2a ^

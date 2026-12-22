@@ -83,8 +83,8 @@ def test_built_in_image_tool_requires_approval(tmp_path):
         base_url = "local://test"
     agent = CliAgent(tmp_path, Model(), ())
     config = McpServerConfig(name="os", built_in=True, config={"allow_write_files": False})
-    assert agent._requires_approval(config, "read_file", "read_document") is False
-    assert agent._requires_approval(config, "analyze_image", "analyze_image") is True
+    assert agent._requires_approval(config, "read_file", "os__read_file") is False
+    assert agent._requires_approval(config, "analyze_image", "os__analyze_image") is True
 
 
 @pytest.mark.parametrize("raw", ["0", "541", "-1", "1.5", "nan", "inf", "abc", ""])

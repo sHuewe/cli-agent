@@ -28,10 +28,10 @@ def definition(name="show_view"):
 
 
 def test_frontend_tools_validate_schema_names_bounds_and_collisions():
-    translated = normalize_frontend_tools([definition()], server_names={"write_file"})
+    translated = normalize_frontend_tools([definition()], server_names={"os__write_file"})
     assert translated["show_view"]["function"]["parameters"]["required"] == ["view"]
     with pytest.raises(ValueError, match="MCP"):
-        normalize_frontend_tools([definition("write_file")], server_names={"write_file"})
+        normalize_frontend_tools([definition("os__write_file")], server_names={"os__write_file"})
     with pytest.raises(ValueError, match="Duplicate"):
         normalize_frontend_tools([definition(), definition()], server_names=set())
     for bad in ("", "with space", "symbol!", "é", "a" * 129):
@@ -119,7 +119,7 @@ def test_frontend_results_error_and_content_part_reduction():
     with pytest.raises(ValueError, match="error must be text"):
         checked_frontend_results(messages, pending)
     tampered = completed_messages()
-    tampered[1]["toolCalls"][0]["function"]["name"] = "write_file"
+    tampered[1]["toolCalls"][0]["function"]["name"] = "os__write_file"
     with pytest.raises(ValueError, match="changed"):
         checked_frontend_results(tampered, pending)
     tampered = completed_messages()
@@ -184,7 +184,7 @@ class FrontendFakeAgent:
     def __init__(self, session):
         self.session = session
         self.history = []
-        self._tool_routes = {"write_file": None}
+        self._tool_routes = {"os__write_file": None}
         self._agui_frontend_tools = {}
         self.started = 0
         self.resume_data = []
@@ -212,7 +212,7 @@ class FrontendFakeAgent:
         return "Opened the view"
 
     def tool_states_snapshot(self):
-        return [{"name": "write_file", "enabled": True}]
+        return [{"name": "os__write_file", "enabled": True}]
 
     def reset_history(self):
         self.history.clear()
@@ -425,7 +425,7 @@ async def test_agui_client_tool_rejections_and_pending_reset():
                       "messages": [{"id": "u", "role": "user", "content": "open"}],
                       "tools": [definition()]}
             for tools in (
-                [definition("write_file")],
+                [definition("os__write_file")],
                 [definition(), definition()],
                 [{**definition(), "parameters": {"type": "invalid"}}],
             ):
@@ -446,7 +446,7 @@ async def test_agui_client_tool_rejections_and_pending_reset():
                           *source["messages"],
                           {"id": "a", "role": "assistant", "toolCalls": [
                               {"id": "call-1", "type": "function", "function": {
-                                  "name": "write_file", "arguments": '{"view":"energy"}',
+                                  "name": "os__write_file", "arguments": '{"view":"energy"}',
                               }},
                           ]},
                           {"id": "t", "role": "tool",

@@ -51,7 +51,7 @@ def create_workspace_toolset(
     filesystem = SecureFileSystem(workspace)
 
     @tools.tool_plain()
-    async def list_directory(path: str = ".") -> str:
+    async def list_files(path: str = ".") -> str:
         """
         List files and directories directly below a workspace-relative path.
 
@@ -59,19 +59,19 @@ def create_workspace_toolset(
             path: Directory relative to the project workspace. Use "." for
                 the workspace root. Absolute paths and ".." are forbidden.
         """
-        return await filesystem.list_directory(path)
+        return await filesystem.list_files(path)
 
     @tools.tool_plain()
-    async def read_file(path: str, offset: int = 1, limit: int | None = None) -> str:
+    async def read_text_file(path: str, offset: int = 1, limit: int | None = None) -> str:
         """Read bounded UTF-8 text with native line numbers (offset is 1-based).
 
-        Use read_document for PDFs, Latin-1 text or ranges of large files.
+        Use read_file for PDFs, Latin-1 text or ranges of large files.
         Binary media and protected paths are never returned by this tool.
         """
         return await filesystem.read_file(path, offset, limit)
 
     @tools.tool_plain()
-    def read_document(
+    def read_file(
         path: str,
         start_line: int | None = None,
         end_line: int | None = None,
@@ -129,7 +129,7 @@ def create_workspace_toolset(
         return workspace.search_text(path, text, max_results)
 
     @tools.tool_plain()
-    def find_workspace_files(path: str, pattern: str, max_results: int = 100) -> str:
+    def find_files(path: str, pattern: str, max_results: int = 100) -> str:
         """
         Find files recursively below a workspace-relative path using a glob pattern.
 
@@ -145,7 +145,7 @@ def create_workspace_toolset(
         return workspace.find_files(path, pattern, max_results)
 
     @tools.tool_plain()
-    def workspace_file_info(path: str) -> str:
+    def file_info(path: str) -> str:
         """
         Return safe metadata for one workspace-relative file or directory.
 
@@ -218,7 +218,7 @@ def create_workspace_toolset(
             return workspace.delete_file(path)
 
         @tools.tool_plain(requires_approval=True)
-        async def create_directory(path: str) -> str:
+        async def make_directory(path: str) -> str:
             """
             Create a directory within the project workspace.
 

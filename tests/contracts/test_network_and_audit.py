@@ -90,7 +90,7 @@ enabled = true
 revision = "contract-regression"
 ''')
     contract.provider.script(
-        calls(call("write_file", {"path": "denied.txt", "content": body})),
+        calls(call("os__write_file", {"path": "denied.txt", "content": body})),
         secret_answer,
     )
     async with contract.builder(workspace_access="write", logging=LoggingConfig(debug_trace=True)).build() as agent:
@@ -162,13 +162,13 @@ async def test_native_admission_rejections_are_audited_and_recoverable(contract,
     if case == "unknown":
         batch = calls(call("unknown__tool", args))
     elif case == "flow-denied":
-        opts["tool_allowlist"] = ("read_file",)
-        batch = calls(call("write_file", args))
+        opts["tool_allowlist"] = ("os__read_text_file",)
+        batch = calls(call("os__write_file", args))
     elif case == "budget":
         opts["max_tool_calls"] = 1
-        batch = calls(call("write_file", {"path": "allowed.txt", "content": "allowed"}), call("write_file", args))
+        batch = calls(call("os__write_file", {"path": "allowed.txt", "content": "allowed"}), call("os__write_file", args))
     else:
-        batch = calls(call("write_file", "{"))
+        batch = calls(call("os__write_file", "{"))
     contract.provider.script(batch, "recovered")
     async with contract.builder(**opts).with_approval_callback(approve).build() as agent:
         assert (await agent.ask("Attempt the request")).answer == "recovered"
@@ -205,7 +205,7 @@ async def test_admin_enabled_real_otlp_collector_receives_metadata_not_tool_payl
     contract.policy("[telemetry]\nenabled = true\n")
     contract.project(extra=f'[telemetry]\nenabled = true\notlp_endpoint = "{endpoint}"\n')
     prompt, content, answer = "OTLP-PRIVATE-PROMPT", "OTLP-PRIVATE-ARGUMENT", "OTLP-PRIVATE-ANSWER"
-    contract.provider.script(calls(call("write_file", {"path": "denied.txt", "content": content})), answer)
+    contract.provider.script(calls(call("os__write_file", {"path": "denied.txt", "content": content})), answer)
     try:
         async with contract.builder(workspace_access="write").build() as agent:
             assert (await agent.ask(prompt)).answer == answer

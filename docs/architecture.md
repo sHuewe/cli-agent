@@ -80,7 +80,7 @@ This mixin manages MCP connection lifecycle:
 - Resolve external stdio name references to administrative `[[mcp.trusted_servers]]` launch profiles.
 - Discover tools via `list_tools()`.
 - Validate tool metadata and schemas.
-- Generate exposed names in `server__tool` form for external servers; built-in OS tools use their native/unprefixed names.
+- Generate exposed names in `server__tool` form uniformly for all MCP servers, including built-in OS, Data and OKF. Standalone native capabilities use their own raw tool names.
 - Map exposed tools to guarded built-in sessions or raw external `NativeMCPSession` routes; external MCP lifecycle and discovery use native `MCPToolset`.
 - Classify MCP instructions as trusted/untrusted.
 - Enable or disable servers during a session.

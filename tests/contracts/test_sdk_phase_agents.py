@@ -13,7 +13,7 @@ async def test_native_planning_main_handoff_and_no_persistent_plan(contract):
         nonlocal count
         count += 1
         assert 'current task' in str(messages)
-        assert 'write_file' not in {t.name for t in info.function_tools}
+        assert 'os__write_file' not in {t.name for t in info.function_tools}
         p = {'goal': 'test plan', 'steps': [{'id': 'step_1', 'status': 'pending', 'description': 'unique plan step'}]} if count == 1 else None
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'plan': p})])
     def main(messages, info):
@@ -44,13 +44,13 @@ async def test_custom_main_product_tools_still_require_approval(contract):
         nonlocal calls
         calls += 1
         if calls == 1:
-            assert 'write_file' in {t.name for t in info.function_tools}
-            return ModelResponse(parts=[ToolCallPart('write_file', {'path': 'phase.txt', 'content': 'no'}, tool_call_id='write1')])
+            assert 'os__write_file' in {t.name for t in info.function_tools}
+            return ModelResponse(parts=[ToolCallPart('os__write_file', {'path': 'phase.txt', 'content': 'no'}, tool_call_id='write1')])
         assert not target.exists()
         return ModelResponse(parts=[TextPart('denied')])
     async with contract.builder(workspace_access='write').with_approval_callback(approve).with_main_agent(Agent(FunctionModel(main))).build() as sdk:
         assert (await sdk.ask('Write only if approved')).answer == 'denied'
-    assert approvals == ['write_file']
+    assert approvals == ['os__write_file']
     assert not target.exists()
 
 
@@ -118,8 +118,8 @@ async def test_exported_main_agent_has_constructor_tools_and_uses_worker(contrac
         nonlocal calls
         calls += 1
         if calls == 1:
-            assert 'write_file' in {t.name for t in info.function_tools}
-            return ModelResponse(parts=[ToolCallPart('write_file', {'path': 'phase.txt', 'content': 'no'}, tool_call_id='write1')])
+            assert 'os__write_file' in {t.name for t in info.function_tools}
+            return ModelResponse(parts=[ToolCallPart('os__write_file', {'path': 'phase.txt', 'content': 'no'}, tool_call_id='write1')])
         assert not target.exists()
         return ModelResponse(parts=[TextPart('denied')])
 
@@ -131,7 +131,7 @@ async def test_exported_main_agent_has_constructor_tools_and_uses_worker(contrac
         result = await native.run('Write only if approved', model=FunctionModel(model))
         assert result.output == 'denied'
         assert (await sdk.get_state()).history_length == 0
-    assert approvals == ['write_file']
+    assert approvals == ['os__write_file']
     assert not target.exists()
 
 
@@ -179,7 +179,7 @@ async def test_exported_planning_agent_binds_read_only_tools(contract):
     def model(messages, info):
         names = {t.name for t in info.function_tools}
         assert REENTRY in names
-        assert 'write_file' not in names
+        assert 'os__write_file' not in names
         assert 'native standalone plan' in str(messages)
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'plan': None})])
     async with contract.builder(workspace_access='write').build() as sdk:
@@ -236,7 +236,7 @@ async def test_exported_sub_run_has_no_coordinator_tools(contract):
     from cli_agent.sdk.phases import SubAgentDependencies
     def model(messages, info):
         names = {t.name for t in info.function_tools}
-        assert 'read_file' in names
+        assert 'os__read_text_file' in names
         assert 'agent__start_sub_run' not in names
         assert 'agent__update_plan' not in names
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {

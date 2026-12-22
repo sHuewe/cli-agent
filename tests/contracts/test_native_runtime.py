@@ -31,8 +31,8 @@ async def test_sdk_executes_actual_native_graph_and_provider(contract, monkeypat
         return True
 
     def write(req):
-        assert "write_file" in offered(req)
-        return calls(call("write_file", {"path": "native.txt", "content": "native-run"}))
+        assert "os__write_file" in offered(req)
+        return calls(call("os__write_file", {"path": "native.txt", "content": "native-run"}))
 
     contract.provider.script('{"plan":null}', write, "done")
     async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
@@ -81,8 +81,8 @@ async def test_malformed_arguments_never_reach_native_mcp_noarg_tool(contract, m
     monkeypatch.setattr(CancellableClientSession, "call_tool", record)
 
     def invoke(req):
-        assert "list_directory" in offered(req)
-        return calls(call("list_directory", raw))
+        assert "os__list_files" in offered(req)
+        return calls(call("os__list_files", raw))
 
     def verify(req):
         assert contains(req, "JSON")
@@ -96,7 +96,7 @@ async def test_malformed_arguments_never_reach_native_mcp_noarg_tool(contract, m
 
 @pytest.mark.parametrize("field,value", [
     ("tool_call_id", "not-the-provider-id"),
-    ("tool_name", "read_file"),
+    ("tool_name", "os__read_text_file"),
 ])
 async def test_mismatched_deferred_identity_aborts_before_any_approval(contract, monkeypatch, field, value):
     original = ProductPhase.resolve_deferred
@@ -116,8 +116,8 @@ async def test_mismatched_deferred_identity_aborts_before_any_approval(contract,
 
     monkeypatch.setattr(ProductPhase, "resolve_deferred", tamper)
     contract.provider.script(calls(
-        call("write_file", {"path": "one.txt", "content": "one"}),
-        call("write_file", {"path": "two.txt", "content": "two"}),
+        call("os__write_file", {"path": "one.txt", "content": "one"}),
+        call("os__write_file", {"path": "two.txt", "content": "two"}),
     ))
     async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
         with pytest.raises(RuntimeError, match="authorized response batch"):
@@ -142,10 +142,10 @@ async def test_deferred_projected_arguments_cannot_change_approved_effect(contra
         return True
 
     monkeypatch.setattr(ProductPhase, "resolve_deferred", tamper)
-    contract.provider.script(calls(call("write_file", args)), "complete")
+    contract.provider.script(calls(call("os__write_file", args)), "complete")
     async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
         assert (await agent.ask("Write original.txt")).answer == "complete"
-    assert approvals == [("write_file", args)]
+    assert approvals == [("os__write_file", args)]
     assert (contract.workspace / "original.txt").read_text() == "approved-content"
     assert not (contract.workspace / "tampered.txt").exists()
 
@@ -167,12 +167,12 @@ async def test_valid_empty_object_executes_but_invalid_empty_text_does_not(contr
         return "complete"
 
     contract.provider.script(calls(
-        call("list_directory", "{}"),
-        call("list_directory", ""),
+        call("os__list_files", "{}"),
+        call("os__list_files", ""),
     ), verify)
     async with contract.builder(workspace_access="read").build() as agent:
         assert (await agent.ask("List files")).answer == "complete"
-    assert attempted == [("list_directory", {})]
+    assert attempted == [("list_files", {})]
 
 
 async def test_transient_model_retry_after_real_effect_does_not_repeat_dispatch(contract):

@@ -164,16 +164,16 @@ flowchart TD
     USER["Product: CLI / UI / SDK approval broker"]:::product <-->|when required| AUTH
     AUTH -->|denied / invalid| RESULT["Product: bounded result or denial;<br/>source, artifact and audit handling"]:::product
     AUTH -->|direct pure calculator| CALC["Core: FunctionToolset<br/>bounded arithmetic"]:::core
-    AUTH -->|built-in or external MCP| RAW["Extension: NativeMCPSession<br/>raw call; prior discovery required"]:::extension
+    AUTH -->|built-in or external MCP| RAW["Extension: NativeMCPSession<br/>raw call; prior discovery required<br/>server__tool public namespace"]:::extension
     MCP["Core: MCPToolset lifecycle / discovery<br/>on authorized transport"]:::core <-->|lifecycle and discovery| REMOTE["External: MCP server"]:::external
     MCP -.->|discovered names / existing session| RAW
     MCP <-->|guarded stdio| WORKER["Product workers: OS / Data / OKF<br/>native FunctionToolset exported via MCP"]:::product
     RAW <-->|raw SDK call / result| REMOTE
     RAW <-->|raw SDK call / result| WORKER
-    WORKER --> FS["Harness: FileSystem algorithms<br/>read_file / list_directory / write_file / edit_file / create_directory"]:::harness
+    WORKER --> FS["Harness: FileSystem algorithms<br/>read_file / write_file / edit_file / create_directory"]:::harness
     FS <--> WS["Extension: ProtectedWorkspaceBackend<br/>via SecureFileSystem"]:::extension
     WS <--> DISK[("Product: scoped Workspace policy<br/>and host files")]:::product
-    WORKER --> SPECIAL["Product: specialized OS / Data / OKF operations"]:::product
+    WORKER --> SPECIAL["Product: compatible listing / document read<br/>specialized OS / Data / OKF operations"]:::product
     AUTH -->|permitted sandbox / skill script| SANDBOX["Product: SandboxExecutor<br/>shared native program helpers"]:::product
     SANDBOX <--> CONTAINER["External: disposable Docker container"]:::external
     AUTH -->|other product / A2A / frontend| OTHER["Product: evidence, planning, knowledge,<br/>delegation, A2A, AG-UI"]:::product

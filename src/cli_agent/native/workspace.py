@@ -193,6 +193,30 @@ class SecureFileSystem:
         self.validate_call("list_directory", path)
         return await self.tools.list_directory(path, workspace=self.backend)
 
+    async def list_files(self, path="."):
+        """Product listing format over the same bounded protected workspace.
+
+        Do not parse the native model-facing listing: it deliberately omits
+        hidden entries and uses different formatting. The OS worker retains
+        the established tab-separated inventory without losing backend checks.
+        """
+        self.validate_call("list_directory", path)
+        directory = self.policy.resolve_direct_path(path)
+        root = str(_ROOT / directory.relative_to(self.policy.directory).as_posix())
+        try:
+            entries = await self.backend.list_dir(root)
+        except OSError:
+            raise WorkspaceError("Workspace directory cannot be listed.") from None
+        limit = self.filesystem.max_list_results
+        ordered = sorted(entries, key=lambda entry: (not entry.is_dir, entry.name.lower()))
+        lines = [
+            f"{'directory' if entry.is_dir else 'file'}\t{self.backend.relative(entry.path)}"
+            for entry in ordered[:limit]
+        ]
+        if len(ordered) > limit:
+            lines.append(f"[... truncated at {limit} entries]")
+        return "\n".join(lines) if lines else "(Ordner ist leer)"
+
     async def write_file(self, path, content):
         self.validate_call("write_file", path)
         return await self.tools.write_file(path, content, workspace=self.backend)

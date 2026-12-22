@@ -194,11 +194,11 @@ async def test_workspace_import_checks_os_permissions_and_exclusions(tmp_path):
                              literal_args=("--protected-path", str(protected)))
     agent = CliAgent(tmp_path, Model(), (config,), workspace_access="read", sandbox_policy=POLICY)
     agent._active_servers.add("os")
-    agent._server_tools["os"] = [{"function": {"name": "read_document"}}]
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
     assert SandboxTools._workspace_input(agent, "source.bin", 100) == b"\x00\xff"
     with pytest.raises((ValueError, RuntimeError)):
         SandboxTools._workspace_input(agent, "protected.bin", 100)
-    agent._disabled_tools.add("read_document")
+    agent._disabled_tools.add("os__read_file")
     with pytest.raises(SandboxError):
         SandboxTools._workspace_input(agent, "source.bin", 100)
 
@@ -900,7 +900,7 @@ async def test_workspace_import_has_no_private_artifact_exception(tmp_path):
     os_server = McpServerConfig(name="os", command="unused", built_in=True)
     agent = CliAgent(tmp_path, Model(), (os_server,), workspace_access="read", sandbox_policy=POLICY)
     agent._active_servers.add("os")
-    agent._server_tools["os"] = [{"function": {"name": "read_document"}}]
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
     store = agent._result_artifacts
     ref = store.save("private data", structured=False)
     assert store.workspace.resolve_readable_file(ref, direct=True) == tmp_path.resolve() / ref
@@ -933,7 +933,7 @@ async def test_workspace_import_rejects_link_alias_of_private_artifact(tmp_path,
     os_server = McpServerConfig(name="os", command="unused", built_in=True)
     agent = CliAgent(tmp_path, Model(), (os_server,), workspace_access="read", sandbox_policy=POLICY)
     agent._active_servers.add("os")
-    agent._server_tools["os"] = [{"function": {"name": "read_document"}}]
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
     store = agent._result_artifacts
     ref = store.save("private data", structured=False)
     alias = tmp_path / "alias.txt"
