@@ -21,7 +21,7 @@ path = "state/previous-step.json"
 ```
 
 The interpreter is optional: the default is the interpreter running cli-agent (`sys.executable`).
-The interpreter path may be absolute or workspace-relative, allowing independent virtual environments.
+The interpreter path may be absolute or relative to the fixed Flow Root, allowing independent virtual environments. Without `--flow-root`, relative paths remain workspace-relative. For a separate Flow Root, move any previously workspace-relative interpreter/venv into the trusted Flow Root or select a trusted absolute interpreter outside the data workspace; explicit paths within or through the workspace are rejected. Protect the venv and imported dependencies alongside the flow definition.
 Linux venv executable symlinks are supported. The script path must be relative to the fixed flow root (the workspace by default),
 refer to a regular file, and contain no symlink or junction components.
 

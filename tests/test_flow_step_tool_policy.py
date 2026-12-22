@@ -209,3 +209,31 @@ def test_independent_scopes_survive_os_worker_launch(tmp_path, monkeypatch, file
         workspace.write_file(files[0], "allowed")
     if dirs:
         workspace.make_directory(dirs[0])
+
+
+def test_subflow_rejects_unenforced_tool_policy(tmp_path):
+    (tmp_path / 'child.toml').write_text('version = 1\n[[steps]]\nid = "ask"\nprompt_file = "prompt.md"\n', encoding='utf-8')
+    (tmp_path / 'prompt.md').write_text('demo', encoding='utf-8')
+    (tmp_path / 'parent.toml').write_text('version = 1\n[[steps]]\nid = "child"\nflow = "child.toml"\n[steps.tool_policy]\nallowed_tools = []\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='tool_policy'):
+        load_flow(tmp_path / 'parent.toml', workspace=tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mkdir_field,expected', [('', True), ('mkdir_paths = []\n', False)])
+async def test_runner_preserves_explicit_empty_mkdir_scope(tmp_path, monkeypatch, mkdir_field, expected):
+    from types import SimpleNamespace
+    import cli_agent.workflows.flow as runner
+    flow = _flow(tmp_path, '''
+[steps.tool_policy]
+allowed_tools = ["write_file", "create_directory"]
+write_paths = ["out/concept.md"]
+''' + mkdir_field)
+    calls = []
+    async def fake(options, *, dependencies=None):
+        calls.append(options)
+        return SimpleNamespace(answer='ok', web_context_statuses=())
+    monkeypatch.setattr(runner, 'run_once', fake)
+    await runner.run_flow(flow, workspace=tmp_path)
+    assert len(calls) == 1
+    assert calls[0].scoped_mkdir_dirs == ((tmp_path / 'out',) if expected else ())

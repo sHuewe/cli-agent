@@ -17,7 +17,8 @@ from cli_agent.security.filesystem_security import (
 )
 
 
-def _windows_spelling(value: str) -> PureWindowsPath:
+def validate_windows_local_spelling(value: str) -> PureWindowsPath:
+    """Validate local Windows path grammar without host or filesystem probes."""
     path = PureWindowsPath(value)
     # Check before joining/normalizing: pathlib may otherwise eliminate an
     # ambiguous drive-relative, root-relative or device namespace spelling.
@@ -46,9 +47,9 @@ def _bounded_windows_local_path(
     is_reparse: Callable[[str], bool],
 ) -> PureWindowsPath:
     """Pure Windows path grammar with injectable host probes for both CI OSes."""
-    path = _windows_spelling(value)
+    path = validate_windows_local_spelling(value)
     if not path.is_absolute():
-        root = _windows_spelling(base)
+        root = validate_windows_local_spelling(base)
         if not root.is_absolute():
             raise ValueError("Knowledge base directory must be absolute.")
         path = root / path
@@ -73,14 +74,14 @@ def resolve_local_source(value: str | Path, *, base: Path | None = None) -> Path
             path = base / path
         return path.resolve()
 
-    _windows_spelling(str(value))
+    validate_windows_local_spelling(str(value))
     path = Path(value).expanduser()
-    _windows_spelling(str(path))
+    validate_windows_local_spelling(str(path))
     # Path.cwd() gets the process working directory, not the configured path.
     # Joining with it is lexical; the drive/ancestor checks happen next.
     if not path.is_absolute():
         directory = Path.cwd() if base is None else base.expanduser()
-        _windows_spelling(str(directory))
+        validate_windows_local_spelling(str(directory))
         if not directory.is_absolute():
             directory = Path.cwd() / directory
     else:
@@ -96,10 +97,10 @@ def resolve_local_source(value: str | Path, *, base: Path | None = None) -> Path
 def resolve_knowledge_path(value: str | Path, *, config_file: Path | None, workspace: Path) -> Path:
     """Resolve config-relative Knowledge paths, keeping absolute roots independent."""
     if os.name == "nt":
-        _windows_spelling(str(value))
+        validate_windows_local_spelling(str(value))
     path = Path(value).expanduser()
     if os.name == "nt":
-        _windows_spelling(str(path))
+        validate_windows_local_spelling(str(path))
     if path.is_absolute():
         return resolve_local_source(path)
     base = resolve_local_source(config_file).parent if config_file is not None else workspace

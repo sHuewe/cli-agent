@@ -33,7 +33,7 @@ ancestors of the requested target. All such grants are checked before
 creating any directory. Existing parents need no creation grant.
 `write_paths` applies to file mutations, `mkdir_paths` to directory
 creation. When no `mkdir_paths` are configured, only the immediate parent
-directories of `write_paths` are used.
+directories of `write_paths` are used. An explicitly empty `mkdir_paths = []` grants no directory creation. Subflow invocations must not set `tool_policy`; declare it on each model step in the child instead.
 
 When migrating a flow that relied on implicit creation of missing ancestors,
 either provision those ancestors before the scoped step or explicitly include
