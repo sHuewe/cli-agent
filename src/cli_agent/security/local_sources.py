@@ -1,4 +1,4 @@
-"""Resolve user-selected local Knowledge paths without initiating Windows UNC I/O.
+"""Resolve local source paths without initiating Windows UNC I/O.
 
 This is a product path policy, not an OS egress firewall. POSIX mounts and
 concurrent host-side changes remain deployment concerns.
@@ -25,7 +25,7 @@ def validate_windows_local_spelling(value: str) -> PureWindowsPath:
     if value.replace("/", "\\").startswith("\\") or (
         path.drive and (not re.fullmatch(r"[A-Za-z]:", path.drive) or not path.root)
     ):
-        raise ValueError("Knowledge paths must use local Windows drives; UNC, device and drive-relative paths are not allowed.")
+        raise ValueError("Local paths must use local Windows drives; UNC, device and drive-relative paths are not allowed.")
     for component in path.parts[1:] if path.anchor else path.parts:
         if component not in {".", ".."}:
             validate_portable_relative_path(component)
@@ -51,23 +51,23 @@ def _bounded_windows_local_path(
     if not path.is_absolute():
         root = validate_windows_local_spelling(base)
         if not root.is_absolute():
-            raise ValueError("Knowledge base directory must be absolute.")
+            raise ValueError("Local base directory must be absolute.")
         path = root / path
     path = PureWindowsPath(ntpath.normpath(str(path)))
     # GetDriveTypeW identifies mapped network drives before any directory
     # access. Unknown and invalid volumes also fail closed.
     if drive_type(path.anchor) not in {2, 3, 5, 6}:  # local removable/fixed/CD/RAM
-        raise ValueError("Knowledge paths must use a local Windows drive, not a network or unknown volume.")
+        raise ValueError("Local paths must use a local Windows drive, not a network or unknown volume.")
     # Probe ancestors lexically, without following a reparse point. This
     # includes the root itself and rejects junctions before inspecting children.
     for entry in (*reversed(path.parents), path):
         if is_reparse(str(entry)):
-            raise ValueError("Knowledge paths must not traverse Windows reparse points.")
+            raise ValueError("Local paths must not traverse symlinks or Windows reparse points.")
     return path
 
 
 def resolve_local_source(value: str | Path, *, base: Path | None = None) -> Path:
-    """Resolve a local Knowledge path. On Windows, validate before any I/O."""
+    """Resolve a local source path. On Windows, validate before any I/O."""
     if os.name != "nt":
         path = Path(value).expanduser()
         if not path.is_absolute() and base is not None:

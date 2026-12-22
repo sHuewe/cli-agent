@@ -47,7 +47,7 @@ def test_reparse_ancestor_rejected_before_child_access():
         if path.startswith("C:\\junction\\"):
             pytest.fail("Must not inspect children of a reparse point")
         return False
-    with pytest.raises(ValueError, match="reparse"):
+    with pytest.raises(ValueError, match="symlinks or Windows reparse points"):
         _bounded_windows_local_path(r"C:\junction\kb\index.md", base=r"C:\base",
                                     drive_type=lambda _: 3, is_reparse=reparse)
     assert probes == ["C:\\", r"C:\junction"]
