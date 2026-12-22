@@ -216,6 +216,18 @@ Rollback must at least support:
 - Disabling optional MCP extensions.
 - Rotating credentials or tokens when needed.
 
+On Windows, the convenience script `scripts/setup-admin-config.ps1`
+writes and flushes a new BOM-free policy in the protected policy directory,
+checks its contents, owner and exact ACL, then replaces the destination by
+a same-volume Windows rename. It does not delete the previous policy first
+or inherit the destination's possibly unsafe ACL. If staging or replacement
+fails, setup fails and an existing valid policy remains at its original path.
+A process already running may retain its loaded policy until restarted.
+Managed deployment should perform controlled updates, retain the prior package
+and policy, and verify effective settings after restarting. This does not
+make first-time installation, arbitrary external policy edits or concurrent
+administrative changes transactional.
+
 Version application and policy separately. An organization should not need to rebuild `cli-agent` merely because a permitted internal host changes.
 
 ## 7. Optional MCP extensions
