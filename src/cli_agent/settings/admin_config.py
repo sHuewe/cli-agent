@@ -230,8 +230,17 @@ def _parse_tls_trust(values: Any, allowed_hosts: tuple[str, ...]) -> tuple[TlsTr
     return tuple(rules)
 
 
+def _reject_unknown_admin_fields(
+    values: dict[str, Any], allowed: set[str], *, section: str,
+) -> None:
+    unknown = set(values) - allowed
+    if unknown:
+        raise ValueError(f"{section} contains unknown fields: {', '.join(sorted(unknown))}.")
+
+
 def _model_credential_rule(values: dict[str, Any], index: int) -> ModelCredentialRule:
     section = f"[[model.credentials]] #{index + 1}"
+    _reject_unknown_admin_fields(values, {"provider", "host", "allowed_api_key_envs"}, section=section)
     provider = str(values.get("provider", "")).strip().lower()
     host = str(values.get("host", "")).strip().lower().rstrip(".")
     if provider not in {"openai", "ollama"}:
@@ -244,6 +253,7 @@ def _model_credential_rule(values: dict[str, Any], index: int) -> ModelCredentia
 
 def _web_provider(values: dict[str, Any], index: int) -> WebProviderConfig:
     section = f"[[web.providers]] #{index + 1}"
+    _reject_unknown_admin_fields(values, {"type", "base_url", "token_env"}, section=section)
     provider_type = str(values.get("type", "")).strip().lower()
     if provider_type != "confluence":
         raise ValueError(f"{section}.type muss derzeit 'confluence' sein.")
@@ -490,10 +500,20 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         return AdminConfig()
     with config_file.open("rb") as handle:
         values = tomllib.load(handle)
+    _reject_unknown_admin_fields(
+        values,
+        {"network", "model", "web", "mcp", "a2a", "sandbox", "telemetry", "logging", "security_audit", "output"},
+        section="admin_config.toml",
+    )
 
     network_values = values.get("network", {})
     if not isinstance(network_values, dict):
         raise ValueError("[network] in admin_config.toml muss eine Tabelle sein.")
+    _reject_unknown_admin_fields(
+        network_values,
+        {"model_allowed_hosts", "mcp_allowed_hosts", "web_allowed_hosts", "a2a_allowed_hosts", "tls_trust"},
+        section="[network]",
+    )
     model_hosts = _host_list(network_values, "model_allowed_hosts", LOCAL_HOSTS)
     mcp_hosts = _host_list(network_values, "mcp_allowed_hosts", LOCAL_HOSTS)
     web_hosts = _host_list(network_values, "web_allowed_hosts", ())
@@ -511,6 +531,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     model_values = values.get("model", {})
     if not isinstance(model_values, dict):
         raise ValueError("[model] in admin_config.toml muss eine Tabelle sein.")
+    _reject_unknown_admin_fields(model_values, {"credentials"}, section="[model]")
     raw_credentials = model_values.get("credentials", [])
     if not isinstance(raw_credentials, list) or not all(isinstance(value, dict) for value in raw_credentials):
         raise ValueError("[[model.credentials]] muss eine Liste von Tabellen sein.")
@@ -525,6 +546,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     web_values = values.get("web", {})
     if not isinstance(web_values, dict):
         raise ValueError("[web] in admin_config.toml muss eine Tabelle sein.")
+    _reject_unknown_admin_fields(web_values, {"providers"}, section="[web]")
     raw_web_providers = web_values.get("providers", [])
     if not isinstance(raw_web_providers, list) or not all(isinstance(value, dict) for value in raw_web_providers):
         raise ValueError("[[web.providers]] muss eine Liste von Tabellen sein.")
@@ -550,6 +572,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
             "[mcp].allow_untrusted_stdio is no longer supported. External stdio MCP servers "
             "must be defined individually by administrators through [[mcp.trusted_servers]]."
         )
+    _reject_unknown_admin_fields(mcp_values, {"trusted_servers"}, section="[mcp]")
     raw_trusted_servers = mcp_values.get("trusted_servers", [])
     if not isinstance(raw_trusted_servers, list) or not all(isinstance(value, dict) for value in raw_trusted_servers):
         raise ValueError("[[mcp.trusted_servers]] muss eine Liste von Tabellen sein.")

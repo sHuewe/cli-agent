@@ -1235,3 +1235,12 @@ async def test_malformed_frontend_arguments_are_rejected_without_handoff():
         tools=list(agent._agui_frontend_tools.values()), routes={}, enabled_server_names=set(),
         max_tool_calls=4, phase="main",
     ) == "No handoff"
+
+
+@pytest.mark.parametrize("name", [
+    "agent__start_sub_run", "agent__request_image_extraction", "agent__future_tool",
+    "knowledge_reentry__request_additional_knowledge", "skill__future__tool", "a2a__other__ask",
+])
+def test_frontend_cannot_shadow_internal_names_without_discovery(name):
+    with pytest.raises(ValueError, match="colliding"):
+        normalize_frontend_tools([definition(name)], server_names=set())

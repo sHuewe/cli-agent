@@ -19,21 +19,17 @@ from mcp.client.streamable_http import streamable_http_client
 
 from cli_agent.security.mcp_diagnostics import install_managed_mcp_diagnostics
 from cli_agent.security.mcp_path_policy import write_path_policy
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
-from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.context.agent_knowledge import EXPECTED_KNOWLEDGE_TOOLS
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.state.agent_types import EffectToolSession, ServerConfig, ToolRoute, _RuntimeMcpServerConfig
 from cli_agent.settings.config import McpServerConfig
 from cli_agent.settings.admin_config import resolve_trusted_stdio_command
-from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME
-from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
 from cli_agent.security.mcp_limits import (
     MCP_INITIALIZE_TIMEOUT_SECONDS,
     MCP_LIST_TOOLS_TIMEOUT_SECONDS,
     await_mcp_operation,
 )
+from cli_agent.security.tool_names import is_reserved_internal_tool_name
 from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata_async
 from cli_agent.security.network_policy import validate_http_url
 from cli_agent.security.tls import create_tls_context
@@ -138,6 +134,12 @@ class McpLifecycleMixin:
                 pass
             server_stack = self._server_stacks.pop(server_name, None)
             if server_stack is not None:
+                # A later discovery can return a different contract under the
+                # same tool name. Interactive grants cannot cross that boundary.
+                self._session_approved_tools.difference_update(
+                    name for name, route in self._tool_routes.items()
+                    if route[2].name == server_name
+                )
                 try:
                     await server_stack.aclose()
                 finally:
@@ -170,6 +172,7 @@ class McpLifecycleMixin:
     async def start(self) -> None:
         if self._exit_stack is not None:
             return
+        self._session_approved_tools.clear()
         if getattr(self.logging_config, "debug_trace", False) is True:
             self._debug_trace = DebugTrace(self.workspace_directory)
             trace_event(self, "session.started", flow_step=getattr(self, "dump_file_prefix", None))
@@ -198,6 +201,7 @@ class McpLifecycleMixin:
                 trace_event(self, "session.ready", system_prompt=system_prompt, tools=self._model_tools())
             self._exit_stack = stack
         except BaseException as exc:
+            self._session_approved_tools.clear()
             trace_event(self, "session.start_failed", error_type=type(exc).__name__)
             if getattr(self, "_debug_trace", None) is not None:
                 self._debug_trace.close()
@@ -281,7 +285,7 @@ class McpLifecycleMixin:
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
                 # before committing routes, tool definitions or identity state.
-                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME} | SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(exposed_name) or exposed_name.startswith("a2a__"):
+                if is_reserved_internal_tool_name(exposed_name):
                     raise RuntimeError(
                         f"MCP tool name {exposed_name!r} is reserved for an "
                         "internal agent tool."
@@ -692,6 +696,10 @@ class McpLifecycleMixin:
         return NativeMCPSession(toolset), toolset.instructions
 
     async def close(self) -> None:
+        # Interactive approvals belong to this connection/session lifetime.
+        # Clear even on an already-closed or partially initialized instance.
+        # Explicit CLI/Flow preapprovals live in the callback, not this set.
+        self._session_approved_tools.clear()
         from cli_agent.runtime.image_extraction import ImageContext
         self._image_context = ImageContext()
         self._image_model_client = None

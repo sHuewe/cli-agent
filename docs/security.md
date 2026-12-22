@@ -91,6 +91,13 @@ A compromised or malfunctioning **already approved** MCP may therefore consume s
 
 The residual risk is currently accepted rather than adding a fork, private SDK hook or custom replacement transport. External stdio needs an approved launch profile, HTTP destinations need an approved host, and built-in MCPs come from project source. The known impact is primarily availability/resource exhaustion within an already authorized MCP boundary; no corresponding privilege escalation or data exfiltration is known. Current limits still bound subsequent agent/prompt/log processing but are **not transport/preparse DoS limits**. Prefer a future official client-side response-size limit in the MCP Python SDK when available.
 
+### Internal tool identities
+
+The product reserves the exposed namespaces `agent__`, `a2a__`, `skill__` and
+`knowledge_reentry__` for internal dispatch. MCP and AG-UI frontend catalogues
+cannot register into them, even when the corresponding capability is inactive.
+Rename conflicting external tools/server aliases before use.
+
 ### MCP metadata-only confidentiality
 
 A result explicitly marked `only_metadata_to_llm = true` is never forwarded as raw
@@ -190,7 +197,7 @@ Transport credentials are separate host-managed values from administrator config
 
 ### Built-in OS writes
 
-Built-in workspace OS MCP is read-only by default; `--with-os-write` explicitly enables mutating tools (`write_file`, `delete_file`, `make_directory`, `copy_file`), each still requiring approval. Administrative auto-approvals for external trusted MCPs cannot bypass this built-in rule. A user may explicitly approve one built-in write tool for the session or process via `--approve-tool`; others remain separately gated. Workspace containment and sensitive paths are never bypassed by approval.
+Built-in workspace OS MCP is read-only by default; `--with-os-write` explicitly enables mutating tools (`write_file`, `delete_file`, `make_directory`, `copy_file`), each still requiring approval. Administrative auto-approvals for external trusted MCPs cannot bypass this built-in rule. A user may explicitly approve one built-in write tool for the session or process via `--approve-tool`; others remain separately gated. Interactive session grants are discarded on close or failed startup and when disconnecting a tool's MCP server, so reconnecting with a different contract does not inherit them. Explicit invocation preapprovals and administrator-pinned approvals are evaluated independently. Workspace containment and sensitive paths are never bypassed by approval.
 The public `Workspace` facade also enforces its own write grant at every
 mutation, including direct standalone calls without an MCP or native toolset.
 Internal MCP-result persistence is separate: the host selects a random session
@@ -423,6 +430,8 @@ User/project configuration cannot define network allowlists or arbitrary externa
 
 - Windows: `C:\ProgramData\cli-agent\admin_config.toml`
 - Linux: `/etc/cli-agent/admin_config.toml`
+
+Unknown keys at every fixed administrative schema level are rejected at policy load time, including misspelled sections and credential fields. Intentionally omitted optional settings retain their restrictive defaults; administrator-defined maps (for example sandbox runtime names and HTTP header names) remain extensible.
 
 Without this file, model/HTTP MCP access is localhost-only; web, external stdio, external tool autoapprovals, external instruction trust and optional telemetry export are disabled. On Windows, `scripts/setup-admin-config.ps1` can configure ACLs in an elevated PowerShell. Normal users may read, but not change, policy. Trusted external server profiles are intentionally reviewed and added separately.
 
