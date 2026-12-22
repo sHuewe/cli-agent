@@ -109,8 +109,18 @@ namespace CliAgent {
     }
 }
 
+# Use the platform ACL APIs rather than PowerShell module autoloading.
+# Windows PowerShell 5.1 uses .NET Framework; PowerShell 7 uses the
+# FileSystemAclExtensions methods on modern .NET.
+function Get-PolicyFileAcl([string]$Path) {
+    if ($PSVersionTable.PSEdition -eq "Desktop") {
+        return [IO.File]::GetAccessControl($Path)
+    }
+    return [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($Path))
+}
+
 function Assert-ProtectedPolicyAcl([string]$Path) {
-    $acl = Get-Acl -LiteralPath $Path
+    $acl = Get-PolicyFileAcl -Path $Path
     $sidType = [Security.Principal.SecurityIdentifier]
     $adminSid = 'S-1-5-32-544'
     $systemSid = 'S-1-5-18'
