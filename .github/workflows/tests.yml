@@ -284,18 +284,21 @@ jobs:
           retention-days: 30
 
   dependency-audit:
-    name: Dependency audit / ${{ matrix.os }} / ${{ matrix.profile }}
+    name: Dependency audit / ${{ matrix.os }} / Python ${{ matrix.python-version }} / ${{ matrix.profile }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         profile: [core, web, telemetry]
+        # Full evidence runs cover every supported Python minor; release sub-PRs
+        # retain the fast 3.11 reference matrix.
+        python-version: ${{ fromJSON((github.event_name != 'pull_request' || github.base_ref == 'main') && '["3.11","3.12","3.13","3.14"]' || '["3.11"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
       - name: Install pinned uv
         run: python -m pip install uv==0.12.13
       - name: Verify lockfile
@@ -304,24 +307,29 @@ jobs:
         shell: bash
         env:
           AUDIT_PROFILE: ${{ matrix.profile }}
+          AUDIT_PYTHON: ${{ matrix.python-version }}
         run: |
           if [[ "$AUDIT_PROFILE" == "core" ]]; then
-            uv sync --frozen --no-dev --no-install-project
+            uv sync --python "$AUDIT_PYTHON" --frozen --no-dev --no-install-project
           else
-            uv sync --frozen --no-dev --no-install-project --extra "$AUDIT_PROFILE"
+            uv sync --python "$AUDIT_PYTHON" --frozen --no-dev --no-install-project --extra "$AUDIT_PROFILE"
           fi
       - name: Audit installed profile using isolated scanner
         shell: bash
+        env:
+          AUDIT_PYTHON: ${{ matrix.python-version }}
         run: |
           mkdir -p audit
+          uv run --no-sync python -c 'import os, sys; actual = ".".join(map(str, sys.version_info[:2])); sys.exit(0 if actual == os.environ["AUDIT_PYTHON"] else f"Wrong audit interpreter: {actual}")'
           site_packages="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))' | tr -d '\r')"
           uv pip list --python .venv --format json > audit/dependencies.json
           uv tool run --from pip-audit==2.10.1 pip-audit --strict --path "$site_packages" --format json --output audit/pip-audit.json
+          python scripts/check_optional_dependency_audit.py audit/dependencies.json audit/pip-audit.json 0 --require-clean
       - name: Upload audit evidence (including findings)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: dependency-audit-${{ matrix.os }}-${{ matrix.profile }}-${{ github.sha }}
+          name: dependency-audit-${{ matrix.os }}-py${{ matrix.python-version }}-${{ matrix.profile }}-${{ github.sha }}
           path: audit/
           if-no-files-found: warn
           retention-days: 30
