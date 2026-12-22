@@ -21,7 +21,7 @@ dependencies = [
     "PyYAML>=6.0",
     "trafilatura>=2.2,<3",
     "pandas>=2.2,<4",
-    "pydantic-ai==2.82.0",
+    "pydantic-ai-slim[openai,mcp]==2.82.0",
     "pydantic-ai-harness==0.82.0",
 ]
 
