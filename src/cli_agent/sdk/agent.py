@@ -243,37 +243,37 @@ class Agent:
             knowledge_trace=collector.snapshot() if collector is not None else None,
         )
 
-    def _get_phase_agent(self, phase: str):
+    def _get_phase_agent(self, phase: str, *, detached: bool = False):
         from .phases import configured_phase_agent
         if phase in self._phase_agents:
             return self._phase_agents[phase]
         return configured_phase_agent(phase, self._config, self._policy,
             workspace=Path(self._options.get("workspace", Path.cwd())),
-            system_prompt_override=self._system_prompt_override)
+            system_prompt_override=self._system_prompt_override, sdk=None if detached else self)
 
-    def get_planning_agent(self) -> NativeAgent[PlanningDependencies, PlanningOutput]:
-        """Create a detached native planning agent; caller owns run/tool lifecycle."""
-        return self._get_phase_agent("planning")
+    def get_planning_agent(self, *, detached: bool = False) -> NativeAgent[PlanningDependencies, PlanningOutput]:
+        """Create a native planning agent; detached=True omits session tools."""
+        return self._get_phase_agent("planning", detached=detached)
 
-    def get_knowledge_agent(self) -> NativeAgent[KnowledgeDependencies, KnowledgeOutput]:
-        """Create a detached native knowledge agent; caller owns run/tool lifecycle."""
-        return self._get_phase_agent("knowledge")
+    def get_knowledge_agent(self, *, detached: bool = False) -> NativeAgent[KnowledgeDependencies, KnowledgeOutput]:
+        """Create a native knowledge agent; detached=True omits session tools."""
+        return self._get_phase_agent("knowledge", detached=detached)
 
-    def get_main_agent(self) -> NativeAgent[MainDependencies, str]:
-        """Create a detached native main agent; caller owns run/tool lifecycle."""
-        return self._get_phase_agent("main")
+    def get_main_agent(self, *, detached: bool = False) -> NativeAgent[MainDependencies, str]:
+        """Create a native main agent; detached=True omits session tools."""
+        return self._get_phase_agent("main", detached=detached)
 
-    def get_image_extraction_agent(self) -> NativeAgent[ImageExtractionDependencies, str]:
-        """Create a detached native image_extraction agent; caller owns run/tool lifecycle."""
-        return self._get_phase_agent("image_extraction")
+    def get_image_extraction_agent(self, *, detached: bool = False) -> NativeAgent[ImageExtractionDependencies, str]:
+        """Create a native image_extraction agent; detached=True omits session tools."""
+        return self._get_phase_agent("image_extraction", detached=detached)
 
-    def get_evidence_validation_agent(self) -> NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]:
-        """Create a detached native evidence_validation agent; caller owns run/tool lifecycle."""
-        return self._get_phase_agent("evidence_validation")
+    def get_evidence_validation_agent(self, *, detached: bool = False) -> NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]:
+        """Create a native evidence_validation agent; detached=True omits session tools."""
+        return self._get_phase_agent("evidence_validation", detached=detached)
 
-    def get_sub_agent(self) -> NativeAgent[SubAgentDependencies, SubAgentOutput]:
-        """Create a detached native sub agent; caller owns run/tool lifecycle."""
-        return self._get_phase_agent("sub")
+    def get_sub_agent(self, *, detached: bool = False) -> NativeAgent[SubAgentDependencies, SubAgentOutput]:
+        """Create a native sub agent; detached=True omits session tools."""
+        return self._get_phase_agent("sub", detached=detached)
 
     async def start(self) -> None:
         if self._closed:
@@ -336,11 +336,16 @@ class Agent:
                             future.set_exception(RuntimeError("Agent beendet."))
                         continue
                     self._active_future = future
+                    from .session_phases import active_sdk_phases
+                    worker_token = active_sdk_phases.set((*active_sdk_phases.get(), self))
                     try:
                         # The worker owns the MCP AnyIO scopes, so the running
                         # ask must execute and be cancelled on this same task.
                         if action == "ask":
                             result = await self._run_with_events(runtime, *payload) if isinstance(payload, tuple) else await self._run_with_events(runtime, payload)
+                        elif action == "native_phase":
+                            from .session_phases import run_session_phase
+                            result = await run_session_phase(runtime, payload)
                         elif action == "reset_history":
                             runtime.reset_history()
                             result = None
@@ -399,6 +404,7 @@ class Agent:
                         if not future.done():
                             future.set_result(result)
                     finally:
+                        active_sdk_phases.reset(worker_token)
                         self._active_future = None
         except asyncio.CancelledError:
             if not self._ready.done():
@@ -429,6 +435,9 @@ class Agent:
         return await self._request("ask", (prompt, images) if images else prompt)
 
     async def _request(self, action: str, payload: Any = None) -> Any:
+        from .session_phases import active_sdk_phases
+        if self in active_sdk_phases.get() or asyncio.current_task() is self._worker_task:
+            raise RuntimeError("Cannot reenter the SDK session during its native phase run.")
         if self._closed or self._worker_task is None or self._queue is None or self._worker_task.done():
             raise RuntimeError("Agent ist nicht gestartet.")
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()

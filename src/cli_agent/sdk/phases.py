@@ -1,8 +1,7 @@
-"""Public native phase contracts and configured standalone agent factories.
+"""Public phase contracts and native agent factories.
 
-Standalone agents reuse the configured provider and phase prompts; the host
-supplies native toolsets, dependencies, message history and usage limits. They
-are not handles to a running SDK worker or a way to export its permissions.
+Tool-bearing phases can bind native constructor toolsets to a live SDK
+session. Detached definitions remain available for independent configuration.
 """
 from cli_agent.native.phase_contracts import (
     PlanStep, Plan, OpenQuestion, PlanningOutput, KnowledgeOutput,
@@ -17,7 +16,7 @@ __all__ = ["PlanStep", "Plan", "OpenQuestion", "PlanningOutput", "KnowledgeOutpu
            "EvidenceValidationDependencies", "SubAgentDependencies"]
 
 
-def configured_phase_agent(phase, config, policy, *, workspace, system_prompt_override):
+def configured_phase_agent(phase, config, policy, *, workspace, system_prompt_override, sdk=None):
     from cli_agent.models.model_factory import create_model_client
     from cli_agent.native.phase_agents import ConfiguredPhaseModel, create_phase_agent
     from cli_agent.platform.execution import _resolve_base_system_prompt
@@ -49,4 +48,11 @@ def configured_phase_agent(phase, config, policy, *, workspace, system_prompt_ov
         model_config = config.vision.resolve(model_config)
     client = create_model_client(model_config, network=policy.network,
                                  credential_rules=policy.model_credentials)
+    from .session_phases import BOUND_PHASES, SessionPhaseCapability, SessionPhaseToolset
+    if sdk is not None and phase in BOUND_PHASES:
+        toolset = SessionPhaseToolset()
+        return create_phase_agent(phase, ConfiguredPhaseModel(client), "",
+                                  toolsets=[toolset],
+                                  capabilities=[SessionPhaseCapability(sdk, phase, toolset)],
+                                  session_bound=True)
     return create_phase_agent(phase, ConfiguredPhaseModel(client), instructions)

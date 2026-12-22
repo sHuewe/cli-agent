@@ -34,10 +34,14 @@ class ConfiguredPhaseModel(Model):
         return await self.client.request_native(messages, model_settings, model_request_parameters)
 
 
-def create_phase_agent(phase: str, model, instructions: str) -> Agent:
+def create_phase_agent(phase: str, model, instructions: str, *, toolsets=None, capabilities=None, session_bound=False) -> Agent:
     deps_type, output_type = PHASE_CONTRACTS[phase]
     native = AgentFactory(model).create(instructions=instructions, deps_type=deps_type,
-                                       output_type=output_type, max_tool_concurrency=1, retries=2)
+                                       output_type=output_type, max_tool_concurrency=1, retries=2,
+                                       toolsets=toolsets, capabilities=capabilities)
+    if session_bound:
+        native._cli_agent_session_bound = True
+        return native  # the session capability validates against the authoritative registry
     # Output validators use the run's source/evidence registry, not a model's
     # claim that an arbitrary identifier is trusted.
     if phase == 'knowledge':
@@ -58,6 +62,9 @@ def create_phase_agent(phase: str, model, instructions: str) -> Agent:
 def check_replacement(phase: str, agent: Agent) -> None:
     if not isinstance(agent, Agent):
         raise TypeError('Expected a native pydantic_ai.Agent.')
+    if getattr(agent, '_cli_agent_session_bound', False):
+        raise TypeError('Session-bound agents cannot replace a phase in a different runtime. '
+                        'Use get_*_agent(detached=True) for substitution.')
     deps_type, output_type = PHASE_CONTRACTS[phase]
     if agent.output_type is not output_type:
         raise TypeError(f'{phase} expects output_type={output_type.__name__}.')

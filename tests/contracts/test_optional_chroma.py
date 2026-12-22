@@ -12,7 +12,8 @@ FACT = "VERIFIED-CHROMA-FACT-913"
 QUERY = "Find the recorded contract fact"
 
 
-async def test_real_chroma_selection_and_provenance(contract):
+@pytest.mark.parametrize("native_export", [False, True])
+async def test_real_chroma_selection_and_provenance(contract, native_export):
     chromadb = pytest.importorskip("chromadb")
     database = contract.root / "chroma"
     endpoint = contract.provider.url.removesuffix("/v1")
@@ -60,12 +61,27 @@ required = true
         assert "vector__knowledge_search" not in offered(req)
         return "grounded answer"
 
-    contract.provider.script(embed, select, main)
-    async with contract.builder().with_knowledge_trace(include_content=True).build() as agent:
-        result = await agent.ask(QUERY)
-    assert result.answer == "grounded answer"
-    assert any(hit.content == FACT for hit in result.knowledge_trace.selected)
-    assert any(event.phase == "knowledge" for event in result.events)
+    if native_export:
+        from .harness import call, calls
+        from cli_agent.sdk.phases import KnowledgeDependencies
+        def native_select(req):
+            value = json.loads(select(req))
+            output_name = next(name for name in offered(req) if name.startswith("final_result"))
+            return calls(call(output_name, value))
+        contract.provider.script(embed, native_select)
+        async with contract.builder().build() as agent:
+            deps = KnowledgeDependencies()
+            result = await agent.get_knowledge_agent().run(QUERY, deps=deps)
+            assert result.output.found_content
+            assert FACT in str(deps.retrieved)
+            assert "fixture.pdf" in str(deps.retrieved)
+    else:
+        contract.provider.script(embed, select, main)
+        async with contract.builder().with_knowledge_trace(include_content=True).build() as agent:
+            result = await agent.ask(QUERY)
+        assert result.answer == "grounded answer"
+        assert any(hit.content == FACT for hit in result.knowledge_trace.selected)
+        assert any(event.phase == "knowledge" for event in result.events)
     assert collection.count() == 1
     unchanged = collection.get(ids=["contract-record"])
     assert unchanged["documents"] == [FACT]

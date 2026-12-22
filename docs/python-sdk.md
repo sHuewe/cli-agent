@@ -861,31 +861,68 @@ The caller supplies image bytes explicitly; no workspace tool or separate approv
 
 ## Native phase agents (experimental SDK-only extension)
 
-The six fixed phase entry points expose **actual `pydantic_ai.Agent`** objects.
-They do not require entering the SDK session to obtain them. The default getter
-creates a fresh, detached definition using the configured (administrator-checked)
-model/provider and the relevant phase instructions. The standalone host owns
-its history, dependencies, registered tools/capabilities and usage limits. The
-managed runtime's tool catalogs, MCP connections, evidence ledger and active
-skills are run-local: a getter does not export a live session, clone its
-permissions, or attach a second managed effect path. Use the existing native
-[toolset factories](native-builtin-toolsets.md) for standalone local tools and
-[reusable security components](v1.2.0-secure-components.md) for explicit host policy.
+The six fixed phase entry points expose **actual `pydantic_ai.Agent` objects**.
+Planning, Knowledge, Main and Sub return a fresh session-bound native agent by
+default. Its constructor registers a native dynamic external toolset and a
+native capability. The model, trusted instructions, and the per-phase tool
+scope come from the configured cli-agent. The SDK worker owns the live MCP
+sessions and remains exclusively reserved while the native graph runs.
+There is no second agent loop hidden behind the returned agent.
+
+Obtain the definitions before or after entering the SDK, but run tool-bearing
+ones only while the SDK is started. Tools are resolved from the current policy,
+servers and skills at run time, so disabling a server changes the next run's
+catalog even when reusing the same native Agent object. The caller does not
+have to pass product toolsets to `run()`.
 
 ```python
 from cli_agent.sdk import AgentBuilder
-from cli_agent.sdk.phases import PlanningDependencies, PlanningOutput
-from pydantic_ai.usage import UsageLimits
+from cli_agent.sdk.phases import KnowledgeDependencies, KnowledgeOutput
 
-sdk = (AgentBuilder()
-       .with_admin_config(path="admin.toml")
-       .with_project_config(path="config.toml")
-       .build())
-planner = sdk.get_planning_agent()
-result = await planner.run("Prepare the analysis", deps=PlanningDependencies(),
-                           usage_limits=UsageLimits(request_limit=8))
-assert isinstance(result.output, PlanningOutput)
+async with (AgentBuilder()
+            .with_admin_config(path="admin.toml")
+            .with_project_config(path="config.toml")
+            .build()) as sdk:
+    knowledge = sdk.get_knowledge_agent()
+    deps = KnowledgeDependencies()
+    result = await knowledge.run("How does the AuthManager work?", deps=deps)
+    assert isinstance(result.output, KnowledgeOutput)
+    # The verified selection, assembled from the real OKF / Chroma backend.
+    print(result.output)
+    print(deps.retrieved)
+    # Standard Pydantic AI interfaces for graph inspection:
+    print(knowledge.toolsets)
+    print(result.all_messages())
 ```
+
+Knowledge requires an active configured backend. It executes the normal
+host-initiated index/search preflight, then exposes the authorized follow-up
+tools; selection is checked against the fresh host source registry.
+Planning exposes only read-only preparation tools and may invoke Knowledge.
+Main exposes the configured working tools with the original approval, schema,
+workspace, source-registration and tool-budget broker.
+Sub uses the normal delegated scope (no further sub-runs, no coordinator plan,
+no implicitly delegated skills or findings; requires enabled sub-runs).
+Image extraction and evidence validation are intentionally tool-free and can
+run detached, using explicit native inputs.
+
+Standalone native runs use their own `message_history` and fresh task state
+rather than the SDK chat transcript or its evidence ledger. A native run is
+not an `ask()` call: it does not automatically invoke all preceding phases,
+install a plan in Main, or persist the native history in the SDK. Supply a
+validated plan or selected Knowledge as explicit native history when composing
+phases. SDK session permissions, approvals, active skills and artifact storage
+are shared, and completed effects (such as authorized file writes) are real.
+Concurrent runs and SDK operations are serialized; do not reenter the same
+SDK from a native run or its callbacks. Tool-bearing runs require a nonempty
+text prompt. Closing the SDK ends the session-bound access.
+
+Use `get_*_agent(detached=True)` when only the configured model, phase
+instructions and typed contracts are desired (for example to attach your own
+backends or to substitute a phase in a different SDK). It omits the native
+session toolset and lifecycle capability. The SDK does not expose raw MCP
+connections. For individually reusable tools see the
+[native toolset factories](native-builtin-toolsets.md).
 
 | Getter | Builder override | Native result type |
 | --- | --- | --- |
@@ -907,14 +944,22 @@ explicitly enabled Vision and uses the resolved Vision model.
 
 `KnowledgeOutput` selects opaque **host-issued tokens**, not free-text
 assertions or purported verified documents. `selected_okf_tokens` is the
-historical name used by both OKF and Chroma. Detached Knowledge use requires
-providing the backend's starting context and native search/read tools and
-registering their successfully read tokens in a fresh `KnowledgeDependencies`
-for the run. Likewise detached sub-agents need a host-managed evidence registry;
-`SubAgentDependencies.new_evidence_ids` contains newly saved evidence IDs.
-Neither dependency set is itself proof of provenance. The managed runtime checks
-its own independent registry. An alternative external retrieval backend with a
-new provenance contract is not implicitly enabled by this SDK change.
+historical name used by both OKF and Chroma. Pass a fresh
+`KnowledgeDependencies()` to receive the host-assembled retrieval payload in
+`deps.retrieved` (it can be empty on a negative selection).
+For a standalone sub-run, `SubAgentDependencies.evidences` exposes the
+selected, source-linked findings from the temporary ledger. Detached Knowledge
+use still requires the backend's starting context and native search/read tools
+and a host-populated `known_tokens` registry. Neither dependency set is itself
+proof of provenance.
+
+The exported native graph uses Pydantic AI's own history and usage handling.
+It shares the product preparation, scope and effect broker with the managed
+runtime but does not reproduce its per-request transcript projection,
+compaction, all retry/fallback behavior, or SDK `AgentResult` event stream.
+The native result and caller-owned history can contain source data. Treat
+embedding code, custom native tools, provider overrides and additional
+capabilities as trusted Python extensions; they are outside product policy.
 
 ### Replace a phase in a managed SDK run
 
@@ -939,7 +984,9 @@ async with (AgentBuilder()
 A supplied agent must use the exact phase output type and compatible dependency
 type. It is intentionally retained by reference (the builder snapshots the
 mapping, not the mutable native agent). Getters return the supplied override
-when present. Do not mutate it or run it concurrently while it is used by a
+when present. A session-bound export cannot be substituted into another managed
+phase; use a detached definition instead, so that the target runtime alone
+supplies managed effects. Do not mutate it or run it concurrently while it is used by a
 managed SDK run. A setter does not enable a disabled phase or configure a
 missing Knowledge backend. It replaces that phase only when the normal product
 orchestration invokes it, including Knowledge reentry and delegated runs.

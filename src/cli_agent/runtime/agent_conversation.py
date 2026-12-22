@@ -669,7 +669,7 @@ class ConversationMixin:
                 )
         return prefix + "\n\n" + json.dumps(payload, ensure_ascii=False, indent=2)
 
-    async def _collect_knowledge(self, prompt: str) -> str | None:
+    async def _collect_knowledge(self, prompt: str, *, phase_runner=None) -> str | None:
         options = self._okf_options
         vector_config = getattr(self, "_vector_config", None)
         reentry_number = getattr(self, "_knowledge_reentry_calls", 0)
@@ -716,6 +716,7 @@ class ConversationMixin:
                 return None
             return await self._collect_chroma_knowledge(
                 prompt, required=bool(vector_config.required),
+                **({"phase_runner": phase_runner} if phase_runner is not None else {}),
             )
         if not active_okf and not active_vector:
             return None
@@ -886,7 +887,7 @@ class ConversationMixin:
 
             final_reason = "model_loop"
             knowledge_stage(self, "model_loop")
-            result = await self._run_model_loop(
+            result = await (phase_runner or self._run_model_loop)(
                 messages=messages,
                 tools=run_tools,
                 routes=run_routes,
@@ -1000,7 +1001,7 @@ class ConversationMixin:
                     "error": f"{type(exc).__name__}: {exc}",
                 },
             )
-            if required:
+            if required or phase_runner is not None:
                 raise RuntimeError(
                     "Die Aufgabe wurde nicht bearbeitet, weil der konfigurierte "
                     "Knowledge-Wissensvorlauf fehlgeschlagen ist."
@@ -1038,7 +1039,7 @@ class ConversationMixin:
                 origin, reentry_number,
             )
 
-    async def _collect_chroma_knowledge(self, prompt: str, *, required: bool) -> str | None:
+    async def _collect_chroma_knowledge(self, prompt: str, *, required: bool, phase_runner=None) -> str | None:
         """Run the existing gated selection loop over real Chroma chunk texts.
 
         All displayed selection tokens are host-issued. Subsequent searches
@@ -1123,7 +1124,7 @@ class ConversationMixin:
             ]
             final_reason = "model_loop"
             knowledge_stage(self, "model_loop")
-            answer = await self._run_model_loop(
+            answer = await (phase_runner or self._run_model_loop)(
                 messages=messages, tools=run_tools, routes=run_routes,
                 enabled_server_names=None, max_tool_calls=30,
                 max_concept_reads=40, phase="knowledge",
@@ -1194,7 +1195,7 @@ class ConversationMixin:
             self._dump_value("knowledge_result.json", {
                 "status": "error", "error": f"{type(exc).__name__}: {exc}",
             })
-            if required:
+            if required or phase_runner is not None:
                 raise RuntimeError(
                     "Die Aufgabe wurde nicht bearbeitet, weil der konfigurierte "
                     "Chroma-Wissensvorlauf fehlgeschlagen ist."

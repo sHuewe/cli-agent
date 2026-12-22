@@ -267,7 +267,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
         await _emit(agent, "tool_finished", {"call_id": call_id, "tool": name, "status": status})
 
 
-async def run_planning(agent: Any, prompt: str) -> PlanningResult:
+async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> PlanningResult:
     """Run a bounded read-only loop; never fall back to broad initial retrieval."""
     result = PlanningResult()
     run = {
@@ -360,7 +360,7 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
 
         preparation = PreparationPhase()
         from cli_agent.native.phase_agents import replacement, run_replacement
-        if replacement(agent, "planning") is not None:
+        if phase_runner is not None or replacement(agent, "planning") is not None:
             from cli_agent.native.runtime import DeferredProductToolset
             from pydantic_ai.capabilities import HandleDeferredToolCalls
             from cli_agent.native.deferred import resolve_effect_batch
@@ -388,9 +388,12 @@ async def run_planning(agent: Any, prompt: str) -> PlanningResult:
                     execute=preparation.execute)
 
             messages[0]["content"] = await _planning_system_prompt(agent, preparation.get_tools())
-            output = await run_replacement(agent, "planning", messages, request_limit=budget + 3,
-                tool_limit=budget, toolsets=[DeferredProductToolset(preparation)],
-                capabilities=[HandleDeferredToolCalls(resolve)])
+            if phase_runner is not None:
+                output = await phase_runner(preparation, resolve, messages, budget)
+            else:
+                output = await run_replacement(agent, "planning", messages, request_limit=budget + 3,
+                    tool_limit=budget, toolsets=[DeferredProductToolset(preparation)],
+                    capabilities=[HandleDeferredToolCalls(resolve)])
             result.plan = _parse_plan(output)
             messages.append({"role": "assistant", "content": output})
         else:

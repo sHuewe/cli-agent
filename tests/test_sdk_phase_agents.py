@@ -20,15 +20,15 @@ def test_getters_and_builder_snapshot():
     builder = AgentBuilder().with_project_config(vision={'enabled': True})
     sdk = builder.build()
     for phase in ('planning', 'knowledge', 'main', 'image_extraction', 'evidence_validation', 'sub'):
-        native = getattr(sdk, f'get_{phase}_agent')()
+        native = getattr(sdk, f'get_{phase}_agent')(detached=True)
         assert type(native) is Agent
-        assert getattr(sdk, f'get_{phase}_agent')() is not native
+        assert getattr(sdk, f'get_{phase}_agent')(detached=True) is not native
         getattr(builder, f'with_{phase}_agent')(native)
-        assert getattr(builder.build(), f'get_{phase}_agent')() is native
-    assert sdk.get_planning_agent().output_type is PlanningOutput
+        assert getattr(builder.build(), f'get_{phase}_agent')(detached=True) is native
+    assert sdk.get_planning_agent(detached=True).output_type is PlanningOutput
     with pytest.raises(TypeError):
         builder.with_planning_agent(Agent(NativeTestModel()))
-    assert sdk.get_planning_agent() is not builder.build().get_planning_agent()
+    assert sdk.get_planning_agent(detached=True) is not builder.build().get_planning_agent()
 
 
 def test_invalid_contracts():
@@ -45,7 +45,7 @@ def test_invalid_contracts():
 
 async def test_detached_agent_native_prompt_and_typed_output():
     sdk = AgentBuilder().build()
-    planning = sdk.get_planning_agent()
+    planning = sdk.get_planning_agent(detached=True)
     def respond(messages, info):
         assert 'A real prompt' in str(messages)
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'plan': None})])
@@ -55,7 +55,7 @@ async def test_detached_agent_native_prompt_and_typed_output():
 
 async def test_detached_knowledge_output_validator_retries_in_graph():
     sdk = AgentBuilder().build()
-    knowledge = sdk.get_knowledge_agent()
+    knowledge = sdk.get_knowledge_agent(detached=True)
     responses = iter(['invented', 'valid'])
     def respond(messages, info):
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
@@ -80,3 +80,17 @@ async def test_foreign_agent_receives_actual_history():
         {'role': 'user', 'content': 'plan handoff'},
         {'role': 'user', 'content': 'current task'},
     ]) == 'custom answer'
+
+
+def test_session_bound_phase_definitions_are_native_but_not_managed_overrides():
+    builder = AgentBuilder().with_project_config(vision={'enabled': True})
+    sdk = builder.build()
+    from cli_agent.sdk.session_phases import SessionPhaseToolset
+    for phase in ('planning', 'knowledge', 'main', 'sub', 'image_extraction', 'evidence_validation'):
+        native = getattr(sdk, f'get_{phase}_agent')()
+        assert type(native) is Agent
+        tool_bearing = phase in ('planning', 'knowledge', 'main', 'sub')
+        assert any(isinstance(t, SessionPhaseToolset) for t in native.toolsets) == tool_bearing
+        if tool_bearing:
+            with pytest.raises(TypeError, match='Session-bound'):
+                getattr(builder, f'with_{phase}_agent')(native)

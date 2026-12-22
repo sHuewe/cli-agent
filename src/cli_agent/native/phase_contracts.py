@@ -1,4 +1,4 @@
-"""Public phase I/O contracts; no live cli-agent session is exported.
+"""Public phase I/O contracts; no raw cli-agent session is exported.
 
 The host still owns authorization, provenance, message history and persistence.
 """
@@ -100,6 +100,8 @@ class PlanningDependencies:
 class KnowledgeDependencies:
     """A run-owned registry view; values are host-issued, read source tokens."""
     known_tokens: set[str] = field(default_factory=set)
+    # Session-bound retrieval fills the host-assembled payload after success.
+    retrieved: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,7 @@ class EvidenceValidationDependencies:
 class SubAgentDependencies:
     """Evidence registry view for independently executed agents."""
     new_evidence_ids: set[str] = field(default_factory=set)
+    evidences: dict = field(default_factory=dict)
 
 
 PHASE_CONTRACTS = {
