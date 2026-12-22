@@ -355,3 +355,83 @@ def test_tampered_session_snapshot_is_not_restored(tmp_path, field, value, messa
     path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         storage.load(saved["id"])
+
+def _idle_session():
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        _busy=False, _closed=False, _pending_interrupt=None, agent=FakeAgent(),
+        ui_messages=[], agui_messages=[],
+    )
+
+
+def test_list_uses_only_small_metadata_and_preserves_legacy_slots(tmp_path, monkeypatch):
+    import cli_agent.interfaces.session_persistence as persistence
+
+    storage = SessionPersistence(tmp_path)
+    session = _idle_session()
+    session.agent.history = [{"role": "user", "content": "x" * 50_000}]
+    current = storage.save(session, "Current")
+    legacy = storage.save(session, "Legacy")
+    folder = storage.root / legacy["id"]
+    (folder / "metadata.json").unlink()
+
+    def forbid_transcript_load(_snapshot_id):
+        pytest.fail("Listing must not deserialize whole transcripts")
+
+    monkeypatch.setattr(storage, "_read", forbid_transcript_load)
+    original = persistence.bounded_regular_file_chunks
+    budgets = []
+
+    def bounded(root, relative, **options):
+        budgets.append(options["max_bytes"])
+        assert relative.endswith("session.json") and options["prefix_only"]
+        return original(root, relative, **options)
+
+    monkeypatch.setattr(persistence, "bounded_regular_file_chunks", bounded)
+    assert {row["id"]: row for row in storage.list()} == {
+        current["id"]: current, legacy["id"]: legacy,
+    }
+    assert budgets == [persistence.MAX_METADATA_BYTES]
+    assert storage.save(session, "New")["name"] == "New"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("name", ["not", "text"]), ("name", "x" * 121),
+    ("saved_at", 1), ("saved_at", "not a timestamp"),
+    ("saved_at", "2026-01-01T00:00:00"), ("saved_at", ["unexpected"]),
+])
+def test_bad_list_metadata_does_not_hide_valid_sessions(tmp_path, field, value):
+    storage = SessionPersistence(tmp_path)
+    session = _idle_session()
+    good = storage.save(session, "Good")
+    bad = storage.save(session, "Bad")
+    path = storage.root / bad["id"] / "metadata.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document[field] = value
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert storage.list() == [good]
+
+
+def test_list_scan_budget_counts_invalid_entries_and_prevents_overflow_save(tmp_path, monkeypatch):
+    import cli_agent.interfaces.session_persistence as persistence
+    storage = SessionPersistence(tmp_path)
+    session = _idle_session()
+    storage.save(session, "Good")
+    for index in range(10):
+        (storage.root / f"invalid-{index}").mkdir()
+    monkeypatch.setattr(persistence, "MAX_DIRECTORY_ENTRIES", 5)
+    slots, truncated = storage._slots()
+    assert truncated and len(slots) <= 5
+    with pytest.raises(RuntimeError, match="Maximum number"):
+        storage.save(session, "Must not bypass budget")
+
+
+def test_stale_metadata_recovers_small_header_after_interrupted_update(tmp_path):
+    storage = SessionPersistence(tmp_path)
+    saved = storage.save(_idle_session(), "Old")
+    path = storage.root / saved["id"] / "session.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["name"] = "Longer new name"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert storage.list()[0]["name"] == "Longer new name"
+    assert storage.load(saved["id"])["name"] == "Longer new name"
