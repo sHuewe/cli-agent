@@ -430,7 +430,7 @@ def _case_colliding_step_ids(
     )
 
 
-def _dump_prefix_for_iteration(
+def _trace_step_for_iteration(
     step: FlowStep,
     *,
     index: int,
@@ -6515,7 +6515,7 @@ async def _execute_model_iteration(
         if step.workspace_access in {"read", "write"}
         else ()
     )
-    local_dump_prefix = _dump_prefix_for_iteration(
+    local_trace_step = _trace_step_for_iteration(
         step,
         index=index,
         case_colliding_step_ids=case_colliding_step_ids,
@@ -6525,10 +6525,10 @@ async def _execute_model_iteration(
             else None
         ),
     )
-    dump_file_prefix = (
-        namespace.replace("/", ".") + local_dump_prefix
+    trace_step = (
+        namespace.replace("/", ".") + local_trace_step
         if namespace
-        else local_dump_prefix
+        else local_trace_step
     )
 
     _set_flow_diagnostic(
@@ -6621,7 +6621,7 @@ async def _execute_model_iteration(
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,
                         excluded_paths=excluded_paths,
-                        dump_file_prefix=dump_file_prefix,
+                        trace_step=trace_step,
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
                         skill_resources=step.skill_resources,
@@ -6656,7 +6656,7 @@ async def _execute_model_iteration(
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,
                         excluded_paths=excluded_paths,
-                        dump_file_prefix=dump_file_prefix,
+                        trace_step=trace_step,
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
                         skill_resources=step.skill_resources,

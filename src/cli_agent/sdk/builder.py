@@ -127,14 +127,14 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
     "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
-    "logging", "dump_llm_context", "max_pdf_pages", "a2a_agents",
+    "logging", "max_pdf_pages", "a2a_agents",
 }
 _RUN_OPTIONS = {
     "workspace", "workspace_access", "with_data", "with_mcp",
     "tool_allowlist", "max_tool_calls", "max_additional_knowledge_calls",
     "response_format", "context_files", "excluded_paths",
     "mutation_protected_paths", "retry_policy", "approval_callback",
-    "user_message_callback", "add_web_context", "dump_file_prefix",
+    "user_message_callback", "add_web_context", "trace_step",
 }
 
 
@@ -194,7 +194,7 @@ class AgentBuilder:
         if agent_opts:
             config = replace(config, agent=replace(config.agent, **agent_opts))
         for key in ("mcp_servers", "okf", "knowledge_vector", "logging",
-                    "dump_llm_context", "max_pdf_pages", "a2a_agents"):
+                    "max_pdf_pages", "a2a_agents"):
             if key in overrides:
                 value = overrides[key]
                 if key == "mcp_servers":

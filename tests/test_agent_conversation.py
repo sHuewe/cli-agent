@@ -49,10 +49,8 @@ class ConversationHarness(ConversationMixin):
     def _model_tools(self):
         return []
 
-    def _dump_context(self, messages, *, phase):
-        self.dumped.append((phase, messages))
 
-    def _dump_value(self, name, value):
+    def _trace_diagnostic(self, name, value):
         self.dumped.append((name, value))
 
     async def _run_model_loop(self, **kwargs):

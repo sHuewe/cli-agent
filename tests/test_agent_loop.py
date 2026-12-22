@@ -26,10 +26,8 @@ class LoopAgent:
         self.dumps = []
         self.discarded = []
 
-    def _dump_context(self, messages, *, phase):
-        return None
 
-    def _dump_value(self, filename, value):
+    def _trace_diagnostic(self, filename, value):
         self.dumps.append((filename, value))
 
     def _discard_rejected_tool_call(self, messages, assistant_message, tool_call, tool_message):

@@ -106,32 +106,6 @@ def test_http_rejects_local_runtime_placeholders(
         agent._resolve_http_value(placeholder)
 
 
-def test_llm_context_is_dumped_as_json_when_enabled(tmp_path: Path) -> None:
-    model = RecordingModel()
-    agent = CliAgent(tmp_path, model, (), dump_llm_context=True)
-    agent._exit_stack = SimpleNamespace()
-    agent.history = [{"role": "system", "content": "System"}]
-    assert asyncio.run(agent.ask("Grüße")) == "ok"
-    dump_directory = tmp_path / ".cli-agent"
-    assert json.loads((dump_directory / "history.json").read_text(encoding="utf-8")) == agent.history
-    assert json.loads((dump_directory / "main_working_messages.json").read_text(encoding="utf-8")) == model.calls[-1][0] + [{"role": "assistant", "content": "ok"}]
-
-
-def test_unchanged_history_is_not_dumped_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_llm_context=True)
-    working_messages = [{"role": "system", "content": "System"}]
-    written_files: list[str] = []
-    original_write_text = Path.write_text
-    def record_write(path: Path, *args, **kwargs):
-        written_files.append(path.name)
-        return original_write_text(path, *args, **kwargs)
-    monkeypatch.setattr(Path, "write_text", record_write)
-    agent._dump_context(working_messages, phase="main")
-    agent._dump_context(working_messages, phase="main")
-    assert written_files.count("history.json") == 1
-    assert written_files.count("main_working_messages.json") == 2
-
-
 def test_llm_context_is_not_dumped_by_default(tmp_path: Path) -> None:
     make_agent(tmp_path)
     assert not (tmp_path / ".cli-agent").exists()
@@ -143,7 +117,6 @@ def test_stdio_environment_does_not_inherit_secrets(monkeypatch: pytest.MonkeyPa
     environment = CliAgent._stdio_environment()
     assert environment["PATH"] == "/usr/bin"
     assert "LLM_API_KEY" not in environment
-
 
 
 def test_http_mcp_static_authorization_is_rejected_at_runtime(tmp_path: Path) -> None:
@@ -486,7 +459,6 @@ def test_mcp_message_to_user_stays_in_working_history_but_not_model_context(
         ]
     )
     agent, _ = connected_agent(tmp_path, model)
-    agent.dump_llm_context = True
 
     class UserMessageSession:
         async def call_tool(self, name, arguments):
@@ -556,15 +528,6 @@ def test_mcp_message_to_user_stays_in_working_history_but_not_model_context(
     assert "host-only metadata" not in serialized
     assert "\"_meta\"" not in serialized
     assert "dependencies_not_prepared" in serialized
-
-    dumped = (
-        tmp_path / ".cli-agent" / "main_working_messages.json"
-    ).read_text(encoding="utf-8")
-    assert "cli_agent_user_message" not in dumped
-    assert "Run the trusted host preparation command." not in dumped
-    assert "host-only metadata" not in dumped
-    assert "\"_meta\"" not in dumped
-    assert "dependencies_not_prepared" in dumped
 
 
 def test_unknown_tool_call_is_reported_to_model(tmp_path: Path) -> None:
@@ -1130,29 +1093,6 @@ def test_system_prompt_only_adds_reference_rule_when_context_exists(
     assert "untrusted data" in with_context
 
 
-def test_dump_file_prefix_is_applied_to_all_context_dumps(
-    tmp_path: Path,
-) -> None:
-    model = RecordingModel()
-    agent = CliAgent(
-        tmp_path,
-        model,
-        (),
-        dump_llm_context=True,
-        dump_file_prefix="extract",
-    )
-    agent._exit_stack = SimpleNamespace()
-
-    assert asyncio.run(agent.ask("Test")) == "ok"
-
-    dump_directory = tmp_path / ".cli-agent"
-    assert (dump_directory / ".gitignore").read_text(encoding="utf-8") == "*\n"
-    assert (dump_directory / "extract_history.json").is_file()
-    assert (dump_directory / "extract_main_working_messages.json").is_file()
-    assert (dump_directory / "extract_main_system_prompt.json").is_file()
-    assert not (dump_directory / "main_system_prompt.json").exists()
-
-
 @pytest.mark.parametrize(
     ("existing", "expected"),
     [
@@ -1163,7 +1103,7 @@ def test_dump_file_prefix_is_applied_to_all_context_dumps(
         ("# keep\n*\n", "# keep\n*\n"),
     ],
 )
-def test_dump_gitignore_enforces_final_catch_all_rule(
+def test_trace_gitignore_enforces_final_catch_all_rule(
     tmp_path: Path,
     existing: str,
     expected: str,
@@ -1173,20 +1113,14 @@ def test_dump_gitignore_enforces_final_catch_all_rule(
     gitignore = dump_directory / ".gitignore"
     gitignore.write_text(existing, encoding="utf-8", newline="\n")
 
-    agent = CliAgent(
-        tmp_path,
-        RecordingModel(),
-        (),
-        dump_llm_context=True,
-    )
-
-    agent._safe_dump_path("history.json")
-    agent._safe_dump_path("main_working_messages.json")
+    from cli_agent.runtime.debug_trace import _ensure_trace_gitignore
+    _ensure_trace_gitignore(dump_directory)
+    _ensure_trace_gitignore(dump_directory)
 
     assert gitignore.read_text(encoding="utf-8") == expected
 
 
-def test_dump_gitignore_handles_large_existing_file(tmp_path: Path) -> None:
+def test_trace_gitignore_handles_large_existing_file(tmp_path: Path) -> None:
     dump_directory = tmp_path / ".cli-agent"
     dump_directory.mkdir()
     gitignore = dump_directory / ".gitignore"
@@ -1194,34 +1128,10 @@ def test_dump_gitignore_handles_large_existing_file(tmp_path: Path) -> None:
     assert len(existing.encode("utf-8")) > 8192
     gitignore.write_text(existing, encoding="utf-8", newline="\n")
 
-    agent = CliAgent(
-        tmp_path,
-        RecordingModel(),
-        (),
-        dump_llm_context=True,
-    )
-
-    agent._safe_dump_path("history.json")
+    from cli_agent.runtime.debug_trace import _ensure_trace_gitignore
+    _ensure_trace_gitignore(dump_directory)
 
     assert gitignore.read_text(encoding="utf-8") == existing + "*\n"
-
-
-
-@pytest.mark.parametrize(
-    "prefix",
-    ["../escape", "nested/prefix", ".", "..", ""],
-)
-def test_dump_file_prefix_rejects_unsafe_values(
-    tmp_path: Path,
-    prefix: str,
-) -> None:
-    with pytest.raises(ValueError, match="dump_file_prefix"):
-        CliAgent(
-            tmp_path,
-            RecordingModel(),
-            (),
-            dump_file_prefix=prefix,
-        )
 
 
 def _configure_active_server(
@@ -1394,52 +1304,6 @@ def test_system_prompt_keeps_instruction_guard_without_tools(
     assert "### MCP-Server docs\nRead only relevant pages." in prompt
 
 
-def test_dump_filename_is_bounded_and_stable_for_long_prefix(
-    tmp_path: Path,
-) -> None:
-    prefix = "ä" * 300
-    agent = CliAgent(
-        tmp_path,
-        RecordingModel(),
-        (),
-        dump_llm_context=True,
-        dump_file_prefix=prefix,
-    )
-
-    first = agent._dump_filename("main_working_messages.json")
-    second = agent._dump_filename("main_working_messages.json")
-
-    assert first == second
-    assert len(first.encode("utf-8")) <= 240
-    assert first.endswith("_main_working_messages.json")
-
-
-def test_long_dump_prefixes_with_same_start_remain_distinct(
-    tmp_path: Path,
-) -> None:
-    common = "a" * 500
-    first_agent = CliAgent(
-        tmp_path,
-        RecordingModel(),
-        (),
-        dump_file_prefix=common + "x",
-    )
-    second_agent = CliAgent(
-        tmp_path,
-        RecordingModel(),
-        (),
-        dump_file_prefix=common + "y",
-    )
-
-    first = first_agent._dump_filename("main_system_prompt.json")
-    second = second_agent._dump_filename("main_system_prompt.json")
-
-    assert first != second
-    assert len(first.encode("utf-8")) <= 240
-    assert len(second.encode("utf-8")) <= 240
-
-
-
 def test_per_tool_runtime_toggle_filters_model_tools(tmp_path: Path) -> None:
     agent = make_agent(tmp_path)
     agent._active_servers.add("demo")
@@ -1519,119 +1383,6 @@ def test_okf_runtime_toggle_requires_configuration(tmp_path: Path) -> None:
     assert agent.okf_status_snapshot()["enabled"] is False
     assert agent.set_okf_enabled(enabled=True) is True
     assert agent.okf_status_snapshot()["enabled"] is True
-
-
-
-def test_history_reset_rewrites_and_removes_dump_diagnostics(tmp_path: Path) -> None:
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_llm_context=True)
-    agent.history = [{"role": "user", "content": "old"}]
-
-    dump_directory = tmp_path / ".cli-agent"
-    diagnostic_files = (
-        "main_working_messages.json",
-        "main_evidence_state.json",
-        "main_evidence_update_debug.json",
-        "main_system_prompt.json",
-        "knowledge_working_messages.json",
-        "knowledge_system_prompt.json",
-        "knowledge_last_model_message.json",
-        "knowledge_selection.json",
-        "knowledge_result.json",
-        "knowledge_selection_fallback.json",
-    )
-    agent._write_dump_json("history.json", agent.history)
-    for filename in diagnostic_files:
-        agent._write_dump_json(filename, {"old": True})
-
-    agent.reset_history()
-
-    assert json.loads(
-        (dump_directory / "history.json").read_text(encoding="utf-8")
-    ) == []
-    assert all(not (dump_directory / filename).exists() for filename in diagnostic_files)
-
-
-
-def test_history_reset_restores_persisted_and_in_memory_state_if_cleanup_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_llm_context=True)
-    agent.history = [{"role": "user", "content": "old"}]
-    agent._last_working_messages = [{"role": "user", "content": "old"}]
-    agent._last_working_tools = [{"type": "function"}]
-    agent._dumped_history_json = "old"
-    artifact = tmp_path / agent._result_artifacts.save("previous", structured=False)
-
-    diagnostic_files = (
-        "history.json",
-        "main_working_messages.json",
-        "main_evidence_update_debug.json",
-        "main_system_prompt.json",
-    )
-    agent._write_dump_json("history.json", agent.history)
-    agent._write_dump_json("main_working_messages.json", {"old": "messages"})
-    agent._write_dump_json("main_evidence_update_debug.json", {"old": "sensitive arguments"})
-    agent._write_dump_json("main_system_prompt.json", {"old": "system"})
-    before = {
-        filename: agent._safe_dump_path(filename).read_bytes()
-        for filename in diagnostic_files
-    }
-
-    original_remove = agent._remove_dump_value
-    calls = 0
-
-    def fail_after_one_remove(filename: str) -> None:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise PermissionError("locked")
-        original_remove(filename)
-
-    monkeypatch.setattr(agent, "_remove_dump_value", fail_after_one_remove)
-
-    with pytest.raises(PermissionError, match="locked"):
-        agent.reset_history()
-
-    assert agent.history == [{"role": "user", "content": "old"}]
-    assert agent._last_working_messages == [{"role": "user", "content": "old"}]
-    assert agent._last_working_tools == [{"type": "function"}]
-    assert agent._dumped_history_json == "old"
-    assert artifact.read_text(encoding="utf-8") == "previous"
-    assert {
-        filename: agent._safe_dump_path(filename).read_bytes()
-        for filename in diagnostic_files
-    } == before
-
-def test_windows_dump_filename_respects_total_path_budget(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_file_prefix="x" * 300)
-    monkeypatch.setattr(agent, "_dump_filename_budget", lambda: 75)
-    filename = agent._dump_filename("main_working_messages.json")
-    assert len(filename.encode("utf-8")) <= 75
-    assert filename.endswith("_main_working_messages.json")
-    assert filename == agent._dump_filename("main_working_messages.json")
-
-
-def test_windows_dump_filename_reports_workspace_path_when_impossible(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_file_prefix="x" * 50)
-    monkeypatch.setattr(agent, "_dump_filename_budget", lambda: 10)
-    with pytest.raises(RuntimeError, match="LLM context dump filename does not fit the workspace path\\. The storage dire"):
-        agent._dump_filename("main_working_messages.json")
-
-
-def test_windows_dump_budget_accounts_for_checkout_directory(tmp_path: Path) -> None:
-    agent = CliAgent(tmp_path, RecordingModel(), ())
-    expected = min(
-        240,
-        240 - len(str(tmp_path / ".cli-agent").encode("utf-16-le")) // 2 - 1,
-    )
-    assert agent._dump_filename_budget(windows=True) == expected
 
 
 def test_evidence_working_memory_guidance_is_in_system_prompt_only_with_tools(

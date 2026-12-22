@@ -93,7 +93,7 @@ class OneShotRunOptions:
     prepared_output_target: OutputTarget | None = None
     mutation_protected_paths: tuple[Path, ...] = ()
     excluded_paths: tuple[Path, ...] = ()
-    dump_file_prefix: str | None = None
+    trace_step: str | None = None
     with_mcp: tuple[str, ...] = ()
     tool_allowlist: tuple[str, ...] | None = None
     max_tool_calls: int | None = None
@@ -133,7 +133,7 @@ class ConversationRunOptions:
     prepared_output_target: OutputTarget | None = None
     mutation_protected_paths: tuple[Path, ...] = ()
     excluded_paths: tuple[Path, ...] = ()
-    dump_file_prefix: str | None = None
+    trace_step: str | None = None
     with_mcp: tuple[str, ...] = ()
     tool_allowlist: tuple[str, ...] | None = None
     max_tool_calls: int | None = None
@@ -733,8 +733,7 @@ def prepare_agent(
         **({"evidence_validation_enabled": True} if config.agent.evidence_validation_enabled else {}),
         sub_runs_enabled=config.agent.sub_runs_enabled,
         config_file=options.config_file or default_config_file(),
-        dump_llm_context=config.dump_llm_context,
-        dump_file_prefix=options.dump_file_prefix,
+        trace_step=options.trace_step,
         network=policy.network,
         web_providers=policy.web.providers,
         mcp_policy=policy.mcp,

@@ -273,7 +273,6 @@ class ProductPhase:
                 projected += [{"role": "user", "content": "Host navigation recovery state: " + json.dumps({
                     "recent_failed_calls": k.rejected_navigation, "unvisited": k.remaining_navigation(),
                 }, ensure_ascii=False)}]
-        agent._dump_context(messages, phase=phase)
         callback = getattr(agent, "event_callback", None) if getattr(agent, "_sdk_event_reporting", False) else None
         event_id = "model_" + uuid.uuid4().hex
         if callback is not None:
@@ -443,7 +442,7 @@ class ProductPhase:
 
     def fallback(self, selection, reason):
         result = _fallback_knowledge_selection(selection, self.knowledge_state, reason=reason)
-        self.agent._dump_value("knowledge_selection_fallback.json", result)
+        self.agent._trace_diagnostic("knowledge_selection_fallback.json", result)
         return json.dumps(result, ensure_ascii=False)
 
     def validate(self, output):
@@ -565,8 +564,7 @@ class ProductPhase:
                 return await self.run_override()
             except PhaseFinished as exc:
                 return str(exc)
-            finally:
-                self.agent._dump_context(self.messages, phase=self.phase)
+
         native = AgentFactory(ProjectedModel(self)).create(
             instructions="", deps_type=object, toolsets=[DeferredProductToolset(self)],
             capabilities=[HandleDeferredToolCalls(self.resolve_deferred)],
@@ -582,5 +580,3 @@ class ProductPhase:
             return result.output
         except PhaseFinished as exc:
             return str(exc)
-        finally:
-            self.agent._dump_context(self.messages, phase=self.phase)

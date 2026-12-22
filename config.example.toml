@@ -4,7 +4,6 @@
 # separate in the machine-wide admin_config.toml. In particular, [network] is
 # not valid here and cannot override administrator allowlists.
 
-dump_llm_context = false # legacy; requires admin logging.allow_debug_trace
 
 # Optional IANA timezone for the current time in the system prompt.
 # Without it, the local system timezone is used.

@@ -85,54 +85,6 @@ def test_okf_rejects_markdown_hardlink(tmp_path: Path) -> None:
         OkfRepository.from_directory(tmp_path).knowledge_read("concept.md")
 
 
-def test_context_dump_rejects_symlink_directory(tmp_path: Path) -> None:
-    outside = tmp_path.parent / f"{tmp_path.name}-dump-outside"
-    outside.mkdir()
-    link = tmp_path / ".cli-agent"
-    try:
-        link.symlink_to(outside, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("Symlinks sind in dieser Testumgebung nicht verfügbar")
-
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_llm_context=True)
-    agent._exit_stack = SimpleNamespace()
-    with pytest.raises(RuntimeError, match="symlink|reparse"):
-        asyncio.run(agent.ask("Hallo"))
-    assert list(outside.iterdir()) == []
-
-
-def test_context_dump_rejects_dangling_symlink_file(tmp_path: Path) -> None:
-    dump = tmp_path / ".cli-agent"
-    dump.mkdir()
-    outside = tmp_path.parent / f"{tmp_path.name}-outside-history.json"
-    link = dump / "history.json"
-    try:
-        link.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("Symlinks sind in dieser Testumgebung nicht verfügbar")
-
-    assert not link.exists()
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_llm_context=True)
-    agent._exit_stack = SimpleNamespace()
-    with pytest.raises(RuntimeError, match="symlink|reparse"):
-        asyncio.run(agent.ask("Hallo"))
-    assert not outside.exists()
-
-
-def test_context_dump_rejects_hardlinked_existing_dump_file(tmp_path: Path) -> None:
-    dump = tmp_path / ".cli-agent"
-    dump.mkdir()
-    outside = tmp_path.parent / f"{tmp_path.name}-history.json"
-    outside.write_text("original", encoding="utf-8")
-    _make_hardlink(outside, dump / "history.json")
-
-    agent = CliAgent(tmp_path, RecordingModel(), (), dump_llm_context=True)
-    agent._exit_stack = SimpleNamespace()
-    with pytest.raises(RuntimeError, match="multiple hardlinks"):
-        asyncio.run(agent.ask("Hallo"))
-    assert outside.read_text(encoding="utf-8") == "original"
-
-
 def test_url_for_log_removes_query_and_fragment() -> None:
     value = _url_for_log("https://docs.example/path?token=secret&x=1#anchor")
     assert value == "https://docs.example/path"

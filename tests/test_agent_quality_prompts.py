@@ -579,7 +579,7 @@ def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> N
     agent = SimpleNamespace(
         _evidence_state=evidence, model_client=Model(),
         logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **k: None,
+
     )
     state = ModelLoopRunState(tool_calls=118)
     output = asyncio.run(run_model_loop(

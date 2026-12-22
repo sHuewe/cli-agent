@@ -162,8 +162,8 @@ def test_main_loop_routes_new_evidence_revisions_and_removals():
     agent = SimpleNamespace(
         _evidence_state=state, model_client=Model(),
         _agui_frontend_tools={}, logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **k: None,
-        _dump_value=lambda *a, **k: None,
+
+        _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
     answer = asyncio.run(run_model_loop(
@@ -206,8 +206,8 @@ def test_server_owned_tool_takes_precedence_even_if_frontend_dict_is_poisoned():
         _evidence_state=state, model_client=Model(),
         _agui_frontend_tools={"agent__update_plan": {"function": {}}},
         logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **k: None,
-        _dump_value=lambda *a, **k: None,
+
+        _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
     answer = asyncio.run(run_model_loop(
@@ -253,7 +253,7 @@ def test_provider_id_reused_across_questions_receives_new_registered_id():
     agent = SimpleNamespace(
         _evidence_state=state, model_client=model, logging_config=LoggingConfig(),
         _agui_frontend_tools={}, _result_artifacts=None, workspace_access="none",
-        _dump_context=lambda *a, **k: None, _dump_value=lambda *a, **k: None,
+        _trace_diagnostic=lambda *a, **k: None,
         _tool_is_enabled=lambda name: True,
         _tool_input_schema=lambda name, phase: {"type": "object"},
         _requires_approval=lambda *a, **kw: False,
@@ -296,7 +296,7 @@ def test_cited_refs_remain_in_both_model_tool_enums_after_96_new_results():
     assert [s["source_ref"] for s in state.evidences["fact"]["tool_calls"]] == ["S1", "S110"]
 
 
-def test_split_tools_record_bounded_diagnostics_for_success_and_error():
+def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
     import asyncio
     from types import SimpleNamespace
     from cli_agent.runtime.agent_loop import run_model_loop
@@ -329,23 +329,29 @@ def test_split_tools_record_bounded_diagnostics_for_success_and_error():
             return {"role": "assistant", "content": "done"}
 
     state = EvidenceState()
-    state.debug_enabled = True
+    from cli_agent.runtime.debug_trace import DebugTrace
+    trace = DebugTrace(tmp_path)
     agent = SimpleNamespace(
-        _evidence_state=state, model_client=Model(),
+        _evidence_state=state, model_client=Model(), _debug_trace=trace,
         _agui_frontend_tools={}, logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **k: None,
-        _dump_value=lambda *a, **k: None,
+
+        _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
     assert asyncio.run(run_model_loop(
         agent, messages=messages, tools=state.tool_definitions(),
         routes={}, enabled_server_names=None, max_tool_calls=4, phase="main",
     )) == "done"
-    assert [e["status"] for e in state.debug_updates] == ["success", "error"]
-    assert [e["call_id"] for e in state.debug_updates] == ["valid-plan", "invalid-evidence"]
-    assert "read" in state.debug_updates[0]["arguments"]
-    assert "S900" in state.debug_updates[1]["arguments"]
-    assert "Unbekannte source_ref" in state.debug_updates[1]["error"]
+    trace.close()
+    import json
+    records = [json.loads(line) for line in trace.path.read_text(encoding="utf-8").splitlines()]
+    results = [row["data"] for row in records if row["event"] == "tool.result"]
+    requests = [row["data"] for row in records if row["event"] == "tool.requested"]
+    assert [e["status"] for e in results] == ["success", "error"]
+    assert [e["call_id"] for e in results] == ["valid-plan", "invalid-evidence"]
+    assert "read" in str(requests[0]["arguments"])
+    assert "S900" in str(requests[1]["arguments"])
+    assert "Unbekannte source_ref" in results[1]["result"]
     assert "debug_updates" not in state.snapshot()
     assert all(c["function"]["arguments"] == {}
                for m in messages for c in m.get("tool_calls", []))

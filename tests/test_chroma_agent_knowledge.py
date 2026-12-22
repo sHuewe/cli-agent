@@ -138,7 +138,7 @@ def _agent_with_chroma(session):
     }
     agent._knowledge_instructions = None
     agent.history = []
-    agent._dump_value = lambda *args, **kwargs: None
+    agent._trace_diagnostic = lambda *args, **kwargs: None
     return agent
 
 

@@ -254,7 +254,6 @@ def _standalone_task(runtime, prompt):
         "_last_working_messages", "_last_working_tools", "_cleanup_question", "_cleanup_runs",
         "_evidence_validation_runs", "_cleanup_run_sequence", "_cleanup_tool_call_count",
         "_cleanup_last_tool_count", "_cleanup_plan_dirty", "_cleanup_last_evidences",
-        "dump_llm_context",
     )
     missing = object()
     previous = {name: getattr(runtime, name, missing) for name in names}
@@ -268,7 +267,6 @@ def _standalone_task(runtime, prompt):
         runtime._knowledge_reentry_seen = set()
         runtime._last_working_messages = []
         runtime._last_working_tools = []
-        runtime.dump_llm_context = False
         if runtime._evidence_state is not None:
             runtime._evidence_state = EvidenceState()
             runtime._evidence_state.begin_task()

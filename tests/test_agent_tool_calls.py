@@ -33,7 +33,6 @@ class ToolAgent:
         self.approval = approval
         self.schemas = schemas or {}
         self.approvals: list[tuple[str, dict]] = []
-        self.dumps = []
         self.compressions = []
 
     def _append_tool_error(self, messages, tool_call, tool_name, message):
@@ -63,8 +62,6 @@ class ToolAgent:
         self.compressions.append(kwargs)
         return "compressed"
 
-    def _dump_context(self, messages, *, phase):
-        self.dumps.append((phase, list(messages)))
 
 
 def _tool_call(name: str, arguments, *, call_id: str = "call-1") -> dict:

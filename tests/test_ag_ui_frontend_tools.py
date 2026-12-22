@@ -168,7 +168,6 @@ async def test_model_loop_hands_off_frontend_tools_without_mcp_execution():
         model_client = FakeModel()
         logging_config = SimpleNamespace(log_model_messages=False, log_tool_calls=False)
         _agui_frontend_tools = normalize_frontend_tools([definition()], server_names=set())
-        def _dump_context(self, *a, **kw): pass
 
     agent = FakeAgent()
     with pytest.raises(FrontendToolHandoff) as raised:
@@ -355,7 +354,6 @@ async def test_real_conversation_mixin_resumes_checkpoint_without_replaying_prom
             self.calls = 0
 
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             self.calls += 1
@@ -605,7 +603,6 @@ async def test_model_loop_routes_only_advertised_frontend_tool_calls():
         logging_config = SimpleNamespace(log_model_messages=False, log_tool_calls=False)
         _agui_frontend_tools = normalize_frontend_tools([definition()], server_names=set())
 
-        def _dump_context(self, *_args, **_kwargs): pass
         def _append_tool_error(self, messages, tool_call, name, text):
             item = {"role": "tool", "content": text, "tool_call_id": tool_call["id"]}
             messages.append(item)
@@ -723,7 +720,6 @@ async def test_frontend_tool_budget_is_counted_before_any_backend_side_effect():
         _agui_frontend_tools = normalize_frontend_tools(
             [definition()], server_names=set()
         )
-        def _dump_context(self, *_args, **_kwargs): pass
 
     with pytest.raises(RuntimeError, match="Tool-Aufrufen"):
         await run_model_loop(
@@ -765,7 +761,6 @@ async def test_frontend_continuation_repairs_json_response_and_preserves_budget(
             self.calls = 0
 
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             assert kwargs["run_state"].tool_calls == 3
@@ -830,7 +825,6 @@ async def test_json_repair_frontend_tool_handoff_saves_checkpoint_and_resumes():
         def _build_reference_context_message(self, **kwargs): return None
         def _build_system_prompt(self, **kwargs): return "Trusted policy"
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, *, messages, run_state, **kwargs):
             self.calls += 1
@@ -924,7 +918,6 @@ async def test_frontend_handoff_during_json_repair_keeps_checkpoint_and_budget()
         def _build_reference_context_message(self, **_kwargs): return None
         def _build_system_prompt(self, **_kwargs): return "trusted"
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             self.calls += 1
@@ -978,7 +971,6 @@ async def test_repair_budget_is_not_reset_by_repeated_frontend_handoffs():
         def _build_reference_context_message(self, **_kwargs): return None
         def _build_system_prompt(self, **_kwargs): return "trusted"
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             self.calls += 1
@@ -1036,8 +1028,6 @@ async def test_frontend_evidence_source_registered_on_resume():
         def _model_tools(self):
             return []
 
-        def _dump_context(self, *_args, **_kwargs):
-            pass
 
         async def _run_model_loop(self, **kwargs):
             self._evidence_state.update({
@@ -1096,8 +1086,6 @@ async def test_failed_frontend_result_cannot_be_used_as_evidence():
         def _model_tools(self):
             return []
 
-        def _dump_context(self, *_args, **_kwargs):
-            pass
 
         async def _run_model_loop(self, **kwargs):
             assert "front-fail" not in self._evidence_state.tool_results
@@ -1177,7 +1165,6 @@ async def test_resumed_frontend_results_expose_verified_short_source_refs():
             self._agui_frontend_tools = {}
 
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             self.received = kwargs["messages"]
@@ -1227,7 +1214,6 @@ async def test_malformed_frontend_arguments_are_rejected_without_handoff():
         _append_tool_error = ConversationMixin._append_tool_error
         _discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call
 
-        def _dump_context(self, *_args, **_kwargs): pass
 
     agent = FakeAgent()
     assert await run_model_loop(

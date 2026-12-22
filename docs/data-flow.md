@@ -251,7 +251,6 @@ flowchart TD
     end
     subgraph WS["Workspace filesystem"]
         S[(".cli-agent/sessions/ID/session.json")]
-        D[(".cli-agent context dump JSON files")]
         DBG[(".cli-agent/traces/ JSONL diagnostics")]
         A[(".cli-agent/mcp-data-ID/")]
         W[("User files and explicit output paths<br/>+ optional .ai-meta.json")]
@@ -262,7 +261,6 @@ flowchart TD
     end
     U -->|Explicit save or restore request| R
     R <-->|Save and restore dialogue and evidence| S
-    R -->|Optional diagnostic dumps| D
     R -->|"Admin grant + explicit debug opt-in"| DBG
     R <--> A
     R <--> W
@@ -289,7 +287,7 @@ is data generated or retained during execution.
 | --- | --- |
 | Agent memory | Dialogue, working context, active plan, evidence and source registry. Not automatically a saved session. |
 | Saved session | Explicit API/UI save to `.cli-agent/sessions/<id>/session.json`. Contains dialogue, UI history, evidence registry and snapshots of sources referenced by findings. Restore does not reinstate the active plan, approvals, MCP connections or temporary artifacts. Files remain until explicitly deleted. |
-| Context dumps / debug trace | Optional JSON diagnostics in the workspace's `.cli-agent` directory and JSONL traces under `.cli-agent/traces/`, including model-visible history, model/tool/approval data and evidence diagnostics as applicable. Admin-gated and opt-in; disabled by default; files can survive termination and contain sensitive data. |
+| Debug trace | Optional JSONL traces under `.cli-agent/traces/`, including model-visible history, model/tool/approval data and evidence diagnostics as applicable. Admin-gated and opt-in; disabled by default; files can survive termination and contain sensitive data. |
 | MCP result files | Registered results and exports under workspace `.cli-agent/mcp-data-<id>/`. Cleanup removes unchanged registered files on the applicable session/turn lifecycle; interrupted or failed cleanup can leave files behind. |
 | Sandbox artifacts | Registered binary output bytes are held in the agent's in-memory artifact registry; explicit publication does not by itself write a permanent workspace file. |
 | Artifact publication | A session-scoped download registration references an existing artifact. Authorized clients can download it until the next question or session close. A client-side downloaded copy is outside the runtime's lifecycle. |
@@ -300,7 +298,7 @@ is data generated or retained during execution.
 
 The storage and publication mechanisms are documented by
 [session persistence](../src/cli_agent/interfaces/session_persistence.py),
-[context dumps](../src/cli_agent/runtime/context_dumps.py),
+[debug trace](../src/cli_agent/runtime/debug_trace.py),
 [MCP result artifacts](../src/cli_agent/security/mcp_result_artifacts.py),
 [artifact publication](../src/cli_agent/platform/artifact_publication.py),
 [logging](../src/cli_agent/platform/logging_setup.py) and
@@ -333,7 +331,7 @@ cross-project OS isolation guarantee is provided.
 | Flow to Python subprocess | Declared JSON inputs, outputs, diagnostics | Stdin/stdout/stderr | Static fingerprinted script/interpreter, timeout; normal OS rights, imports not fingerprinted |
 | Flow to checkpoints | Declared JSON outputs and compact completion records | Workspace filesystem | Run-start validation; ordinary checkpoints do not prove freshness; compact identity includes external root and effective root inputs; persistent |
 | Agent to explicit session snapshot | Dialogue, evidence, referenced source payloads | Workspace `.cli-agent/sessions` | Explicit API save; bounded/validated format; not an encrypted vault |
-| Agent to logs/dumps/debug trace | Diagnostics; optional model and tool content | Local files | Content-bearing dumps and trace disabled by default and admin-gated; OS access and retention remain operator tasks |
+| Agent to logs/debug trace | Diagnostics; optional model and tool content | Local files | Content-bearing traces disabled by default and admin-gated; OS access and retention remain operator tasks |
 | Agent to security log / remote sink | Bounded policy, event/outcome, correlation and optional identifier hash metadata | stderr JSONL / admin-only OTLP/HTTPS | Independent of telemetry; no raw content; delivery, coverage, integrity and retention limitations in [security audit](security-audit.md) |
 | Agent to artifact store | MCP result/export data and sandbox output bytes | Workspace `.cli-agent/mcp-data-<id>/` or in-memory binary registry | Registered artifacts and bounded transfers; cleanup can be incomplete |
 | Artifact publication to API/UI client | Registered artifact bytes and download metadata | Session-scoped authorized HTTP download | Publication does not create permanent workspace storage; downloaded copies are managed by the client |

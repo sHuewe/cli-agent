@@ -244,7 +244,6 @@ class EvidenceOperationsMixin:
                 self.tool_results.pop(call_id)
                 self.source_payloads.pop(call_id, None)
         self.pending_error = None
-        self.debug_updates.clear()
         for source in self.tool_results.values():
             self._expire_source(source)
         for evidence in self.evidences.values():

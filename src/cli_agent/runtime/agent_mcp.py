@@ -172,7 +172,7 @@ class McpLifecycleMixin:
             return
         if getattr(self.logging_config, "debug_trace", False) is True:
             self._debug_trace = DebugTrace(self.workspace_directory)
-            trace_event(self, "session.started", flow_step=getattr(self, "dump_file_prefix", None))
+            trace_event(self, "session.started", flow_step=getattr(self, "trace_step", None))
         stack = AsyncExitStack()
         await stack.__aenter__()
         try:

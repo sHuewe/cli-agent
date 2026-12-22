@@ -158,11 +158,10 @@ async def test_factory_configuration_uses_server_owned_capabilities(
         telemetry: object = config.TelemetryConfig()
         agent: object = config.AgentConfig()
         mcp_servers: tuple = ()
-        dump_llm_context: bool = False
         okf: object = None
         knowledge_vector: object = None
 
-    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(), dump_llm_context=True,
+    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(),
                              telemetry=config.TelemetryConfig(enabled=True))
     fake_admin = SimpleNamespace(
         network=object(), model_credentials=(), web=SimpleNamespace(providers=()),
@@ -223,8 +222,7 @@ async def test_factory_configuration_uses_server_owned_capabilities(
     assert captured[0][0][0] == tmp_path.resolve()
     assert captured[0][0][1] == "model-client"
     assert captured[0][1]["workspace_access"] == "read"
-    assert captured[0][1]["dump_llm_context"] is False
-    assert fake_config.dump_llm_context is True  # API must not mutate CLI configuration
+    assert "dump_llm_context" not in captured[0][1]
     assert session.agent.telemetry_config.enabled is telemetry_granted
     assert telemetry_started == [session.agent.telemetry_config]
     assert fake_config.telemetry.enabled is True

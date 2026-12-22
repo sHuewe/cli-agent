@@ -29,7 +29,6 @@ from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_C
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, validate_mcp_tool_timeout
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS, validate_planning_options
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.context_dumps import ContextDumpMixin, MAX_DUMP_FILENAME_BYTES, MAX_LEGACY_WINDOWS_DUMP_PATH_CHARS, DUMP_PREFIX_HASH_HEX_CHARS
 from cli_agent.context.agent_knowledge import (
     DEFAULT_OKF_MAX_CONCEPT_READS,
     DEFAULT_OKF_MAX_TOOL_CALLS,
@@ -161,8 +160,8 @@ A project workspace is configured. All file paths for workspace tools
 must be relative to this workspace; never use absolute file paths.
 """
 
-class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = (), vision_enabled: bool | None = None, vision_model_config: ModelConfig | None = None) -> None:
+class CliAgent(McpLifecycleMixin, ConversationMixin):
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, trace_step: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = (), vision_enabled: bool | None = None, vision_model_config: ModelConfig | None = None) -> None:
         self.mcp_tool_timeout = validate_mcp_tool_timeout(mcp_tool_timeout)
         self.planning_enabled, self.max_planning_tool_calls = validate_planning_options(
             planning_enabled, max_planning_tool_calls,
@@ -223,18 +222,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._sdk_configless = sdk_configless
         self.agent_timezone = agent_timezone
         self._timezone = ZoneInfo(agent_timezone) if agent_timezone is not None else None
-        self.dump_llm_context = dump_llm_context
-        if self._evidence_state is not None:
-            self._evidence_state.debug_enabled = bool(dump_llm_context)
-        if dump_file_prefix is not None:
-            if (
-                not dump_file_prefix
-                or "/" in dump_file_prefix
-                or "\\" in dump_file_prefix
-                or dump_file_prefix in {".", ".."}
-            ):
-                raise ValueError("dump_file_prefix must be a simple file prefix.")
-        self.dump_file_prefix = dump_file_prefix
+        self.trace_step = trace_step
         self.network = network or NetworkConfig()
         self.mcp_policy = mcp_policy or McpPolicy()
         self._a2a_clients = {selection.tool_name: A2AClient(selection, identity, self.network)
@@ -265,7 +253,6 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._knowledge_reentry_calls = 0
         self._knowledge_reentry_seen: set[str] = set()
         self.history: list[dict[str, Any]] = []
-        self._dumped_history_json: str | None = None
         self._exit_stack: AsyncExitStack | None = None
         self._sessions: dict[str, EffectToolSession] = {}
         self._server_stacks: dict[str, AsyncExitStack] = {}
@@ -330,6 +317,9 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             # leaving the outer request alive. Balance the SDK trace.
             trace_observe(self, "finish", error=True)
             raise
+
+    def _trace_diagnostic(self, name: str, value: Any) -> None:
+        trace_event(self, "diagnostic.snapshot", name=name, value=value)
 
     def _normalize_okf_config(self, config: OkfConfigLike | str | Path | None) -> _OkfOptions | None:
         if config is None:
