@@ -16,12 +16,17 @@ def test_security_report_does_not_use_combined_percentage():
         "meta": {"branch_coverage": True}, "totals": stats,
         "files": {
             "src/cli_agent/security/tls.py": {"summary": stats},
+            "src/cli_agent/native/provider.py": {"summary": stats},
+            "src/cli_agent/native/deferred.py": {"summary": stats},
+            "src/cli_agent/runtime/product_phase.py": {"summary": stats},
             "src/cli_agent/data/data_core.py": {"summary": stats},
         },
     }
     result = render(report)
     assert "| Entire measured package | 90.00% | 50.00% | 1 | 2 |" in result
     assert "| security/tls.py | 90.00% | 50.00% | 1 | 2 |" in result
+    for module in ("native/provider.py", "native/deferred.py", "runtime/product_phase.py"):
+        assert f"| {module} | 90.00% | 50.00% | 1 | 2 |" in result
     assert "data_core" not in result
     report["meta"]["branch_coverage"] = False
     with pytest.raises(ValueError, match="branch coverage"):
