@@ -46,7 +46,9 @@ def evidence_fixture(tmp_path):
                                   "num_branches": 4, "covered_branches": 3,
                                   "percent_covered": 85.7}}
         elif name.endswith("/pip-audit.json"):
-            content = {"dependencies": [{"name": "synthetic", "vulns": []}]}
+            content = {"dependencies": [{"name": "Synthetic_Pkg", "version": "1.0", "vulns": []}]}
+        elif name.startswith("dependency-audit-") and name.endswith("/dependencies.json"):
+            content = [{"name": "synthetic-pkg", "version": "1.0"}]
         if name.endswith("/sandbox-image.json"):
             content = {
                 "requested_image": "python:3.13-slim-bookworm@sha256:" + "d" * 64,
@@ -119,6 +121,56 @@ def test_evidence_report_never_marks_missing_or_failed_jobs_complete(tmp_path, m
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setenv("GITHUB_REF", "refs/pull/42/merge")
     assert not build_report()["complete"]
+
+
+
+@pytest.mark.parametrize("reason", [
+    "missing-python-profile", "missing-package", "wrong-version", "extra-package",
+    "duplicate", "duplicate-name-different-version", "skipped", "malformed-inventory",
+    "malformed-vulns", "finding",
+])
+def test_dependency_evidence_requires_exact_clean_inventory(tmp_path, evidence_fixture, reason):
+    report, _, sha, _, _ = evidence_fixture
+    result = report()
+    assert result["complete"]
+    assert len(result["summaries"]["dependency_audit"]) == 24
+    directory = tmp_path / f"dependency-audit-windows-latest-py3.14-web-{sha}"
+    inventory = directory / "dependencies.json"
+    scan = directory / "pip-audit.json"
+    data = json.loads(scan.read_text(encoding="utf-8"))
+    item = data["dependencies"][0]
+    if reason == "missing-python-profile":
+        shutil.rmtree(directory)
+    elif reason == "missing-package":
+        inventory.write_text(json.dumps([
+            {"name": "synthetic-pkg", "version": "1.0"},
+            {"name": "another", "version": "2.0"},
+        ]), encoding="utf-8")
+    elif reason == "wrong-version":
+        item["version"] = "2.0"
+    elif reason == "extra-package":
+        data["dependencies"].append({"name": "extra", "version": "1.0", "vulns": []})
+    elif reason == "duplicate":
+        data["dependencies"].append(dict(item))
+    elif reason == "duplicate-name-different-version":
+        data["dependencies"].append({**item, "version": "2.0"})
+        inventory.write_text(json.dumps([
+            {"name": "synthetic-pkg", "version": "1.0"},
+            {"name": "synthetic_pkg", "version": "2.0"},
+        ]), encoding="utf-8")
+    elif reason == "skipped":
+        item["skip_reason"] = "unavailable"
+    elif reason == "malformed-inventory":
+        inventory.write_text("{}", encoding="utf-8")
+    elif reason == "malformed-vulns":
+        item["vulns"] = [{"id": ""}]
+    elif reason == "finding":
+        item["vulns"] = [{"id": "test-advisory"}]
+    if scan.exists():
+        scan.write_text(json.dumps(data), encoding="utf-8")
+    rejected = report()
+    assert not rejected["complete"]
+    assert rejected["missing"] or rejected["invalid_or_failed_evidence"]
 
 
 def test_static_scanner_rejects_incomplete_results_and_preserves_findings():
@@ -250,6 +302,13 @@ def test_cli_only_exports_approved_artifact_id_after_full_verification(tmp_path,
         f"package-artifact-id=456\npackage-checksums-sha256={expected}\n"
     )
     output.unlink()
+    inventory = tmp_path / f"dependency-audit-ubuntu-latest-py3.13-core-{sha}/dependencies.json"
+    original = inventory.read_bytes()
+    inventory.write_text('[{"name":"synthetic-pkg","version":"2.0"}]', encoding="utf-8")
+    invalid = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert invalid.returncode != 0
+    assert not output.exists()
+    inventory.write_bytes(original)
     (package / "test.whl").write_bytes(b"tampered wheel")
     invalid = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
     assert invalid.returncode != 0
