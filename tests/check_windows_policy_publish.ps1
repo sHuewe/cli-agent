@@ -37,12 +37,19 @@ enabled = false
 
 Publish-AdminPolicy -Directory $directory -Destination $policy -Content $original
 Assert-ProtectedPolicyAcl -Path $policy
-$hash = (Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash
-$sddl = (Get-Acl -LiteralPath $policy).Sddl
+# Compare the exact bytes and complete non-audit ACL without depending on
+# module autoloading (notably when started by another PowerShell edition).
+$originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($policy))
+$sections = (
+    [Security.AccessControl.AccessControlSections]::Access -bor
+    [Security.AccessControl.AccessControlSections]::Owner -bor
+    [Security.AccessControl.AccessControlSections]::Group
+)
+$sddl = (Get-PolicyFileAcl -Path $policy).GetSecurityDescriptorSddlForm($sections)
 
 function Assert-Unchanged([string]$SnapshotName) {
-    if ((Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash -ne $hash -or
-            (Get-Acl -LiteralPath $policy).Sddl -cne $sddl) {
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($policy)) -cne $originalBytes -or
+            (Get-PolicyFileAcl -Path $policy).GetSecurityDescriptorSddlForm($sections) -cne $sddl) {
         throw 'Prior policy bytes or ACL changed after a failed update.'
     }
     if (@(Get-ChildItem -LiteralPath $directory -Force).Count -ne 1) {
