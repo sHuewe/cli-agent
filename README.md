@@ -351,7 +351,9 @@ The JavaScript still relies on certain DOM elements being present exactly
 once, even if a control is hidden. Project templates are rendered once at startup in a disposable worker with a wall-clock deadline and bounded generated output, then validated and served from an immutable snapshot. The deadline is not a hard OS memory quota for all intermediate template evaluation. The normal Content-Security-Policy is preserved, so arbitrary
 inline scripts and styles are not permitted. These project templates are
 trusted local application configuration, not a safe way to render
-untrusted user/LLM-controlled template source.
+untrusted user/LLM-controlled template source. Custom templates and CSS also
+control the presentation of tool approvals; review them before approving tools
+in a project. See [approval integrity and the UI trust boundary](docs/web-ui-customization.md#compatibility-and-safety).
 
 ## Optional local browser UI
 

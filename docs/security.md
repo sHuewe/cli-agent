@@ -416,6 +416,28 @@ The UI continues to use the same admin, network, MCP, workspace and sensitive-pa
 
 For assistant responses, server-side `markdown-it-py` converts Markdown into HTML with raw HTML disabled (`html=false`) and automatic linkification disabled (`linkify=false`). Only generated HTML is inserted as assistant `innerHTML`; original response text remains available as content. User/system/error messages and tool arguments use `textContent`. No external scripts/styles/fonts/resources are fetched. CSP, `frame-ancestors 'none'`, `X-Content-Type-Options`, `Referrer-Policy` and restrictive Permissions Policy further reduce browser attack surface. Web dependencies are installed only through the `shuewe-cli-agent[web]` extra.
 
+**Trust boundary for custom UI layouts (accepted residual risk):** Project-selected
+Jinja templates and stylesheets under `.cli-agent/ui/` are trusted application
+configuration, including when referenced by an automatically loaded project
+configuration. They are not untrusted document content. The approval dialog,
+its visible tool arguments and the association between visible decision labels
+and submitted decisions depend on the integrity of this configuration.
+A malicious template or stylesheet could hide an approval preview or present a
+misleading decision label even though the backend receives a valid approval.
+The DOM structure checks, sandboxed rendering, CSP and localhost authentication
+cannot attest what the operator actually sees. Backend authorization, admin
+policy and workspace containment remain in force; this risk concerns the
+integrity of human consent, not an independent grant of additional capabilities.
+
+This customization capability is intentionally retained without a separate
+runtime trust prompt or approval surface. Operators must use reviewed UI assets
+and protect them from unauthorized modification. When working with an untrusted
+project, use the terminal interface or verify that the effective UI configuration
+uses the packaged layout without unreviewed templates or stylesheets before
+approving tools. The workspace MCP protections do not establish the provenance
+of configuration already present on disk. See the
+[customization safety guidance](web-ui-customization.md#compatibility-and-safety).
+
 ### SDK, Flow scripts and local telemetry
 
 The SDK is an embedding interface for trusted Python applications. Its

@@ -217,4 +217,15 @@ They are read at UI startup with path/link restrictions and are not exposed
 via the workspace MCP. The existing localhost security checks and CSP
 still apply; inline scripts and external image URLs are not permitted.
 Visibility switches are not server-side authorization controls.
+
+**Approval integrity:** Custom Jinja and CSS are part of the trusted human
+approval surface, not merely decorative assets. Keep approval previews,
+arguments, decision labels and their association with the actual decisions
+accurate and visible. A misleading layout could obtain a valid server-side
+approval for a different action than the operator intended; structure checks
+and CSP do not guarantee visual integrity. Review the effective project
+configuration and custom assets before using interactive browser approvals.
+For untrusted projects, use terminal approvals or the packaged layout without
+unreviewed customization. See [the security trust boundary](security.md#optional-local-web-ui).
+
 Restart the UI after editing custom files.

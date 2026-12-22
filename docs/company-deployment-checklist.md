@@ -40,6 +40,7 @@ Source code alone cannot satisfy the following requirements. They must be review
 - [ ] Permanent MCP auto-approvals are limited to necessary external tools and pinned to the reviewed server identity/tool contract. Changes to URL, command, args, headers, explicit environment values, tool descriptions or schemas require reapproval or fall back automatically to interactive approval.
 - [ ] `trust_instructions = true` applies only to MCP servers whose operational instructions are intentionally trusted. Leave it off for normal HTTP MCPs; their instructions still enter as untrusted reference data.
 - [ ] If OKF is used, note that `[okf].repository` is a user-selected local knowledge source, whose relevant content may be forwarded to the configured LLM. Selecting the root is intentionally not an administrative authorization boundary; the tools remain read-only and contained to that root.
+- [ ] If the browser UI uses project templates or stylesheets, review and protect the effective UI configuration and assets as part of the trusted approval surface. Do not approve tools through unreviewed project layouts; use terminal approvals or the packaged layout without unreviewed customization. See [custom UI trust boundary](security.md#optional-local-web-ui).
 - [ ] Review what confidential data may be stored in each workspace. Technical secret filters provide defense in depth, not a replacement for data classification.
 
 ## Host and network hardening
