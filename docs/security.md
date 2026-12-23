@@ -218,7 +218,7 @@ Transport credentials are separate host-managed values from administrator config
 
 ### Built-in OS writes
 
-Built-in workspace OS MCP is read-only by default; `--with-os-write` explicitly enables mutating tools (`write_file`, `delete_file`, `make_directory`, `copy_file`), each still requiring approval. Administrative auto-approvals for external trusted MCPs cannot bypass this built-in rule. A user may explicitly approve one built-in write tool for the session or process via `--approve-tool`; others remain separately gated. Interactive session grants are discarded on close or failed startup and when disconnecting a tool's MCP server, so reconnecting with a different contract does not inherit them. Explicit invocation preapprovals and administrator-pinned approvals are evaluated independently. Workspace containment and sensitive paths are never bypassed by approval.
+Built-in workspace OS MCP is read-only by default; `--with-os-write` explicitly enables mutating tools (`os__write_file`, `os__edit_file`, `os__delete_file`, `os__make_directory`, `os__copy_file`, `os__move_file`), each still requiring approval. Administrative auto-approvals for external trusted MCPs cannot bypass this built-in rule. A user may explicitly approve one built-in write tool for the session or process via `--approve-tool`; others remain separately gated. Interactive session grants are discarded on close or failed startup and when disconnecting a tool's MCP server, so reconnecting with a different contract does not inherit them. Explicit invocation preapprovals and administrator-pinned approvals are evaluated independently. Workspace containment and sensitive paths are never bypassed by approval.
 The public `Workspace` facade also enforces its own write grant at every
 mutation, including direct standalone calls without an MCP or native toolset.
 Internal MCP-result persistence is separate: the host selects a random session
@@ -255,7 +255,7 @@ the workspace root, never the process working directory. Ambiguous drive/root
 syntax, traversal and relative paths resolving outside the workspace are
 rejected rather than silently dropping a protection. Absolute external config
 locations need no workspace protection because they are unreachable.
-When the active user/project configuration file is inside the workspace, its exact path is additionally dynamically protected against reads, search/find, copies and mutations. `list_files` hides sensitive and dynamically protected items and denies direct listing of protected directories. `read_file` has bounded text sizes. Tests: `tests/test_os_operations.py`, `tests/test_mcp_server_entrypoints.py`.
+When the active user/project configuration file is inside the workspace, its exact path is additionally dynamically protected against reads, search/find, copies and mutations. `os__list_files` hides sensitive and dynamically protected items and denies direct listing of protected directories. `os__read_file` has bounded text sizes. Tests: `tests/test_os_operations.py`, `tests/test_mcp_server_entrypoints.py`.
 
 ### Bounded verified text and private project reads
 
