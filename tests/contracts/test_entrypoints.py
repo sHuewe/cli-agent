@@ -17,13 +17,13 @@ async def test_cli_output_retains_admin_minimum_label_and_rejects_forbidden_tool
     contract.policy('[output]\nminimum_ai_label = "inline"\n')
 
     def attempt(req):
-        assert "write_file" not in offered(req)
-        return calls(call("write_file", {"path": "unauthorized.txt", "content": "bad"}))
+        assert "os__write_file" not in offered(req)
+        return calls(call("os__write_file", {"path": "unauthorized.txt", "content": "bad"}))
 
     contract.provider.script(attempt, "CLI contract answer")
     args = cli.build_parser().parse_args([
         "--config", str(contract.config), "--workspace", str(contract.workspace),
-        "--with-os-read", "--approve-tool", "write_file",
+        "--with-os-read", "--approve-tool", "os__write_file",
         "--output", "answer.md", "--ai-label", "none", "One shot contract",
     ])
     await cli.run(args)
@@ -50,20 +50,20 @@ prompt_file = "prompt.md"
 workspace_access = "write"
 response_format = "json"
 output = "checkpoint.json"
-approve_tools = ["write_file", "delete_file"]
+approve_tools = ["os__write_file", "os__delete_file"]
 
 [steps.tool_policy]
-allowed_tools = ["write_file"]
+allowed_tools = ["os__write_file"]
 write_paths = ["allowed.txt"]
 ''', encoding="utf-8")
 
     def malicious_batch(req):
-        assert "write_file" in offered(req)
-        assert "delete_file" not in offered(req)
+        assert "os__write_file" in offered(req)
+        assert "os__delete_file" not in offered(req)
         return calls(
-            call("write_file", {"path": "allowed.txt", "content": "ALLOWED"}),
-            call("write_file", {"path": "untouched.txt", "content": "FORBIDDEN"}),
-            call("delete_file", {"path": "allowed.txt"}),
+            call("os__write_file", {"path": "allowed.txt", "content": "ALLOWED"}),
+            call("os__write_file", {"path": "untouched.txt", "content": "FORBIDDEN"}),
+            call("os__delete_file", {"path": "allowed.txt"}),
         )
 
     def final(req):
@@ -94,7 +94,7 @@ def sse(response):
 @pytest.mark.parametrize("decision", [False, True])
 async def test_agui_real_session_approval_interrupt_and_resume_exactly_once(contract, decision):
     path = contract.workspace / "api.txt"
-    tool_call = call("write_file", {"path": path.name, "content": "API-CONTENT"})
+    tool_call = call("os__write_file", {"path": path.name, "content": "API-CONTENT"})
 
     def after_resume(req):
         assert path.exists() is decision
@@ -127,7 +127,7 @@ async def test_agui_real_session_approval_interrupt_and_resume_exactly_once(cont
             assert interrupt["toolCallId"] == tool_call["id"]
             started, = [e for e in first if e["type"] == "TOOL_CALL_START"]
             assert started["toolCallId"] == tool_call["id"]
-            assert started["toolCallName"] == "write_file"
+            assert started["toolCallName"] == "os__write_file"
             ended, = [e for e in first if e["type"] == "TOOL_CALL_END"]
             assert ended["toolCallId"] == tool_call["id"]
             assert not path.exists()
@@ -315,7 +315,7 @@ async def test_real_saved_session_restores_evidence_not_session_approval(contrac
         return await actual(self, name, arguments)
 
     monkeypatch.setattr(CancellableClientSession, "call_tool", record)
-    effect = call("write_file", {"path": "saved.txt", "content": "first"})
+    effect = call("os__write_file", {"path": "saved.txt", "content": "first"})
 
     def save_evidence(req):
         sources = re.findall(r"Quelle (C[1-9][0-9]*): user_message", json.dumps(req["messages"]))
@@ -348,7 +348,7 @@ async def test_real_saved_session_restores_evidence_not_session_approval(contrac
             done = sse(await client.post("/ag-ui", json=resume(first, interrupt, True, True), headers=headers))
             assert done[-1]["outcome"] == {"type": "success"}
             original = service.sessions[service._agui_threads[first["threadId"]]]
-            assert "write_file" in original.agent._session_approved_tools
+            assert "os__write_file" in original.agent._session_approved_tools
             assert effects == ["saved.txt"] and path.read_text() == "first"
             snapshot = service.session_storage.save(original, "Test saved session")
             count = len(contract.provider.requests)
@@ -371,7 +371,7 @@ async def test_real_saved_session_restores_evidence_not_session_approval(contrac
             def attempt(req):
                 assert contains(req, "SAVED-EVIDENCE-MARKER")
                 assert contains(req, "SAVED-ANSWER-MARKER")
-                return calls(call("write_file", {"path": "saved.txt", "content": "second"}))
+                return calls(call("os__write_file", {"path": "saved.txt", "content": "second"}))
 
             contract.provider.script(attempt, "denied")
             response = sse(await client.post("/ag-ui", json=later, headers=headers))

@@ -13,7 +13,7 @@ async def test_workspace_vision_uses_approved_model_and_only_text_reaches_main(c
     data = b"\x89PNG\r\n\x1a\n" + b"synthetic-image-marker"
     (contract.workspace / "screen.png").write_bytes(data)
     image_url = "data:image/png;base64," + base64.b64encode(data).decode()
-    tool = "analyze_image"
+    tool = "os__analyze_image"
     extracted = "EXTRACTED-IMAGE-FACT-708"
     contract.project(extra='[vision]\nenabled = true\nmodel = "contract-vision"\n')
 
@@ -59,7 +59,7 @@ async def test_workspace_vision_uses_approved_model_and_only_text_reaches_main(c
 @pytest.mark.parametrize("decision", [True, False])
 async def test_sdk_status_events_are_balanced_correlated_and_metadata_only(contract, decision):
     secret = "PRIVATE-TOOL-ARGUMENT-708"
-    tool = "write_file"
+    tool = "os__write_file"
     target = contract.workspace / "status.txt"
     seen = []
 

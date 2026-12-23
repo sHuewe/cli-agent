@@ -36,11 +36,11 @@ async def test_workspace_toolset_native_mutation_requires_approval(tmp_path, dec
     (tmp_path / "source.txt").write_text("source")
     tools = create_workspace_toolset(workspace, config)
     assert isinstance(tools, FunctionToolset)
-    assert {"read_file", "list_directory", "read_document", "search_text", "find_workspace_files",
-            "workspace_file_info", "write_file", "edit_file", "delete_file", "create_directory",
+    assert {"read_text_file", "list_files", "read_file", "search_text", "find_files",
+            "file_info", "write_file", "edit_file", "delete_file", "make_directory",
             "copy_file", "move_file"} == set(tools.tools)
     assert {name for name, tool in tools.tools.items() if tool.requires_approval} == {
-        "write_file", "edit_file", "delete_file", "create_directory", "copy_file", "move_file",
+        "write_file", "edit_file", "delete_file", "make_directory", "copy_file", "move_file",
     }
 
     agent = Agent(
@@ -63,15 +63,15 @@ async def test_readonly_workspace_catalog_matches_worker(tmp_path):
     tools = create_workspace_toolset(workspace, config)
     server = create_os_server(workspace, config)
     assert {t.name for t in await server.list_tools()} == set(tools.tools) == {
-        "read_file", "list_directory", "read_document", "search_text",
-        "find_workspace_files", "workspace_file_info",
+        "read_text_file", "list_files", "read_file", "search_text",
+        "find_files", "file_info",
     }
     (tmp_path / "public.txt").write_text("allowed")
     def verify(messages, _info):
         assert any(isinstance(p, ToolReturnPart) and "allowed" in str(p.content)
                    for m in messages for p in m.parts)
         return TextPart("read")
-    agent = Agent(scripted_model(ToolCallPart("read_file", {"path": "public.txt"}, "read"), verify),
+    agent = Agent(scripted_model(ToolCallPart("read_text_file", {"path": "public.txt"}, "read"), verify),
                   toolsets=[tools])
     assert (await agent.run("Read")).output == "read"
 
@@ -217,7 +217,7 @@ async def test_direct_calculator_requires_discovery_and_fixed_catalog():
         await session.call_tool("calculate", {"expression": "1+2"})
     assert [t.name for t in (await session.list_tools()).tools] == ["calculate"]
     with pytest.raises(PermissionError):
-        await session.call_tool("read_file", {"path": ".env"})
+        await session.call_tool("read_text_file", {"path": ".env"})
     assert not (await session.call_tool("calculate", {"expression":"1+2"})).isError
     assert (await session.call_tool("calculate", {"expression": "__import__('os')"})).isError
     assert (await session.call_tool("calculate", {"expression": "1", "extra": 1})).isError

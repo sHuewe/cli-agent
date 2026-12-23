@@ -81,14 +81,14 @@ foreach = "steps.discover.output.items"
 output = "result/${item.id}.md"
 overwrite_output = true
 workspace_access = "write"
-approve_tools = ["write_file", "create_directory"]
+approve_tools = ["os__write_file", "os__make_directory"]
 
 [steps.vars]
 id = "${item.id}"
 title = "${item.title}"
 ```
 
-The workspace is fixed for the complete flow. Every step may select its own normal agent configuration and model. `approve_tools` contains exact exposed tool names, such as `write_file`. Approval applies to calls from **that step's iterations only**; other tools still require normal approval (or fail without interactive input). This never activates missing capabilities or bypasses administrative, workspace or network policy.
+The workspace is fixed for the complete flow. Every step may select its own normal agent configuration and model. `approve_tools` contains exact exposed tool names, such as `os__write_file`. Approval applies to calls from **that step's iterations only**; other tools still require normal approval (or fail without interactive input). This never activates missing capabilities or bypasses administrative, workspace or network policy.
 
 ## Configurable foreach iteration capacity
 

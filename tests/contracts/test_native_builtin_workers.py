@@ -20,8 +20,8 @@ async def test_managed_builtin_workers_use_discovered_native_mcp_sessions(contra
     monkeypatch.setattr(NativeMCPSession, "call_tool", record)
 
     def main(req):
-        assert {"read_file", "data__export_data"} <= offered(req)
-        return calls(call("read_file", {"path": "public.txt"}),
+        assert {"os__read_text_file", "data__export_data"} <= offered(req)
+        return calls(call("os__read_text_file", {"path": "public.txt"}),
                      call("data__export_data", {"path": "table.csv", "format": "csv"}))
 
     def verify(req):
@@ -34,4 +34,4 @@ async def test_managed_builtin_workers_use_discovered_native_mcp_sessions(contra
     async with contract.builder(workspace_access="read", with_data=True).build() as agent:
         result = await agent.ask("Read the concept, text and export the dataset")
     assert result.answer == "done"
-    assert {"knowledge_index", "knowledge_read", "read_file", "export_data"} <= set(invoked)
+    assert {"knowledge_index", "knowledge_read", "read_text_file", "export_data"} <= set(invoked)

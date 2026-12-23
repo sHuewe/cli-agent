@@ -402,7 +402,7 @@ async def test_abandoned_approval_session_can_be_reopened_or_deleted_without_sto
         async def ask(self, prompt):
             if prompt == "needs approval":
                 self.session.agent._agui_approval_call_id = "approval-call"
-                approved = await self.session.approve("write_file", {"path": "test.txt"})
+                approved = await self.session.approve("os__write_file", {"path": "test.txt"})
                 return f"approved={approved}"
             return await super().ask(prompt)
 

@@ -24,12 +24,11 @@ docstrings; it is not an independent tool implementation.
   product invokes the discovered MCP tool by its exact raw route, preserving
   result metadata for artifact and evidence handling.
 - OS uses the existing protected workspace backend and Harness FileSystem
-  algorithms for the basic file operations. Additional operations retain
+  algorithms for numbered UTF-8 reads, writes, edits and mkdir; listing and document reads retain the compatible product contracts. Additional operations retain
   their distinct, bounded contracts. Data uses the same workspace path
   policy. OKF has its independently selected read-only repository.
 - Data raw results pass through the existing product artifact broker, never
-  directly into the model history. Existing tool names, CLI switches and
-  Flow capability/approval contracts do not change.
+  directly into the model history. Managed MCP names uniformly use `server__tool` (including OS); CLI switches and Flow capability/approval contracts remain. The standalone Harness capability uses native names.
 
 ## Why keep the worker processes?
 

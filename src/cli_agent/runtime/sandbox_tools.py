@@ -201,8 +201,8 @@ class SandboxTools:
         if (agent.workspace_access not in {"read", "write"}
                 or "os" not in getattr(agent, "_active_servers", set())
                 or not any(server.built_in and server.name == "os" for server in agent.mcp_servers)
-                or not agent._tool_is_enabled("read_document")
-                or not any(t["function"]["name"] == "read_document"
+                or not agent._tool_is_enabled("os__read_file")
+                or not any(t["function"]["name"] == "os__read_file"
                            for t in agent._server_tools.get("os", []))):
             raise SandboxError("Workspace imports require enabled OS read access.")
         safe_relative_path(source)

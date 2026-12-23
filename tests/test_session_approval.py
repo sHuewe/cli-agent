@@ -48,12 +48,12 @@ def test_session_approval_applies_to_built_in_write_tool(tmp_path: Path) -> None
         config={"allow_write_files": True},
     )
 
-    assert agent._requires_approval(writable, "write_file", "write_file") is True
+    assert agent._requires_approval(writable, "write_file", "os__write_file") is True
     assert __import__("asyncio").run(
-        agent._approve_tool_call("write_file", {"path": "a.txt"})
+        agent._approve_tool_call("os__write_file", {"path": "a.txt"})
     ) is True
-    assert agent._requires_approval(writable, "write_file", "write_file") is False
-    assert agent._requires_approval(writable, "delete_file", "delete_file") is True
+    assert agent._requires_approval(writable, "write_file", "os__write_file") is False
+    assert agent._requires_approval(writable, "delete_file", "os__delete_file") is True
 
 
 def test_admin_auto_approval_stays_external_only(tmp_path: Path) -> None:
@@ -92,5 +92,5 @@ def test_admin_auto_approval_stays_external_only(tmp_path: Path) -> None:
     )
     external = McpServerConfig(name="external", command="unused")
 
-    assert agent._requires_approval(writable, "write_file", "write_file") is True
+    assert agent._requires_approval(writable, "write_file", "os__write_file") is True
     assert agent._requires_approval(external, "search", "external__search") is False

@@ -132,9 +132,9 @@ def test_start_server_closes_transport_on_exposed_tool_collision(
         command="unused",
         built_in=True,
     )
-    agent._tool_routes["read_document"] = (
+    agent._tool_routes["os__read_file"] = (
         object(),
-        "read_document",
+        "read_file",
         existing_server,
     )
 
@@ -143,7 +143,7 @@ def test_start_server_closes_transport_on_exposed_tool_collision(
             return SimpleNamespace(
                 tools=[
                     SimpleNamespace(
-                        name="read_document",
+                        name="read_file",
                         description="read",
                         inputSchema={"type": "object"},
                     )
@@ -161,7 +161,7 @@ def test_start_server_closes_transport_on_exposed_tool_collision(
         parent = AsyncExitStack()
         await parent.__aenter__()
         try:
-            with pytest.raises(RuntimeError, match="Duplicate tool name: read_document"):
+            with pytest.raises(RuntimeError, match="Duplicate tool name: os__read_file"):
                 await agent._start_server(server, parent)
         finally:
             await parent.aclose()

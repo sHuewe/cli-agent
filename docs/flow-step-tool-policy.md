@@ -11,10 +11,10 @@ id = "build"
 prompt_file = "prompt.md"
 workspace_access = "write"
 response_format = "json"
-approve_tools = ["write_file", "create_directory"]
+approve_tools = ["os__write_file", "os__make_directory"]
 
 [steps.tool_policy]
-allowed_tools = ["read_document", "write_file", "create_directory"]
+allowed_tools = ["os__read_file", "os__write_file", "os__make_directory"]
 write_paths = ["${input.okf_root}/${input.concept.path}"]
 mkdir_paths = ["${input.okf_root}/doctrines/${input.source.slug}/folder-name"]
 ```
@@ -27,7 +27,7 @@ delete, copy and move) are subject to the exact-path allowlist.
 The `write_paths` and `mkdir_paths` entries are **individual paths**,
 not directory-wide wildcards. Paths are expanded against the current
 iteration and flow input and must remain inside the workspace, without
-traversal or symlink indirection. A scoped `create_directory` operation
+traversal or symlink indirection. A scoped `os__make_directory` operation
 must have an exact grant for **every missing directory**, including
 ancestors of the requested target. All such grants are checked before
 creating any directory. Existing parents need no creation grant.

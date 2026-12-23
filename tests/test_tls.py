@@ -307,7 +307,7 @@ async def test_sdk_vision_preserves_effective_tls_snapshot(tmp_path, local_certi
         ).with_approval_callback(approve)
         cert.unlink()
         async with builder.build() as agent:
-            result = await agent.mcp.call_tool("analyze_image", path="picture.png", question="Question")
+            result = await agent.mcp.call_tool("os__analyze_image", path="picture.png", question="Question")
             assert not result.is_error
     finally:
         server.shutdown()
