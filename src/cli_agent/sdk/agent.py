@@ -11,10 +11,11 @@ import uuid
 from time import monotonic
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from pydantic_ai import Agent as NativeAgent
+    from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, RunContext
     from .phases import (PlanningDependencies, PlanningOutput, KnowledgeDependencies, KnowledgeOutput, MainDependencies, ImageExtractionDependencies, EvidenceValidationDependencies, EvidenceValidationOutput, SubAgentDependencies, SubAgentOutput)
 
 from cli_agent.platform.execution import OneShotRunOptions, prepare_agent
@@ -31,6 +32,9 @@ from .python_tools import register_python_tools
 from .context import add_reference_context
 from .state import SessionState, session_state
 from .artifacts import AgentArtifact, MAX_SDK_ARTIFACTS_PER_RUN, MAX_SDK_ARTIFACT_BYTES_PER_RUN
+
+
+DeferredHandler = Callable[["RunContext", "DeferredToolRequests"], "DeferredToolResults | None"]
 
 
 @dataclass(frozen=True)
@@ -243,37 +247,41 @@ class Agent:
             knowledge_trace=collector.snapshot() if collector is not None else None,
         )
 
-    def _get_phase_agent(self, phase: str, *, detached: bool = False):
+    def _get_phase_agent(self, phase: str, *, detached: bool = False, deferred_handler: DeferredHandler | None = None):
         from .phases import configured_phase_agent
         if phase in self._phase_agents:
             return self._phase_agents[phase]
-        return configured_phase_agent(phase, self._config, self._policy,
+        return configured_phase_agent(
+            phase, self._config, self._policy,
             workspace=Path(self._options.get("workspace", Path.cwd())),
-            system_prompt_override=self._system_prompt_override, sdk=None if detached else self)
+            system_prompt_override=self._system_prompt_override,
+            sdk=None if detached else self,
+            deferred_handler=deferred_handler,
+        )
 
-    def get_planning_agent(self, *, detached: bool = False) -> NativeAgent[PlanningDependencies, PlanningOutput]:
+    def get_planning_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[PlanningDependencies, PlanningOutput]:
         """Create a native planning agent; detached=True omits session tools."""
-        return self._get_phase_agent("planning", detached=detached)
+        return self._get_phase_agent("planning", detached=detached, deferred_handler=deferred_handler)
 
-    def get_knowledge_agent(self, *, detached: bool = False) -> NativeAgent[KnowledgeDependencies, KnowledgeOutput]:
+    def get_knowledge_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[KnowledgeDependencies, KnowledgeOutput]:
         """Create a native knowledge agent; detached=True omits session tools."""
-        return self._get_phase_agent("knowledge", detached=detached)
+        return self._get_phase_agent("knowledge", detached=detached, deferred_handler=deferred_handler)
 
-    def get_main_agent(self, *, detached: bool = False) -> NativeAgent[MainDependencies, str]:
+    def get_main_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[MainDependencies, str]:
         """Create a native main agent; detached=True omits session tools."""
-        return self._get_phase_agent("main", detached=detached)
+        return self._get_phase_agent("main", detached=detached, deferred_handler=deferred_handler)
 
-    def get_image_extraction_agent(self, *, detached: bool = False) -> NativeAgent[ImageExtractionDependencies, str]:
+    def get_image_extraction_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[ImageExtractionDependencies, str]:
         """Create a native image_extraction agent; detached=True omits session tools."""
-        return self._get_phase_agent("image_extraction", detached=detached)
+        return self._get_phase_agent("image_extraction", detached=detached, deferred_handler=deferred_handler)
 
-    def get_evidence_validation_agent(self, *, detached: bool = False) -> NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]:
+    def get_evidence_validation_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]:
         """Create a native evidence_validation agent; detached=True omits session tools."""
-        return self._get_phase_agent("evidence_validation", detached=detached)
+        return self._get_phase_agent("evidence_validation", detached=detached, deferred_handler=deferred_handler)
 
-    def get_sub_agent(self, *, detached: bool = False) -> NativeAgent[SubAgentDependencies, SubAgentOutput]:
+    def get_sub_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[SubAgentDependencies, SubAgentOutput]:
         """Create a native sub agent; detached=True omits session tools."""
-        return self._get_phase_agent("sub", detached=detached)
+        return self._get_phase_agent("sub", detached=detached, deferred_handler=deferred_handler)
 
     async def start(self) -> None:
         if self._closed:
