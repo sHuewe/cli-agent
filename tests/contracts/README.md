@@ -92,7 +92,7 @@ continue to require their existing dedicated tests and environments. Neither lin
 nor a passing contract suite alone proves security equivalence. Evaluate
 LLM answer quality separately on representative tasks.
 
-See the [v1.2.0 migration acceptance baseline](../../docs/v1.2.0-migration-baseline.md) for the interface/security inventory, old tool identities and verification record.
+See the [v1.2.0 migration acceptance baseline](../../docs/architecture/v1.2.0-migration-baseline.md) for the interface/security inventory, old tool identities and verification record.
 
 ## Astra trust-boundary upgrade gate (v1.2.0)
 

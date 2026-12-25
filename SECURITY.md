@@ -52,9 +52,9 @@ core package, but neither a core release nor a passing core audit approves
 use of the affected extra. Deployment owners must verify its absence from
 restricted profiles or separately assess and explicitly approve it.
 
-See [security architecture](docs/security.md),
-[data flows](docs/data-flow.md),
-[control evidence map](docs/security-controls.md) and
-[CI dependency assessment](docs/ci-release.md#dependency-vulnerability-assessment).
+See [security architecture](docs/security/security.md),
+[data flows](docs/architecture/data-flow.md),
+[control evidence map](docs/security/security-controls.md) and
+[CI dependency assessment](docs/architecture/ci-release.md#dependency-vulnerability-assessment).
 These mechanisms and reports are not a certification or guarantee that
 the software has no vulnerabilities.
