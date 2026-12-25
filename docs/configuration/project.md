@@ -199,4 +199,4 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `output.ai_label_position` | string; `end` | Overrides the user value. `start` or `end` for inline labels. |
 
 
-Binding parameter keys are relative to `skills.tools.<skill>.<tool>.parameters.<parameter>`. Skill roots, logging destinations/rotation and admin capabilities are not project overrides. See [workspace configuration](workspace-project-config.md) for startup behavior, preparation, session editing, and private file handling; see [Skills](../skills/skills.md) for binding merge rules.
+Binding parameter keys are relative to `skills.tools.<skill>.<tool>.parameters.<parameter>`. Skill roots, logging destinations/rotation and admin capabilities are not project overrides. See [workspace configuration](workspace-project-config.md) for startup behavior, preparation, session editing, and private file handling; see [Skills](../skills.md) for binding merge rules.

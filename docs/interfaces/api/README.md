@@ -1,5 +1,9 @@
 # Local Agent API (experimental)
 
+[Interfaces](../README.md) · [Documentation](../../README.md)
+
+For the canonical HTTP/SSE transport, see [AG-UI 1.0](ag-ui.md). For embedded browser operation, see [Web UI](../web-ui/README.md).
+
 `cli-agent-api` manages independent local `CliAgent` sessions. The CLI mode
 remains unchanged. Each API session shares the configuration fixed at server
 startup (model, MCP servers, workspace, capabilities and admin policy), but has

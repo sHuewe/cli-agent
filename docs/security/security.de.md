@@ -171,7 +171,7 @@ keine MCP-, Netzwerk-, Workspace- oder Flow-Berechtigungen und umgeht keine
 Approvals. Diese Grenzen werden weiterhin unabhängig vom LLM technisch
 durchgesetzt. Die Ausführung mitgelieferter Skripte und generierten Codes benötigt eine separate maschinenweite
 Sandbox-Freigabe pro Skill-Name und bleibt standardmäßig deaktiviert. Die Freigabe
-ist kein Hash-Pinning eines konkreten Skripts. Netzwerkzugriff für mitgelieferte Skripte erfordert eine separate explizite Admin-Freigabe pro Skill. Siehe [Agent Skills](../skills/skills.md)
+ist kein Hash-Pinning eines konkreten Skripts. Netzwerkzugriff für mitgelieferte Skripte erfordert eine separate explizite Admin-Freigabe pro Skill. Siehe [Agent Skills](../skills.md)
 und [Sandbox](sandbox.md).
 
 ### Unkontrollierte Tool-Ausführung / MCP-Identität

@@ -176,7 +176,7 @@ proof of output correctness or complete prompt-injection protection.
 
 See [project configuration](../configuration/workspace-project-config.md),
 [evidence validation](../knowledge/evidence-source-validation.md) and
-[SDK options](../sdk/python-sdk.md).
+[SDK options](../interfaces/sdk.md).
 
 ## Flow execution
 

@@ -1,5 +1,7 @@
 # AG-UI 1.0 endpoint (cli-agent)
 
+[Agent API](README.md) · [Interfaces](../README.md)
+
 The canonical agent transport is **AG-UI 1.0 over HTTP/SSE**. Use this
 endpoint from SignalDeck or a generic AG-UI client:
 

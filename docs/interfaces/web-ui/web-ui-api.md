@@ -1,5 +1,7 @@
 # Built-in Web UI via the Agent API
 
+[Web UI](README.md) · [Interfaces](../README.md)
+
 Run the embedded browser UI with the existing CLI argument:
 
 ```console
@@ -58,7 +60,7 @@ CLI-only commands such as `tokens`, `add_web_context`,
 `POST /ui/command` extension. These commands are deliberately not part
 of AG-UI and are not required by generic clients.
 
-See [Native AG-UI API](ag-ui.md) for the protocol and SignalDeck integration.
+See [Native AG-UI API](../api/ag-ui.md) for the protocol and SignalDeck integration.
 
 The Working Context dialog uses
 `GET /sessions/{id}/working-context` and

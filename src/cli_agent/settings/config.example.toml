@@ -34,7 +34,7 @@
 # type = "string"
 # flag = "--name"
 # required = true
-# See docs/skills/skills.md.
+# See docs/skills.md.
 
 # Optional local OpenTelemetry/Jaeger tracing. Install cli-agent[telemetry].
 # Only local loopback collector endpoints are permitted.

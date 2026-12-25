@@ -507,7 +507,7 @@ Run `cli-agent-flow run flow.toml --delete-invalid-checkpoints` (alias: `--delet
 
 ## Step-local Agent Skills
 
-An LLM step can select trusted, globally configured [Agent Skills](../skills/skills.md):
+An LLM step can select trusted, globally configured [Agent Skills](../skills.md):
 
 ```toml
 [[steps]]
@@ -609,7 +609,7 @@ Use `[steps.skill_resources]` to select static reference paths per active skill,
 independently of the tool allowlist. For example, with `skills = ["development"]`,
 set `development = ["references/guidelines.md"]` in that table. The selected
 reference text is available before the first model call, including with
-`allowed_tools = []`. See [Skill resource preloading](../skills/skills.md#explicit-resource-preloading).
+`allowed_tools = []`. See [Skill resource preloading](../skills.md#explicit-resource-preloading).
 This is only supported by LLM steps and does not change checkpoint reuse.
 
 ### Text output from native skill scripts

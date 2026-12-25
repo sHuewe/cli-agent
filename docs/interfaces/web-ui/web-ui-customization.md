@@ -1,5 +1,7 @@
 # Web UI customization reference
 
+[Web UI](README.md) · [Interfaces](../README.md)
+
 This page documents the embedded browser UI's configuration and all 27
 Jinja2 extension blocks. The parent template is
 `src/cli_agent/interfaces/templates/cli_agent/index.html`.
@@ -226,6 +228,6 @@ approval for a different action than the operator intended; structure checks
 and CSP do not guarantee visual integrity. Review the effective project
 configuration and custom assets before using interactive browser approvals.
 For untrusted projects, use terminal approvals or the packaged layout without
-unreviewed customization. See [the security trust boundary](../security/security.md#optional-local-web-ui).
+unreviewed customization. See [the security trust boundary](../../security/security.md#optional-local-web-ui).
 
 Restart the UI after editing custom files.

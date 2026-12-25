@@ -1,5 +1,14 @@
 # Python SDK (experimental)
 
+[Interfaces](README.md) · [Documentation](../README.md)
+
+Embed the runtime in a trusted Python host. The SDK has a separate host-application trust model: do not assume that application code is constrained in the same way as managed CLI/API/Flow entry points. Use the documented builder, session, phase and tool APIs rather than internal implementation details.
+
+- [Pydantic AI integration](../architecture/pydantic-ai-integration.md)
+- [Trust contracts](../architecture/pydantic-ai-trust-contracts.md)
+- [Agent API](api/README.md)
+- [Configuration reference](../configuration/README.md)
+
 The SDK embeds the runtime in a trusted host application; programmatic policy,
 callbacks and registered Python tools form part of that application's trust
 boundary. For deployment review, see [data-flow.md](../architecture/data-flow.md) and

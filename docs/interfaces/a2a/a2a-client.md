@@ -1,5 +1,7 @@
 # A2A client (experimental)
 
+[A2A](README.md) · [Interfaces](../README.md)
+
 The cli-agent can delegate a question to another agent as a native
 `a2a__<name>__ask` tool. It consumes an A2A Agent Card and sends a blocking,
 single-turn A2A 1.0 JSON-RPC `SendMessage`. It accepts a direct Message or a

@@ -4,14 +4,14 @@
 
 The English documentation is canonical. Start with the guide for the task. Detailed references are grouped within their respective topic directories. Historical review records retain their original findings and references to the code versions reviewed.
 
-- [Getting started](getting-started/README.md)
+- [Getting started](getting-started.md)
 - [Configuration](configuration/README.md)
 - [Flow Runner](flow/README.md)
-- [Python SDK](sdk/README.md)
+- [Python SDK](interfaces/sdk.md)
 - [CLI, UI, API and A2A](interfaces/README.md)
 - [MCP tools](mcp/README.md)
 - [Knowledge and evidence](knowledge/README.md)
-- [Skills and sandbox](skills/README.md)
+- [Skills and sandbox](skills.md)
 - [Security and deployment](security/README.md)
 - [Architecture and development](architecture/README.md)
 

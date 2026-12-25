@@ -1,12 +1,12 @@
 # Getting started
 
-[Documentation](../README.md) · [Project home](../../README.md)
+[Documentation](README.md) · [Project home](../README.md)
 
 Install the runtime, select a trusted model and grant only the capabilities needed for the task.
 
-- [Configuration reference](../configuration/README.md)
-- [MCP tools](../mcp/README.md)
-- [Interfaces](../interfaces/README.md)
+- [Configuration reference](configuration/README.md)
+- [MCP tools](mcp/README.md)
+- [Interfaces](interfaces/README.md)
 
 ## Requirements and installation
 
@@ -35,8 +35,8 @@ The standard user configuration is created on first run at
 servers, and optional capabilities are configured there.
 
 The sample configuration is
-[`src/cli_agent/settings/config.example.toml`](../../src/cli_agent/settings/config.example.toml).
-The machine-wide policy example is [`admin_config.example.toml`](../../admin_config.example.toml).
+[`src/cli_agent/settings/config.example.toml`](../src/cli_agent/settings/config.example.toml).
+The machine-wide policy example is [`admin_config.example.toml`](../admin_config.example.toml).
 
 
 ## Starting the agent

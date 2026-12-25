@@ -1,5 +1,7 @@
 # A2A server (experimental)
 
+[A2A](README.md) · [Interfaces](../README.md)
+
 The optional native cli-agent-a2a-server interface exposes one configured
 agent to another Agent2Agent client. It implements a deliberately narrow
 [A2A 1.0 JSON-RPC](https://a2a-protocol.org/v1.0.1/specification/) profile:

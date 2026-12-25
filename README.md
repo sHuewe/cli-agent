@@ -37,20 +37,20 @@ cli-agent
 cli-agent --with-os-read --with-web-ui
 ```
 
-Supported CPython: 3.11–3.14 on Windows x86-64 and Linux x86-64/ARM64. The default local model endpoint is Ollama at `http://localhost:11434/v1`. The current directory is the default workspace. Select a model in the user configuration; remote endpoints require the machine-wide host policy. See [installation and examples](docs/getting-started/README.md).
+Supported CPython: 3.11–3.14 on Windows x86-64 and Linux x86-64/ARM64. The default local model endpoint is Ollama at `http://localhost:11434/v1`. The current directory is the default workspace. Select a model in the user configuration; remote endpoints require the machine-wide host policy. See [installation and examples](docs/getting-started.md).
 
 ## Documentation
 
 | Topic | What it covers |
 | --- | --- |
-| [Getting started](docs/getting-started/README.md) | Installation, first run and prompts |
+| [Getting started](docs/getting-started.md) | Installation, first run and prompts |
 | [Configuration](docs/configuration/README.md) | Admin, user and project settings with tables of defaults and restrictions |
 | [Flow Runner](docs/flow/README.md) | Declarative workflows, checkpoints, inputs and step policies |
-| [Python SDK](docs/sdk/README.md) | Embedding, phase agents and host trust |
+| [Python SDK](docs/interfaces/sdk.md) | Embedding, phase agents and host trust |
 | [CLI, UI, API and A2A](docs/interfaces/README.md) | CLI, browser UI, local API, AG-UI and A2A |
 | [MCP tools](docs/mcp/README.md) | Workspace, Data MCP, external servers and approvals |
 | [Knowledge and evidence](docs/knowledge/README.md) | OKF, vector retrieval, file/web context and evidence |
-| [Skills and sandbox](docs/skills/README.md) | Skill activation, bindings and approved execution |
+| [Skills and sandbox](docs/skills.md) | Skill activation, bindings and approved execution |
 | [Security and deployment](docs/security/README.md) | Trust boundaries, enterprise controls, audit and deployment |
 | [Architecture and development](docs/architecture/README.md) | Pydantic AI integration, DFDs, tests and release process |
 
@@ -66,15 +66,15 @@ English is canonical. Existing detailed guides and historical [German README](RE
 
 ## Common entry points
 
-- [Starting the agent](docs/getting-started/README.md#starting-the-agent)
+- [Starting the agent](docs/getting-started.md#starting-the-agent)
 - [MCP servers and permissions](docs/mcp/README.md)
-- [Project-specific browser UI settings](docs/interfaces/README.md#project-specific-browser-ui-settings)
-- [Optional local browser UI](docs/interfaces/README.md#optional-local-browser-ui)
-- [Prompt files and templates](docs/getting-started/README.md#prompt-files-and-templates)
+- [Project-specific browser UI settings](docs/interfaces/web-ui/README.md#project-specific-browser-ui-settings)
+- [Optional local browser UI](docs/interfaces/web-ui/README.md#optional-local-browser-ui)
+- [Prompt files and templates](docs/getting-started.md#prompt-files-and-templates)
 - [Multi-step workflows](docs/flow/README.md)
 - [Knowledge and external context](docs/knowledge/README.md)
-- [Agent Skills](docs/skills/README.md)
+- [Agent Skills](docs/skills.md)
 - [AI output labeling](docs/security/output-labels.md)
-- [Experimental A2A server](docs/interfaces/a2a-server.md)
+- [Experimental A2A server](docs/interfaces/a2a/a2a-server.md)
 
 Release artifacts include a wheel, source distribution, CycloneDX SBOM and SHA-256 checksums. See [CI and release process](docs/architecture/ci-release.md).

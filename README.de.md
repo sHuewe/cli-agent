@@ -786,7 +786,7 @@ Mit `tokens` kann die Usage des letzten Agentenlaufs angezeigt werden.
 
 ## Agent2Agent (A2A)
 
-Der cli-agent kann als [A2A-Server](docs/interfaces/a2a-server.md) bereitgestellt werden und als [A2A-Client](docs/interfaces/a2a-client.md) Textfragen über native, freigabepflichtige Tools an konfigurierte externe Agenten delegieren.
+Der cli-agent kann als [A2A-Server](docs/interfaces/a2a/a2a-server.md) bereitgestellt werden und als [A2A-Client](docs/interfaces/a2a/a2a-client.md) Textfragen über native, freigabepflichtige Tools an konfigurierte externe Agenten delegieren.
 
 ## Security
 

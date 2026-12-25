@@ -133,7 +133,7 @@ enabled = false
 Projects may set `enabled = false`, add `disabled` and `disabled_tools` entries, and supply `config`, `context_files`, `context_collections`, `tools` and `script_execution` tables. Global and project exclusions are combined. `enabled = true` and new skill paths are rejected. See the [complete project configuration reference](project.md#skills). Disabled skills are unavailable even via explicit
 activation. An explicit `--config` still replaces the global configuration;
 the machine-wide administrator policy remains in effect. See
-[Agent Skills](../skills/skills.md) for the local instruction trust model.
+[Agent Skills](../skills.md) for the local instruction trust model.
 
 ### Workspace access and checkpoints
 

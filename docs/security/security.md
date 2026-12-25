@@ -185,7 +185,7 @@ into using already granted capabilities. Instruction trust does not authorize
 additional MCP tools, network destinations, workspace access, Flow capabilities
 or approval bypasses. Those boundaries remain independently enforced.
 Execution of installed scripts and generated code for a skill requires a separate machine-wide sandbox runtime mapping.
-It remains disabled by default; see [Agent Skills](../skills/skills.md) and [Sandbox](sandbox.md).
+It remains disabled by default; see [Agent Skills](../skills.md) and [Sandbox](sandbox.md).
 The mapping authorizes installed scripts and, for offline skills, generated code,
 not a pinned script hash or additional workspace/network permissions. Network access
 for installed scripts requires a separate explicit per-skill admin grant.
@@ -410,7 +410,7 @@ Docker Compose and Python Validator were removed from core into separate `cli-ag
 
 **Threat model:** A browser UI for an agent with workspace and MCP capabilities must not introduce unintended remote control. Binding to all interfaces with `--with-os-write` could invalidate the local security boundary.
 
-The original design (documented in the [historical version](security.de.md)) used optional `--with-web-ui`, fixed IPv4 loopback `127.0.0.1`, a random token in a URL fragment, a same-origin WebSocket and one browser connection at a time. The current API-backed browser architecture supports multiple sessions, browser lease ownership and AG-UI-style streaming; see [Web UI/API](../interfaces/web-ui-api.md) and [Agent API](../interfaces/agent-api.md) for the current details and tests.
+The original design (documented in the [historical version](security.de.md)) used optional `--with-web-ui`, fixed IPv4 loopback `127.0.0.1`, a random token in a URL fragment, a same-origin WebSocket and one browser connection at a time. The current API-backed browser architecture supports multiple sessions, browser lease ownership and AG-UI-style streaming; see [Web UI/API](../interfaces/web-ui/web-ui-api.md) and [Agent API](../interfaces/api/README.md) for the current details and tests.
 
 The UI continues to use the same admin, network, MCP, workspace and sensitive-path rules as terminal execution, without its own weaker authorization path. `--approve-tool` is explicit process-scoped preapproval; pending interactive approvals fail closed on disconnect. Tool arguments use the same bounded preview.
 
@@ -436,14 +436,14 @@ project, use the terminal interface or verify that the effective UI configuratio
 uses the packaged layout without unreviewed templates or stylesheets before
 approving tools. The workspace MCP protections do not establish the provenance
 of configuration already present on disk. See the
-[customization safety guidance](../interfaces/web-ui-customization.md#compatibility-and-safety).
+[customization safety guidance](../interfaces/web-ui/web-ui-customization.md#compatibility-and-safety).
 
 ### SDK, Flow scripts and local telemetry
 
 The SDK is an embedding interface for trusted Python applications. Its
 builder can select or construct policy programmatically; it does not
 constitute the mandatory machine-wide policy boundary of CLI, API and Flow.
-See [python-sdk.md](../sdk/python-sdk.md).
+See [python-sdk.md](../interfaces/sdk.md).
 
 A statically declared Flow Python script is a trusted host subprocess with
 normal OS permissions, not LLM-generated code and not a sandbox. Its script
