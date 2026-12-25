@@ -3,6 +3,12 @@
 Tool-bearing phases can bind native constructor toolsets to a live SDK
 session. Detached definitions remain available for independent configuration.
 """
+from typing import Any, Callable
+
+from pydantic_ai import DeferredToolResults
+from pydantic_ai.capabilities import HandleDeferredToolCalls
+from pydantic_ai.tools import DeferredToolRequests, RunContext
+
 from cli_agent.native.phase_contracts import (
     PlanStep, Plan, OpenQuestion, PlanningOutput, KnowledgeOutput,
     EvidenceValidationOutput, SubAgentOutput, PlanningDependencies,
@@ -16,7 +22,19 @@ __all__ = ["PlanStep", "Plan", "OpenQuestion", "PlanningOutput", "KnowledgeOutpu
            "EvidenceValidationDependencies", "SubAgentDependencies"]
 
 
-def configured_phase_agent(phase, config, policy, *, workspace, system_prompt_override, sdk=None):
+DeferredHandler = Callable[[RunContext, DeferredToolRequests], DeferredToolResults | None]
+
+
+def configured_phase_agent(
+    phase,
+    config,
+    policy,
+    *,
+    workspace,
+    system_prompt_override,
+    sdk=None,
+    deferred_handler: DeferredHandler | None = None,
+):
     from cli_agent.models.model_factory import create_model_client
     from cli_agent.native.phase_agents import ConfiguredPhaseModel, create_phase_agent
     from cli_agent.platform.execution import _resolve_base_system_prompt
@@ -49,10 +67,18 @@ def configured_phase_agent(phase, config, policy, *, workspace, system_prompt_ov
     client = create_model_client(model_config, network=policy.network,
                                  credential_rules=policy.model_credentials)
     from .session_phases import BOUND_PHASES, SessionPhaseCapability, SessionPhaseToolset
+    capabilities: list[Any] = []
+    if deferred_handler is not None:
+        # Custom handler takes precedence over the session capability's own resolver.
+        capabilities.append(HandleDeferredToolCalls(handler=deferred_handler))
     if sdk is not None and phase in BOUND_PHASES:
         toolset = SessionPhaseToolset()
+        capabilities.append(SessionPhaseCapability(sdk, phase, toolset))
         return create_phase_agent(phase, ConfiguredPhaseModel(client), "",
                                   toolsets=[toolset],
-                                  capabilities=[SessionPhaseCapability(sdk, phase, toolset)],
+                                  capabilities=capabilities,
                                   session_bound=True)
+    if capabilities:
+        return create_phase_agent(phase, ConfiguredPhaseModel(client), instructions,
+                                  capabilities=capabilities)
     return create_phase_agent(phase, ConfiguredPhaseModel(client), instructions)
