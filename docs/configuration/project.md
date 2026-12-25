@@ -105,23 +105,23 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | TOML key | Type / default | Project behavior |
 | --- | --- | --- |
 | `mcp_servers` | array of tables; empty | Replaces entire user array when present. |
-| `mcp_servers[].name` | string; required | Overrides the user value. For stdio use only the trusted profile name; no other keys. |
-| `mcp_servers[].transport` | string; `stdio` | Overrides the user value. For HTTP explicitly set `streamable_http`; omit for stdio. |
-| `mcp_servers[].url` | URL; required for HTTP | Overrides the user value. HTTP endpoint; admin host allowlist applies. |
-| `mcp_servers[].headers` | table; empty | Overrides the user value. HTTP headers, no static Authorization or routing overrides. |
-| `mcp_servers[].config` | table; empty | Overrides the user value. HTTP server configuration metadata. |
-| `mcp_servers[].compress_result` | boolean; `false` | Overrides the user value. Enable result compression for HTTP server. |
-| `mcp_servers[].compress_min_chars` | nonnegative integer; `8000` | Overrides the user value. Minimum result length for compression. |
+| `mcp_servers[].name` | string; required | Field of a replacement array entry. For stdio use only the trusted profile name; no other keys. |
+| `mcp_servers[].transport` | string; `stdio` | Field of a replacement array entry. For HTTP explicitly set `streamable_http`; omit for stdio. |
+| `mcp_servers[].url` | URL; required for HTTP | Field of a replacement array entry. HTTP endpoint; admin host allowlist applies. |
+| `mcp_servers[].headers` | table; empty | Field of a replacement array entry. HTTP headers, no static Authorization or routing overrides. |
+| `mcp_servers[].config` | table; empty | Field of a replacement array entry. HTTP server configuration metadata. |
+| `mcp_servers[].compress_result` | boolean; `false` | Field of a replacement array entry. Enable result compression for HTTP server. |
+| `mcp_servers[].compress_min_chars` | nonnegative integer; `8000` | Field of a replacement array entry. Minimum result length for compression. |
 
 ## A2A agents
 
 | TOML key | Type / default | Project behavior |
 | --- | --- | --- |
 | `a2a_agents` | array of tables; empty | Replaces entire user array when present. |
-| `a2a_agents[].name` | string; required | Overrides the user value. Unique agent name. |
-| `a2a_agents[].card_url` | URL; required | Overrides the user value. Agent card discovery endpoint; admin allowlist and same-origin RPC validation. |
-| `a2a_agents[].enabled` | boolean; `true` | Overrides the user value. Enable this peer. |
-| `a2a_agents[].timeout_seconds` | number; `300` | Overrides the user value. Peer request timeout in seconds. |
+| `a2a_agents[].name` | string; required | Field of a replacement array entry. Unique agent name. |
+| `a2a_agents[].card_url` | URL; required | Field of a replacement array entry. Agent card discovery endpoint; admin allowlist and same-origin RPC validation. |
+| `a2a_agents[].enabled` | boolean; `true` | Field of a replacement array entry. Enable this peer. |
+| `a2a_agents[].timeout_seconds` | number; `300` | Field of a replacement array entry. Peer request timeout in seconds. |
 
 ## OKF
 
@@ -153,6 +153,8 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 
 ## Skills
 
+Skill tool bindings are **additive**, not overrides: a project may define new `skills.tools.<skill>.<tool>` entries, including new tool names for an existing skill. Each entry is validated as a complete binding. If the selected user configuration already defines the same skill/tool identity, any project definition of that identity (even an identical or partial definition) causes configuration loading to fail. Use `skills.disabled_tools` to disable inherited bindings, not to redefine them. Named skill context-file and collection entries, by contrast, are replaced atomically by the project.
+
 | TOML key | Type / default | Project behavior |
 | --- | --- | --- |
 | `skills.enabled` | boolean; `false` | Only `false` allowed; cannot enable globally disabled Skills. |
@@ -160,35 +162,37 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `skills.disabled` | string array; empty | Union with global exclusions. |
 | `skills.config.<skill>` | table; empty | Deep merge named context; no authority grant. |
 | `skills.context_files.<skill>.<label>` | string or table; empty | Named references replaced atomically. |
-| `skills.context_files.<skill>.<label>.path` | string; required in table | Overrides the user value. Relative slash-separated path; no traversal or wildcard. |
-| `skills.context_files.<skill>.<label>.description` | string; unset | Overrides the user value. Optional description up to 2 KiB. |
-| `skills.context_files.<skill>.<label>.mode` | string; `inline` | Overrides the user value. `inline` or `resource`. |
+| `skills.context_files.<skill>.<label>.path` | string; required in table | Field of a complete replacement reference. Relative slash-separated path; no traversal or wildcard. |
+| `skills.context_files.<skill>.<label>.description` | string; unset | Field of a complete replacement reference. Optional description up to 2 KiB. |
+| `skills.context_files.<skill>.<label>.mode` | string; `inline` | Field of a complete replacement reference. `inline` or `resource`. |
 | `skills.context_collections.<skill>.<label>.directory` | string; required | Named collections replaced atomically. |
-| `skills.context_collections.<skill>.<label>.extensions` | string array; required | Overrides the user value. 1–8 distinct suffixes, e.g. `.csv`. |
-| `skills.context_collections.<skill>.<label>.description` | string; unset | Overrides the user value. Optional description. |
-| `skills.tools.<skill>.<tool>.description` | string; required | Overrides the user value. Nonempty description up to 2048 characters. |
-| `skills.tools.<skill>.<tool>.script` | string; required | Overrides the user value. Fixed installed `scripts/...` path; no execution grant. |
-| `skills.tools.<skill>.<tool>.args` | string array; empty | Overrides the user value. Up to 64 fixed argv entries; whole-value config references only after fixed option. |
-| `skills.tools.<skill>.<tool>.parameters` | table; empty | Overrides the user value. Up to 24 named typed parameter definitions; see next table. |
+| `skills.context_collections.<skill>.<label>.extensions` | string array; required | Field of a complete replacement collection. 1–8 distinct suffixes, e.g. `.csv`. |
+| `skills.context_collections.<skill>.<label>.description` | string; unset | Field of a complete replacement collection. Optional description. |
+| `skills.tools.<skill>.<tool>.description` | string; required | New binding only; no redefinition of an inherited binding. Nonempty description up to 2048 characters. |
+| `skills.tools.<skill>.<tool>.script` | string; required | New binding only; no redefinition of an inherited binding. Fixed installed `scripts/...` path; no execution grant. |
+| `skills.tools.<skill>.<tool>.args` | string array; empty | New binding only; no redefinition of an inherited binding. Up to 64 fixed argv entries; whole-value config references only after fixed option. |
+| `skills.tools.<skill>.<tool>.parameters` | table; empty | New binding only; no redefinition of an inherited binding. Up to 24 named typed parameter definitions; see next table. |
 | `skills.disabled_tools` | string array; empty | Union with global exclusions. |
-| `skills.script_execution.<skill>.mode` | string; `both` | Merged under script execution restrictions; cannot grant sandbox access. |
+| `skills.script_execution.<skill>.mode` | string; `both` | May restrict `both` to `generic_only` or `bindings_only`. An inherited restrictive mode may only be retained, not changed. Cannot grant sandbox access. |
 
 ## Skill binding parameters
 
+The following fields define parameters of **new project bindings only**. Parameters of inherited user bindings cannot be added, removed or overridden in `project.toml`.
+
 | TOML key | Type / default | Project behavior |
 | --- | --- | --- |
-| `type` | string; required | Overrides the user value. `string`, `integer`, `number`, `boolean`, `array`, `context_file`, `artifact`. |
-| `flag` | string; required | Overrides the user value. Fixed long CLI option, e.g. `--input`. |
-| `description` | string; unset | Overrides the user value. Bounded description, max 1024 characters. |
-| `required` | boolean; `false` | Overrides the user value. Include parameter in required schema. |
-| `default` | typed value; unset | Overrides the user value. Must satisfy parameter schema and argv contract. |
-| `items` | string; required for array | Overrides the user value. `string`, `integer` or `number`. |
-| `mode` | string; type-specific | Overrides the user value. Array: `extend` (default) or `repeat`; boolean: `switch` (default) or `value`. |
-| `filename` | string; required for file types | Overrides the user value. Fixed relative input path. |
-| `enum` | array; unset | Overrides the user value. 1–64 valid scalar values, scalar types only. |
-| `minimum / maximum` | finite number; unset | Overrides the user value. Numeric types only. |
-| `min_length / max_length` | integer; unset | Overrides the user value. Strings and file inputs; 0–4096. |
-| `min_items / max_items` | integer; unset | Overrides the user value. Arrays; 1–64. |
+| `type` | string; required | `string`, `integer`, `number`, `boolean`, `array`, `context_file`, `artifact`. |
+| `flag` | string; required | Fixed long CLI option, e.g. `--input`. |
+| `description` | string; unset | Bounded description, max 1024 characters. |
+| `required` | boolean; `false` | Include parameter in required schema. |
+| `default` | typed value; unset | Must satisfy parameter schema and argv contract. |
+| `items` | string; required for array | `string`, `integer` or `number`. |
+| `mode` | string; type-specific | Array: `extend` (default) or `repeat`; boolean: `switch` (default) or `value`. |
+| `filename` | string; required for file types | Fixed relative input path. |
+| `enum` | array; unset | 1–64 valid scalar values, scalar types only. |
+| `minimum / maximum` | finite number; unset | Numeric types only. |
+| `min_length / max_length` | integer; unset | Strings and file inputs; 0–4096. |
+| `min_items / max_items` | integer; unset | Arrays; 1–64. |
 
 ## PDF and output
 
