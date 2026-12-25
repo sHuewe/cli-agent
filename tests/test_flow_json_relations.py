@@ -258,7 +258,7 @@ def test_documented_toml_examples_parse_and_configure_partition_validation():
     from pathlib import Path
     import re
 
-    docs = Path(__file__).resolve().parents[1] / "docs" / "flow-json-relations.md"
+    docs = Path(__file__).resolve().parents[1] / "docs" / "flow" / "flow-json-relations.md"
     source = docs.read_text(encoding="utf-8")
     examples = re.findall(r"```toml\n(.*?)\n```", source, flags=re.DOTALL)
     assert len(examples) >= 3

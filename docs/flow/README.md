@@ -4,12 +4,13 @@
 
 Use declarative, repeatable workflows rather than an unrestricted model loop when the sequence and output contract are known.
 
-- [Complete flow reference](../flow.md)
-- [Global variables](../flow-global-vars.md)
-- [JSON relations](../flow-json-relations.md)
-- [Output validators](../flow-output-validator.md)
-- [Python script steps](../flow-python-script.md)
-- [Step tool policy](../flow-step-tool-policy.md)
+- [Complete flow reference](flow.md)
+- [German flow reference (historical)](flow.de.md)
+- [Global variables](flow-global-vars.md)
+- [JSON relations](flow-json-relations.md)
+- [Output validators](flow-output-validator.md)
+- [Python script steps](flow-python-script.md)
+- [Step tool policy](flow-step-tool-policy.md)
 - [Basic example](../../examples/flow-basic/README.md)
 - [Nested example](../../examples/flow-nested/README.md)
 
@@ -42,7 +43,7 @@ Without `--flow-root`, existing workspace-relative definitions continue to
 work. Ordinary JSON checkpoint freshness remains the flow author's
 responsibility.
 
-See [Workflow guide](../flow.md) and [reusable flow definitions](../flow.md#reusable-flow-definitions).
+See [Workflow guide](flow.md) and [reusable flow definitions](flow.md#reusable-flow-definitions).
 
 
 ## Prompt files and templates

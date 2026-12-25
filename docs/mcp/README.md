@@ -4,11 +4,11 @@
 
 MCP connects the agent to tools. Built-in workspace and Data MCP servers retain their specific access boundaries; external servers are governed by administrative policy.
 
-- [OS MCP and workspace access](../mcp-os.md)
-- [Data MCP and artifacts](../mcp-data.md)
-- [OKF MCP](../mcp-okf.md)
-- [Diagnostics and resumption](../mcp-diagnostics-and-resumption.md)
-- [Native built-in toolsets](../native-builtin-toolsets.md)
+- [OS MCP and workspace access](mcp-os.md)
+- [Data MCP and artifacts](mcp-data.md)
+- [OKF MCP](mcp-okf.md)
+- [Diagnostics and resumption](mcp-diagnostics-and-resumption.md)
+- [Native built-in toolsets](native-builtin-toolsets.md)
 - [Administrative MCP profiles](../configuration/admin.md#mcp)
 
 ## External servers and permissions

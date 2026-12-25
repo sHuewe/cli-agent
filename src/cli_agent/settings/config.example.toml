@@ -34,7 +34,7 @@
 # type = "string"
 # flag = "--name"
 # required = true
-# See docs/skills.md.
+# See docs/skills/skills.md.
 
 # Optional local OpenTelemetry/Jaeger tracing. Install cli-agent[telemetry].
 # Only local loopback collector endpoints are permitted.
@@ -155,7 +155,7 @@ enabled = false
 #   cli-agent-rag init-vector-db --okf-repo C:/knowledge/okf --embedding-model embeddinggemma --sqlite-file C:/knowledge/indexes/okf.sqlite
 #   cli-agent-rag update-vector-db --okf-repo C:/knowledge/okf --embedding-model embeddinggemma --sqlite-file C:/knowledge/indexes/okf.sqlite
 # Indexing is outside the LLM loop's trust boundary and follows model-host Admin-Policy.
-# See docs/knowledge-vector.md for the security model and mode-specific setup. Pure OKF without this
+# See docs/knowledge/knowledge-vector.md for the security model and mode-specific setup. Pure OKF without this
 # section remains unchanged and needs neither an index nor an embedding model.
 #
 # For hybrid OKF + vectors, configure [okf] above and set mode = "okf".

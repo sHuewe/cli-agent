@@ -4,12 +4,12 @@
 
 Choose explicit read-only knowledge roots, reference contexts and retrieval backends. Retrieved content is untrusted data; evidence validation is not a guarantee of factual correctness.
 
-- [OKF](../mcp-okf.md)
-- [SQLite/OKF and optional Chroma vector retrieval](../knowledge-vector.md)
-- [File context](../file-context.md)
-- [Web context](../web-context.md)
-- [Evidence source validation](../evidence-source-validation.md)
-- [Planning and project configuration](../workspace-project-config.md)
+- [OKF](../mcp/mcp-okf.md)
+- [SQLite/OKF and optional Chroma vector retrieval](knowledge-vector.md)
+- [File context](file-context.md)
+- [Web context](web-context.md)
+- [Evidence source validation](evidence-source-validation.md)
+- [Planning and project configuration](../configuration/workspace-project-config.md)
 
 ## Knowledge and external context
 
@@ -35,6 +35,6 @@ Web context is opt-in and subject to configured network permissions:
 cli-agent --add-web-context "https://docs.example.org/reference" "Summarize changes"
 ```
 
-More details: [OKF MCP](../mcp-okf.md), [Vector knowledge](../knowledge-vector.md),
-[File context](../file-context.md), and [Web context](../web-context.md).
+More details: [OKF MCP](../mcp/mcp-okf.md), [Vector knowledge](knowledge-vector.md),
+[File context](file-context.md), and [Web context](web-context.md).
 

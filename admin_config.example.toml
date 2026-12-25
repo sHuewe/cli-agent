@@ -131,7 +131,7 @@ enabled = false
 # artifacts) and selected Skill snapshots to its admin-selected HTTPS endpoint
 # even with guest networking disabled. This is a separate administrative
 # data-disclosure grant; verify the remote executor before enabling it.
-# See docs/sandbox.md for remote profiles and CA/token configuration.
+# See docs/security/sandbox.md for remote profiles and CA/token configuration.
 # The general interpreter is not offered to Flow steps or sub-runs.
 # [sandbox]
 # enabled = true

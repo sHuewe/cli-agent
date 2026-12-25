@@ -263,7 +263,7 @@ def render(report: dict) -> str:
         "- Security tests simulate hostile model/tool behavior; they do not prove semantic immunity to prompt injection.",
         "- Secret scanning is detector-based, not proof of absence of credentials.",
         "- Actual Docker tests cover the recorded Linux image, not Windows/WSL Docker or a deployed remote sandbox executor.",
-        "- See docs/security-controls.md, docs/data-flow.md, docs/security.md, docs/security-audit.md and SECURITY.md at this commit.",
+        "- See docs/security/security-controls.md, docs/architecture/data-flow.md, docs/security/security.md, docs/security/security-audit.md and SECURITY.md at this commit.",
         "- Review Bandit findings, residual risks, actual deployment inventory and independent assessment before accepting the release.",
         "- Signed package provenance is a separate main-branch job, not asserted by this report.",
         "", "## Artifact inventory (SHA-256 in security-evidence.json)", "",

@@ -7,7 +7,9 @@ Three separate configuration files control selection and authorization. The proj
 - [Admin — all policy options](admin.md)
 - [User — all runtime options](user.md)
 - [Project — all overrides and restrictions](project.md)
-- [Workspace configuration and planning](../workspace-project-config.md)
+- [Workspace configuration and planning](workspace-project-config.md)
+- [Project language policy](project-language.md)
+- [v1.2.0 migration guide](v1.2.0-migration-guide.md)
 - [User example](../../config.example.toml)
 - [Admin example](../../admin_config.example.toml)
 

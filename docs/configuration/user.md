@@ -197,4 +197,4 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 | `knowledge.vector.source` | Not allowed. |
 | `mcp_servers[].command`, `args`, `env` | No user-controlled process launch; stdio is name-only and HTTP cannot supply nonempty launch fields. |
 
-See the [Skills guide](../skills.md), [vector guide](../knowledge-vector.md), [debug trace](../debug-trace.md) and [UI customization](../web-ui-customization.md) for examples and runtime semantics. Binding parameter keys are relative to `skills.tools.<skill>.<tool>.parameters.<parameter>`.
+See the [Skills guide](../skills/skills.md), [vector guide](../knowledge/knowledge-vector.md), [debug trace](../security/debug-trace.md) and [UI customization](../interfaces/web-ui-customization.md) for examples and runtime semantics. Binding parameter keys are relative to `skills.tools.<skill>.<tool>.parameters.<parameter>`.

@@ -5,12 +5,12 @@
 Select the interface appropriate to the deployment. The local browser UI is not a remote-access service.
 
 - [Getting started with CLI](../getting-started/README.md)
-- [Browser UI and API](../web-ui-api.md)
-- [UI customization and template blocks](../web-ui-customization.md)
-- [Agent API](../agent-api.md)
-- [AG-UI protocol](../ag-ui.md)
-- [A2A server](../a2a-server.md)
-- [A2A client](../a2a-client.md)
+- [Browser UI and API](web-ui-api.md)
+- [UI customization and template blocks](web-ui-customization.md)
+- [Agent API](agent-api.md)
+- [AG-UI protocol](ag-ui.md)
+- [A2A server](a2a-server.md)
+- [A2A client](a2a-client.md)
 - [Python SDK](../sdk/README.md)
 
 ## Optional local browser UI
@@ -37,7 +37,7 @@ and inspection of model messages, tools, and active reference contexts.
 The browser UI and Agent API are designed for localhost-only use and
 do not provide a remote-access or reverse-proxy feature.
 
-See [Browser UI](../web-ui-api.md) and [Agent API](../agent-api.md).
+See [Browser UI](web-ui-api.md) and [Agent API](agent-api.md).
 
 
 ## Project-specific browser UI settings
@@ -105,7 +105,7 @@ Button settings control *visibility only*. They do not revoke server-side
 permissions, remove API endpoints, or disable agent tools. Approval and
 security policy remain enforced separately.
 
-See the [complete UI customization and Jinja block reference](../web-ui-customization.md).
+See the [complete UI customization and Jinja block reference](web-ui-customization.md).
 
 ### Themes and additional stylesheets
 
@@ -197,5 +197,10 @@ inline scripts and styles are not permitted. These project templates are
 trusted local application configuration, not a safe way to render
 untrusted user/LLM-controlled template source. Custom templates and CSS also
 control the presentation of tool approvals; review them before approving tools
-in a project. See [approval integrity and the UI trust boundary](../web-ui-customization.md#compatibility-and-safety).
+in a project. See [approval integrity and the UI trust boundary](web-ui-customization.md#compatibility-and-safety).
 
+## Experimental A2A server
+
+Expose a configured cli-agent as a stateless, authenticated A2A 1.0 text agent with `shuewe-cli-agent[a2a]`. See [A2A server](a2a-server.md) for the operator configuration, TLS, approval semantics and client example.
+
+Delegate text questions to explicitly configured peers through native `a2a__<name>__ask` tools. See [A2A client](a2a-client.md) for admin policy, user config, approval and protocol limits.

@@ -4,7 +4,7 @@
 
 Machine-wide policy: `C:\ProgramData\cli-agent\admin_config.toml` on Windows, `/etc/cli-agent/admin_config.toml` on Linux. Missing file uses restrictive defaults. Keep the file and referenced trust material under administrator control. Unknown administrative keys are rejected; user/project configurations do not grant any of these capabilities. Array-of-table entries use TOML `[[...]]`; `[]` in the reference denotes an entry, and `<name>` a user-defined map key, not literal TOML syntax.
 
-See [example policy](../../admin_config.example.toml) and [deployment checklist](../company-deployment-checklist.md). Defaults are runtime defaults, not example values (the example opts in to security audit).
+See [example policy](../../admin_config.example.toml) and [deployment checklist](../security/company-deployment-checklist.md). Defaults are runtime defaults, not example values (the example opts in to security audit).
 
 ## Network
 
@@ -113,4 +113,4 @@ See [example policy](../../admin_config.example.toml) and [deployment checklist]
 
 ## Operational notes
 
-A host allowlist is not a credential grant. Trusted external stdio MCP launch is administrative only; HTTP MCP may be selected without a trusted profile when no privileged authentication, trusted instructions or persistent preapproval is needed. Use `cli-agent admin inspect-tool` and `cli-agent admin trust-tool` to examine and pin contracts. The latter prints a fragment, never modifies policy. Local sandbox images must already be installed (at most 32 runtime definitions). See [sandbox](../sandbox.md), [security audit](../security-audit.md), [telemetry](../telemetry.md) and [security controls](../security-controls.md).
+A host allowlist is not a credential grant. Trusted external stdio MCP launch is administrative only; HTTP MCP may be selected without a trusted profile when no privileged authentication, trusted instructions or persistent preapproval is needed. Use `cli-agent admin inspect-tool` and `cli-agent admin trust-tool` to examine and pin contracts. The latter prints a fragment, never modifies policy. Local sandbox images must already be installed (at most 32 runtime definitions). See [sandbox](../security/sandbox.md), [security audit](../security/security-audit.md), [telemetry](../security/telemetry.md) and [security controls](../security/security-controls.md).

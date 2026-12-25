@@ -60,7 +60,7 @@ Supported CPython: 3.11–3.14 on Windows x86-64 and Linux x86-64/ARM64. The def
 - [User configuration](docs/configuration/user.md): runtime, model, tools and optional features.
 - [Project configuration](docs/configuration/project.md): workspace-specific overrides; cannot expand admin grants.
 
-Managed CLI/API/Flow entry points enforce machine policy. SDK applications have a separate host-application trust model. Retrieved material and external MCP results are untrusted data. The optional Chroma `rag` extra is outside the core security baseline pending separate assessment; SQLite/OKF does not need it. See [security and deployment](docs/security/README.md) and [dependency audit policy](docs/ci-release.md#dependency-vulnerability-assessment).
+Managed CLI/API/Flow entry points enforce machine policy. SDK applications have a separate host-application trust model. Retrieved material and external MCP results are untrusted data. The optional Chroma `rag` extra is outside the core security baseline pending separate assessment; SQLite/OKF does not need it. See [security and deployment](docs/security/README.md) and [dependency audit policy](docs/architecture/ci-release.md#dependency-vulnerability-assessment).
 
 English is canonical. Existing detailed guides and historical [German README](README.de.md) remain available; historical security reviews remain unchanged.
 
@@ -74,7 +74,7 @@ English is canonical. Existing detailed guides and historical [German README](RE
 - [Multi-step workflows](docs/flow/README.md)
 - [Knowledge and external context](docs/knowledge/README.md)
 - [Agent Skills](docs/skills/README.md)
-- [AI output labeling](docs/output-labels.md)
-- [Experimental A2A server](docs/a2a-server.md)
+- [AI output labeling](docs/security/output-labels.md)
+- [Experimental A2A server](docs/interfaces/a2a-server.md)
 
-Release artifacts include a wheel, source distribution, CycloneDX SBOM and SHA-256 checksums. See [CI and release process](docs/ci-release.md).
+Release artifacts include a wheel, source distribution, CycloneDX SBOM and SHA-256 checksums. See [CI and release process](docs/architecture/ci-release.md).
