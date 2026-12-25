@@ -130,9 +130,7 @@ enabled = false
 # disabled = ["pdf", "data-analysis"]
 ```
 
-Only `enabled = false` and `disabled` are accepted in the project table.
-Global and project exclusions are combined. `enabled = true`, new paths and
-other options are rejected. Disabled skills are unavailable even via explicit
+Projects may set `enabled = false`, add `disabled` and `disabled_tools` entries, and supply `config`, `context_files`, `context_collections`, `tools` and `script_execution` tables. Global and project exclusions are combined. `enabled = true` and new skill paths are rejected. See the [complete project configuration reference](configuration/project.md#skills). Disabled skills are unavailable even via explicit
 activation. An explicit `--config` still replaces the global configuration;
 the machine-wide administrator policy remains in effect. See
 [Agent Skills](skills.md) for the local instruction trust model.
@@ -217,7 +215,7 @@ The validated initial plan is installed in the existing evidence state when
 SDK: `with_project_config(planning_enabled=True, max_planning_tool_calls=10)`.
 The SDK reports model events with phase `planning` and Knowledge trace origin
  `planning`; the authenticated Web UI exposes the latest preparation model
- context separately. Context dumps use `planning_*.json`.
+ context separately. The removed context-dump feature is not available; use the separately administrator-authorized [debug trace](debug-trace.md) if sensitive local tracing is needed.
 
 The `[agent].max_additional_knowledge_calls` setting is also available in the
 user `config.toml` and the workspace `.cli-agent/project.toml`. The project
