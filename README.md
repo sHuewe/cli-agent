@@ -73,6 +73,7 @@ English is canonical. Existing detailed guides and historical [German README](RE
 - [Prompt files and templates](docs/getting-started.md#prompt-files-and-templates)
 - [Multi-step workflows](docs/flow/README.md)
 - [Knowledge and external context](docs/knowledge/README.md)
+- [Standalone Pydantic AI EvidenceCapability](docs/knowledge/evidence-capability.md)
 - [Agent Skills](docs/skills.md)
 - [AI output labeling](docs/security/output-labels.md)
 - [Experimental A2A server](docs/interfaces/a2a/a2a-server.md)

@@ -299,6 +299,7 @@ flowchart TD
 | `approved_mcp_tools(toolset, allowed=...)` | `AuthorizedMCPTools(WrapperToolset)` filters exact names and wraps Core `ApprovalRequiredToolset`. The application must authorize and retain the guarded connection itself. |
 | `OfflineInterpreter(runtime=..., executor=...)` | `AbstractCapability` returns a native `FunctionToolset`; trusted operator chooses approved offline runtime/executor. No host paths or model-selected Docker configuration; no automatic product artifact publication. |
 | `snapshot_skills(active)` | Returns native Harness `Skills` using `SkillSnapshotWorkspace` (immutable authorized markdown in virtual `/skills`). No host discovery or script authority. Managed product loads and renders these snapshots, not unrestricted skill directories. |
+| `EvidenceCapability(session=..., validation_enabled=True)` | Native toolset and request hooks for plan-independent source-linked evidence, grounding checks and evidence-directed compaction. The managed product shares the core but keeps its own projection, dispatcher, plan and security controls. [Standalone API](../knowledge/evidence-capability.md). |
 
 For examples and detailed security contracts see
 [direct use in a Pydantic AI project](v1.2.0-secure-components.md#direct-use-in-a-pydantic-ai-project).

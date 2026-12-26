@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from cli_agent.evidence.validation import EvidenceValidationOutput as EvidenceValidationOutput
+
 
 class _Contract(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, revalidate_instances='always')
@@ -63,17 +65,6 @@ class KnowledgeOutput(_Contract):
         error = _validate_coverage(self.model_dump(exclude_none=True))
         if error:
             raise ValueError(error)
-        return self
-
-
-class EvidenceValidationOutput(_Contract):
-    status: Literal['supported', 'contradicted', 'insufficient_sources']
-    reason: str = Field(min_length=1, max_length=1000)
-
-    @model_validator(mode='after')
-    def check_reason(self):
-        if not self.reason.strip():
-            raise ValueError('A reason is required.')
         return self
 
 

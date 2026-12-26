@@ -6,13 +6,11 @@ preserved; only the model-facing projection is compacted.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import re
 from typing import Any
 
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.state.source_aliases import ContextSourceAliases
 from cli_agent.state.evidence_tools import EvidenceOperationsMixin, visible_evidence_state
 
 EVIDENCE_TOOL_NAME = "agent__update_evidence"
@@ -156,24 +154,13 @@ class EvidenceError(ValueError):
 
 class EvidenceState(EvidenceOperationsMixin):
     def __init__(self) -> None:
-        self.evidences: dict[str, dict[str, Any]] = {}
+        super().__init__()
         self.plan: dict[str, Any] | None = None
-        self.tool_results: dict[str, dict[str, Any]] = {}
-        # Source payloads are kept separately from compact evidence provenance.
-        # Context entries share the reference registry, never the compaction set.
-        self.source_payloads: dict[str, str] = {}
-        self.active_context_refs: set[str] = set()
-        self.current_user_source_ref: str | None = None
-        self.evidence_source_refs: dict[str, str] = {}
-        self.context_source_aliases = ContextSourceAliases()
-        self._next_source_number = 1
-        self.compacted: set[str] = set()
-        # Task-local latest semantic rejection per evidence ID; never a source.
-        self.rejected_evidence_calls: dict[str, str] = {}
-        self.pending_error: str | None = None
-        # Not part of snapshot(), and never included in model-facing messages.
         self._live_tool_definition: dict[str, Any] | None = None
 
+    @property
+    def source_limit(self) -> int:
+        return MAX_SOURCE_CALLS
     def register_result(
         self,
         call_id: str | None,
@@ -184,22 +171,7 @@ class EvidenceState(EvidenceOperationsMixin):
         sandbox_exit_code: int | None = None,
         content: str | None = None,
     ) -> str | None:
-        if not isinstance(call_id, str) or not call_id or len(call_id) > 128:
-            return
-        if call_id in self.tool_results:
-            return self.tool_results[call_id]["source_ref"]
-        if len(self.tool_results) >= MAX_SOURCE_CALLS:
-            cited = {src["call_id"] for e in self.evidences.values() for src in e["tool_calls"]}
-            victim = next((key for key, meta in self.tool_results.items()
-                           if key not in cited
-                           and meta.get("source_ref") not in self.active_context_refs), None)
-            if victim is None:
-                return None
-            del self.tool_results[victim]
-            self.source_payloads.pop(victim, None)
-        source_ref = f"S{self._next_source_number}"
-        self._next_source_number += 1
-        source: dict[str, Any] = {"tool_name": tool_name, "source_ref": source_ref}
+        source: dict[str, Any] = {}
         if artifact_metadata is not None:
             # Only the result-artifact store's own successful output may supply
             # this metadata. In particular, never trust a path from raw MCP text.
@@ -228,57 +200,10 @@ class EvidenceState(EvidenceOperationsMixin):
             source["sandbox_artifacts"] = copy.deepcopy(sandbox_artifacts)
         if type(sandbox_exit_code) is int:
             source["sandbox_exit_code"] = sandbox_exit_code
-        self.tool_results[call_id] = source
-        self._remember_source_payload(call_id, content)
+        ref = self._register_result(call_id, tool_name=tool_name, content=content,
+                                    metadata=source)
         self._refresh_live_tool_definition()
-        self.refresh_model_tools()
-        return source_ref
-
-    def _remember_source_payload(self, call_id: str, content: str | None) -> None:
-        # Never silently truncate a validation source. Older/oversized sources
-        # without an available snapshot are explicitly insufficient for validation.
-        if not isinstance(content, str) or call_id in self.source_payloads:
-            return
-        limit = 16 * 1024 * 1024
-        size = len(content.encode("utf-8"))
-        if size > limit:
-            return
-        used = sum(len(value.encode("utf-8")) for value in self.source_payloads.values())
-        if used + size <= limit:
-            self.source_payloads[call_id] = content
-
-    def register_context(self, kind: str, label: str, value: Any) -> str | None:
-        """Register an immutable reference snapshot without making it compactable."""
-        content = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
-        identity = hashlib.sha256(
-            json.dumps([kind, label, content], ensure_ascii=False).encode("utf-8")
-        ).hexdigest()
-        prefix = "E" if kind == "evidence" else "C"
-        call_id = "context:" + identity
-        ref = self.context_source_aliases.allocate(call_id, prefix)
-        if ref is None:
-            return None
-        if call_id not in self.tool_results:
-            if len(self.tool_results) >= MAX_SOURCE_CALLS:
-                cited = {source["call_id"] for e in self.evidences.values()
-                         for source in e["tool_calls"]}
-                victim = next((key for key, source in self.tool_results.items()
-                               if key not in cited
-                               and source.get("source_ref") not in self.active_context_refs), None)
-                if victim is None:
-                    return None
-                del self.tool_results[victim]
-                self.source_payloads.pop(victim, None)
-            self.tool_results[call_id] = {
-                "source_ref": ref, "tool_name": kind,
-                "source_kind": "evidence" if kind == "evidence" else "context",
-                "label": label,
-            }
-        self._remember_source_payload(call_id, content)
-        self.active_context_refs.add(ref)
-        self.refresh_model_tools()
         return ref
-
     def user_message_for_model(self, content: str, *, current: bool = False, images: list[dict[str, str]] | None = None) -> dict[str, Any]:
         """Register actual user input; leave stored dialogue and its role intact."""
         from cli_agent.models.image_input import image_digest, user_message
@@ -287,34 +212,6 @@ class EvidenceState(EvidenceOperationsMixin):
         if current:
             self.current_user_source_ref = ref
         return user_message(f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content, images)
-
-    def sync_evidence_sources(self) -> None:
-        """Expose current immutable evidence versions as optional derived sources."""
-        self.active_context_refs.difference_update(self.evidence_source_refs.values())
-        self.evidence_source_refs = {}
-        for evidence_id, record in self.evidences.items():
-            ref = self.register_context("evidence", evidence_id, {
-                "evidence_id": evidence_id, "type": record["type"],
-                "statement": record["statement"],
-                "validation_status": record.get("validation_status", "not_validated"),
-                "source_refs": [source.get("source_ref", source["call_id"])
-                                for source in record["tool_calls"]],
-            })
-            if ref:
-                self.evidence_source_refs[evidence_id] = ref
-        self.refresh_model_tools()
-
-    def note_evidence_validation_result(self, evidence_id: str, rejected_call_id: str | None) -> None:
-        """Hide superseded rejection pairs only; keep sources and diagnostics intact."""
-        previous = self.rejected_evidence_calls.pop(evidence_id, None)
-        if previous is not None:
-            self.compacted.add(previous)
-        if rejected_call_id is not None:
-            self.rejected_evidence_calls[evidence_id] = rejected_call_id
-
-    def compact_sources(self, sources: list[dict]) -> None:
-        self.compacted.update(source["call_id"] for source in sources
-                              if source.get("source_kind", "tool") == "tool")
 
     def tool_definition(self) -> dict[str, Any]:
         """Expose completed call IDs to the model as bounded schema enums.

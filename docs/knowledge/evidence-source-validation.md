@@ -1,5 +1,7 @@
 # Context-linked evidence and optional grounding validation
 
+For direct use in an ordinary Pydantic AI agent, see the [standalone EvidenceCapability](evidence-capability.md). The managed product retains its own plan and authorization integration.
+
 All model-visible reference context (file, web, SDK, application/AG-UI,
 initial OKF/Chroma knowledge, untrusted MCP instructions, active skill
 configuration, inline skill files and preloaded resources) can be cited with

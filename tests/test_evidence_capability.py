@@ -1,0 +1,363 @@
+"""Standalone Pydantic AI evidence contracts against the pinned native graph."""
+import asyncio
+import json
+
+import pytest
+from pydantic_ai import Agent, DeferredToolRequests
+from pydantic_ai.messages import (
+    BinaryContent, ModelResponse, TextPart, ToolCallPart, ToolReturnPart,
+)
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.exceptions import ModelRetry
+
+from cli_agent.capabilities import EvidenceCapability, EvidenceSession
+from cli_agent.evidence.core import EvidenceInputError, EvidenceStore
+from cli_agent.evidence.cleanup import apply_cleanup_delta
+
+
+def scripted(*steps):
+    steps = iter(steps)
+
+    def request(messages, info):
+        part = next(steps)
+        if callable(part):
+            part = part(messages, info)
+        return ModelResponse(parts=[part])
+
+    return FunctionModel(request)
+
+
+def text(messages):
+    return str([p.content for m in messages for p in m.parts if hasattr(p, "content")])
+
+
+def verdict(status):
+    return TextPart(json.dumps({"status": status, "reason": "checked source"}))
+
+
+def add(refs, statement="The capacity is 5", id="finding", call_id="add"):
+    return ToolCallPart("agent__add_evidence", {"id": id, "type": "observation",
+                                               "statement": statement, "source_refs": refs}, call_id)
+
+
+async def test_native_sources_validation_projection_and_plan_independence():
+    session = EvidenceSession()
+    assert session.add_context(kind="knowledge", label="spec", content="Capacity is 5") == "C1"
+
+    def read():
+        return {"capacity": 5}
+
+    def start(messages, info):
+        assert "C1" in text(messages) and "C2" in text(messages)
+        assert "plan_step_id" not in str(info.function_tools)
+        assert "agent__update_plan" not in str(info.function_tools)
+        return ToolCallPart("read", {}, "read-call")
+
+    def save(messages, _):
+        assert "S1" in text(messages) and any(p.tool_name == "read" and "capacity" in p.model_response_str()
+                                              for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
+        return add(["S1", "C1", "C2"])
+
+    def validate(messages, info):
+        assert not info.function_tools and not info.output_tools
+        payload = json.loads(messages[-1].parts[-1].content)
+        assert [x["source_ref"] for x in payload["sources"]] == ["S1", "C1", "C2"]
+        assert json.loads(payload["sources"][0]["content"]) == {"capacity": 5}
+        assert payload["active_skill_knowledge"] == {"domain": "Rules"}
+        return verdict("supported")
+
+    def finish(messages, _):
+        assert "saved as evidence" in text(messages)
+        assert "E1" in text(messages)
+        return TextPart("done")
+
+    agent = Agent(scripted(start, save, finish), tools=[read], capabilities=[
+        EvidenceCapability(session=session, validation_enabled=True,
+                           validation_model=scripted(validate), skill_knowledge={"domain": "Rules"})
+    ])
+    result = await agent.run("Check capacity")
+    assert result.output == "done"
+    assert session.evidences["finding"]["validation_status"] == "supported"
+    assert "plan" not in session.model_snapshot()
+    assert "plan_step_id" not in session.evidences["finding"]
+    assert any(p.content == {"capacity": 5} for m in result.all_messages()
+               for p in m.parts if isinstance(p, ToolReturnPart))
+    assert "saved as evidence" not in text(result.all_messages())
+    assert session.model_snapshot()["evidence_source_refs"] == {"finding": "E1"}
+
+
+async def test_rejection_technical_retry_and_successful_correction():
+    state = EvidenceSession()
+
+    def read():
+        return "5"
+
+    def rejected(messages, _):
+        assert "contradicted" in text(messages)
+        assert "saved as evidence" not in text(messages)
+        assert not state.evidences and not state.compacted
+        return add(["S1"], "Capacity is 5", call_id="correction")
+
+    def corrected(messages, _):
+        assert "Superseded evidence rejection" in text(messages)
+        assert "saved as evidence" in text(messages)
+        return TextPart("ok")
+
+    validator = scripted(verdict("contradicted"), TextPart("invalid JSON"), verdict("supported"))
+    agent = Agent(scripted(ToolCallPart("read", {}, "read"), add(["S1"], "Capacity is 9"),
+                           rejected, corrected), tools=[read], capabilities=[
+        EvidenceCapability(session=state, validation_enabled=True, validation_model=validator)
+    ])
+    assert (await agent.run("Check")).output == "ok"
+    assert state.evidences["finding"]["statement"] == "Capacity is 5"
+
+
+async def test_missing_source_and_technical_failure_do_not_commit():
+    session = EvidenceSession()
+    agent = Agent(scripted(add(["S99"]), add(["C1"], call_id="second"), TextPart("done")),
+                  capabilities=[EvidenceCapability(session=session, validation_enabled=True,
+                                                  validation_model=scripted(TextPart("bad"), TextPart("bad")))])
+    result = await agent.run("Capacity 5")
+    assert not session.evidences and not session.compacted
+    assert "Unbekannte source_ref" in text(result.all_messages())
+    assert "validation unavailable" in text(result.all_messages())
+
+
+async def test_user_source_context_stable_across_tasks_and_evidence_versions():
+    session = EvidenceSession()
+    session.add_context(kind="knowledge", label="spec", content="5")
+    agent = Agent(scripted(add(["C1", "C2"]), TextPart("first")), capabilities=[EvidenceCapability(session=session)])
+    first = await agent.run("Check 5")
+    assert session.evidence_source_refs["finding"] == "E1"
+
+    def update(messages, _):
+        wire = text(messages)
+        assert "C1" in wire and "C2" in wire and "C3" in wire and "E1" in wire
+        return ToolCallPart("agent__update_evidence", {"id": "finding", "statement": "Different",
+                                                       "source_refs": ["C3"]}, "revise")
+
+    def finish(messages, _):
+        assert "E2" in text(messages)
+        return TextPart("second")
+
+    next_agent = Agent(scripted(update, finish), capabilities=[EvidenceCapability(session=session)])
+    await next_agent.run("New premise", message_history=first.all_messages())
+    assert session.evidences["finding"]["statement"] == "Different"
+    assert session.evidence_source_refs["finding"] == "E2"
+    assert session._user_prompts
+    session.remove_context("C1")
+    assert "C1" not in session.active_context_refs
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_deferred_tools_and_denial(approved):
+    state = EvidenceSession()
+
+    def check(messages, _):
+        if approved:
+            assert "S1" in text(messages)
+            return add(["S1"])
+        assert "Quelle S" not in text(messages)
+        return TextPart("denied")
+
+    model = scripted(ToolCallPart("read", {}, "call"), check, *([TextPart("done")] if approved else []))
+    agent = Agent(model, output_type=[str, DeferredToolRequests],
+                  capabilities=[EvidenceCapability(session=state)])
+
+    @agent.tool_plain(requires_approval=True)
+    def read():
+        return "5"
+
+    first = await agent.run("Read")
+    assert isinstance(first.output, DeferredToolRequests)
+    assert not state.evidences
+    await agent.run(message_history=first.all_messages(),
+                    deferred_tool_results=first.output.build_results(approvals={"call": approved}))
+    assert bool(state.evidences) is approved
+
+
+async def test_native_retry_and_internal_tools_are_not_sources():
+    session = EvidenceSession()
+
+    def failed():
+        raise ModelRetry("try again")
+
+    agent = Agent(scripted(ToolCallPart("failed", {}, "retry"),
+                           add(["C1"]), ToolCallPart("agent__remove_evidence", {"evidence_ids": ["finding"]}, "delete"),
+                           TextPart("done")), tools=[failed], capabilities=[EvidenceCapability(session=session)])
+    await agent.run("Premise")
+    assert not session.evidences
+    assert all(not x["source_ref"].startswith("S") for x in session.tool_results.values())
+
+
+async def test_native_isolated_default_and_repeated_provider_ids():
+    cap = EvidenceCapability()
+    a = Agent(scripted(add(["C1"]), TextPart("done")), capabilities=[cap])
+    b = Agent(scripted(add(["C1"]), TextPart("done")), capabilities=[cap])
+    await a.run("First")
+    await b.run("Second")
+    assert cap.session is None
+
+    state = EvidenceSession()
+    def read():
+        return "5"
+
+    for i in range(2):
+        a = Agent(scripted(ToolCallPart("read", {}, "same-id"), add([f"S{i+1}"], id=f"f{i}"),
+                           TextPart("done")), tools=[read], capabilities=[EvidenceCapability(session=state)])
+        await a.run(f"Question {i}")
+    assert [r["source_ref"] for r in state.tool_results.values() if r["source_ref"].startswith("S")] == ["S1", "S2"]
+
+
+def test_core_budget_plan_rejection_and_cleanup_atomic():
+    core = EvidenceStore()
+    ref = core.register_context("knowledge", "spec", "5")
+    args = {"id": "a", "type": "observation", "statement": "5", "source_refs": [ref]}
+    with pytest.raises(EvidenceInputError):
+        core.add_evidence({**args, "plan_step_id": "step"})
+    core.add_evidence(args)
+    core.add_evidence({**args, "id": "b"})
+    before = core.model_snapshot()
+    with pytest.raises(ValueError):
+        apply_cleanup_delta(core, {"remove": [], "update": [], "merge": [
+            {"target_id": "a", "source_ids": ["b", "unknown"], "statement": "5"}]})
+    assert core.model_snapshot() == before
+    assert apply_cleanup_delta(core, {"remove": [], "update": [], "merge": [
+        {"target_id": "a", "source_ids": ["b"], "statement": "5"}]})
+    assert list(core.evidences) == ["a"]
+
+
+async def test_native_image_validation_has_original():
+    session = EvidenceSession()
+    image = BinaryContent(b"test-image", media_type="image/png")
+
+    def verify(messages, _):
+        prompt = messages[-1].parts[-1].content
+        assert any(isinstance(item, BinaryContent) and item.data == image.data for item in prompt)
+        assert "attached_image_positions" in str(prompt)
+        return verdict("supported")
+
+    agent = Agent(scripted(add(["C1"]), TextPart("done")), capabilities=[
+        EvidenceCapability(session=session, validation_enabled=True, validation_model=scripted(verify))
+    ])
+    await agent.run(["Check this image", image])
+    assert session.evidences["finding"]["validation_status"] == "supported"
+
+
+async def test_concurrent_session_rejected():
+    state = EvidenceSession()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def request(messages, info):
+        entered.set()
+        await release.wait()
+        return ModelResponse(parts=[TextPart("done")])
+
+    cap = EvidenceCapability(session=state)
+    first = Agent(FunctionModel(request), capabilities=[cap])
+    second = Agent(scripted(TextPart("not reached")), capabilities=[cap])
+    task = asyncio.create_task(first.run("First"))
+    await entered.wait()
+    try:
+        with pytest.raises(RuntimeError, match="concurrent"):
+            await second.run("Second")
+    finally:
+        release.set()
+        await task
+
+
+@pytest.mark.parametrize("cleanup_verdict", ["supported", "contradicted"])
+async def test_native_cleanup_validates_rewrites_before_atomic_commit(cleanup_verdict):
+    state = EvidenceSession()
+    long_text = "A" * 1100
+    calls = 0
+
+    def read():
+        return "source"
+
+    def main(messages, _):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ModelResponse(parts=[ToolCallPart("read", {}, f"call-{i}") for i in range(10)])
+        if calls == 2:
+            return ModelResponse(parts=[add(["S1"], long_text, id=f"f{i}", call_id=f"add-{i}")
+                                        for i in range(3)])
+        return ModelResponse(parts=[TextPart("done")])
+
+    def cleanup(messages, info):
+        assert not info.function_tools and not info.output_tools
+        return TextPart(json.dumps({"remove": [], "update": [{"id": "f0", "statement": "Short"}], "merge": []}))
+
+    agent = Agent(FunctionModel(main), tools=[read], capabilities=[
+        EvidenceCapability(session=state, validation_enabled=True,
+                           validation_model=scripted(*[verdict("supported") for _ in range(3)],
+                                                     verdict(cleanup_verdict)),
+                           cleanup_model=scripted(cleanup))
+    ])
+    await agent.run("Check")
+    assert state.evidences["f0"]["statement"] == ("Short" if cleanup_verdict == "supported" else long_text)
+    assert len(state.evidences) == 3
+
+
+async def test_registered_original_image_context():
+    state = EvidenceSession()
+    binary = BinaryContent(b"test-image", media_type="image/png")
+    assert state.add_context(kind="image_extraction", label="photo", content="Observations",
+                             images=(binary,)) == "C1"
+
+    def validate(messages, _):
+        assert any(isinstance(i, BinaryContent) and i.data == binary.data
+                   for i in messages[-1].parts[-1].content)
+        return verdict("supported")
+
+    agent = Agent(scripted(add(["C1"]), TextPart("done")), capabilities=[
+        EvidenceCapability(session=state, validation_enabled=True, validation_model=scripted(validate))
+    ])
+    await agent.run("Check")
+    assert state.evidences["finding"]["validation_status"] == "supported"
+    with pytest.raises(ValueError, match="original"):
+        state.add_context(kind="image_extraction", label="photo", content="Observations")
+
+
+async def test_validation_budget_and_invalid_updates():
+    state = EvidenceSession()
+    agent = Agent(scripted(add(["C1"]), ToolCallPart("agent__update_evidence",
+                                                    {"id": "missing", "statement": "New"}, "upd"),
+                           TextPart("done")),
+                  capabilities=[EvidenceCapability(session=state, validation_enabled=True,
+                                                   max_validation_calls=0)])
+    result = await agent.run("Premise")
+    assert "budget exhausted" in text(result.all_messages())
+    assert "Evidence-ID nicht gefunden" in text(result.all_messages())
+    assert not state.evidences
+
+
+async def test_tool_generated_user_content_does_not_create_user_source():
+    from pydantic_ai.messages import ToolReturn
+
+    state = EvidenceSession()
+
+    def read():
+        return ToolReturn(return_value="5", content="Generated tool context, not a user premise.")
+
+    agent = Agent(scripted(ToolCallPart("read", {}, "read"), TextPart("done")), tools=[read],
+                  capabilities=[EvidenceCapability(session=state)])
+    result = await agent.run("Original premise")
+    assert "Generated tool context" in text(result.all_messages())
+    assert [entry["source_ref"] for entry in state.tool_results.values()
+            if entry["tool_name"] == "user_message"] == ["C1"]
+    assert [entry["source_ref"] for entry in state.tool_results.values()
+            if entry["tool_name"] == "read"] == ["S1"]
+
+
+async def test_default_validator_model_and_rejected_revision():
+    session = EvidenceSession()
+    main_model = scripted(add(["C1"]), verdict("supported"),
+                          ToolCallPart("agent__update_evidence",
+                                       {"id": "finding", "statement": "False"}, "revise"),
+                          verdict("insufficient_sources"), TextPart("done"))
+    agent = Agent(main_model, capabilities=[EvidenceCapability(session=session, validation_enabled=True)])
+    await agent.run("Capacity 5")
+    assert session.evidences["finding"]["statement"] == "The capacity is 5"
+    assert session.evidences["finding"]["validation_status"] == "supported"
