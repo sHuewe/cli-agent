@@ -131,6 +131,53 @@ security policy remain enforced separately.
 
 See the [complete UI customization and Jinja block reference](web-ui-customization.md).
 
+### Tool-call display in the chat
+
+The main chat's collapsible tool-call groups show localized display names
+for the built-in OS, Data, Knowledge, Evidence, Skill, Sandbox and other
+product tools. Dynamically named A2A and Skill tools have localized
+label templates. Unknown external tools keep their technical names.
+The original technical name is also available on hover.
+
+Use the exact technical tool name as a key under `[ui.tools]` in the
+user configuration or workspace `.cli-agent/project.toml`:
+
+```toml
+[ui.tools]
+agent__update_plan = false
+agent__add_evidence = false
+os__read_file = "Projektdatei lesen"
+final_result = true
+
+[ui.tools.custom__search]
+de = "Dokumente recherchieren"
+en = "Search documents"
+```
+
+| Value | Chat display |
+| --- | --- |
+| Omitted | Packaged default (localized name or technical name; `final_result` hidden if emitted). |
+| `false` | Hide the tool's chat row. Hidden-only groups are not displayed. |
+| `true` | Show the tool with its packaged default label, overriding a hidden or renamed setting. |
+| String | Show the tool with this fixed label in every language. |
+| Table of locale → label | Show the tool with a language-specific label; absent locales use the packaged default. |
+
+The precedence is **project > user > packaged defaults**, independently
+for each tool. Two locale tables merge by language; otherwise the explicit
+project entry replaces the user entry. The effective table accepts up to
+512 exact tool names (at most 256 characters each). Labels are plain text,
+at most 120 characters, without control characters; locale keys must name
+packaged UI languages. As with other UI settings,
+restart the UI to apply configuration changes. Changing the UI language
+updates already displayed localized tool labels.
+
+This setting is **presentation only**. The LLM Context dialog, actual
+tool names, prompts, tool availability, AG-UI messages, approvals and audit
+logs are unchanged. Approval dialogs cannot be hidden by this setting.
+A hidden tool row with a valid published artifact is made visible so its
+authenticated download button remains accessible. The group count includes
+only visible rows. No raw tool arguments or results are added to the chat.
+
 ### Themes and additional stylesheets
 
 The built-in UI provides two complete color themes, selected via the workspace's

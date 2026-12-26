@@ -123,6 +123,9 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
                 "initial_messages": session.initial_messages,
                 "history": session.ui_messages,
                 "agui_messages": session.agui_messages,
+                # UI-only metadata delivered after browser authentication.
+                # Independent of the chosen HTML template and AG-UI protocol.
+                "tool_display": getattr(ui.get("ui_config"), "tools", {}),
                 "pending_interrupt": session._pending_interrupt,
                 "active_run": (session._run.id if session._run is not None
                                and not session._run.done else None),

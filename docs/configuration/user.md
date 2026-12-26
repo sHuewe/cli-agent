@@ -89,6 +89,7 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 | `ui.buttons.commands.disable` | boolean or table; `true` | Visibility of disable command; no permission change. |
 | `ui.buttons.<button>.visible` | boolean; `true` | Visibility when using table syntax (also commands). |
 | `ui.buttons.<button>.label` | string; unset | Custom label, max 120 characters, no controls (also commands). |
+| `ui.tools."<technical_tool_name>"` | boolean, string or locale-label table; unset | Main-chat display only. `false` hides, `true` restores default visible label; string sets a fixed label; locale table overrides translations. [Examples](../interfaces/web-ui/README.md#tool-call-display-in-the-chat). |
 
 ## MCP servers
 

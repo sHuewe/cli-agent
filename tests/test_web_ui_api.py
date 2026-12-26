@@ -724,7 +724,10 @@ class Element {
   append(...children) { this.children.push(...children); }
   appendChild(child) { this.append(child); }
 }
-const document = {createElement: tag => new Element(tag)};
+const document = {
+  documentElement: {lang: "de"},
+  createElement: tag => new Element(tag)
+};
 const chat = new Element("chat");
 let activeToolGroup = null;
 let runId = "run-1";
@@ -756,11 +759,17 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 (async () => {
+  setToolDisplaySettings({
+    os__write_file: false, "external__search": "Dokumente recherchieren",
+    "external__other": {"de": "Weiteres Werkzeug", "en": "Other tool"}
+  });
   const unsafeName = '<img src=x onerror=alert(1)>';
   await watchRun("run-1", stream([
     {type: "TOOL_CALL_START", toolCallId: "a", toolCallName: unsafeName},
     {type: "TOOL_CALL_START", toolCallId: "a", toolCallName: unsafeName},
     {type: "TOOL_CALL_START", toolCallId: "b", toolCallName: "os__write_file"},
+    {type: "TOOL_CALL_START", toolCallId: "internal", toolCallName: "final_result"},
+    {type: "TOOL_CALL_RESULT", toolCallId: "internal", content: "success"},
     {type: "TOOL_CALL_ARGS", toolCallId: "b", delta: "private-arguments"},
     {type: "TOOL_CALL_END", toolCallId: "a"},
     {type: "TOOL_CALL_RESULT", toolCallId: "a", content: "success"},
@@ -771,8 +780,11 @@ function assert(condition, message) {
   assert(chat.children.length === 1, "expected one collapsible group");
   assert(chat.children[0].tag === "details" && chat.children[0].open,
     "tool calls are not expandable");
-  assert(activeToolGroup.calls.size === 2, "duplicate call counted twice");
-  assert(activeToolGroup.summary.textContent === "Tool-Aufrufe (2)", "wrong count");
+  assert(activeToolGroup.calls.size === 3, "duplicate call counted twice or hidden call lost");
+  assert(activeToolGroup.summary.textContent === "Tool-Aufrufe (1)", "hidden call counted");
+  assert(activeToolGroup.rows.get("b").hidden, "configured hidden tool visible");
+  assert(activeToolGroup.rows.get("internal").hidden, "internal output tool visible");
+  assert(activeToolGroup.calls.get("b").dataset.toolName === "os__write_file", "canonical name lost");
   assert(activeToolGroup.list.children[0].children[0].textContent === unsafeName,
     "tool names must be inserted as textContent");
   assert(activeToolGroup.calls.get("a").textContent === "Erfolgreich", "missing success");
@@ -797,6 +809,8 @@ function assert(condition, message) {
     {type: "RUN_FINISHED"}
   ]));
   assert(chat.children.length === 2, "new turn reused previous group");
+  assert(activeToolGroup.rows.get("c").children[0].textContent === "Dokumente recherchieren", "configured label missing");
+  assert(activeToolGroup.rows.get("d").children[0].textContent === "Weiteres Werkzeug", "locale label missing");
   assert(activeToolGroup.calls.get("c").textContent === "Fehler", "missing error");
   assert(activeToolGroup.calls.get("d").textContent === "Beendet", "unknown status leaked");
   assert(!JSON.stringify(chat).includes("private-tool-output"), "tool result leaked into UI");
@@ -847,7 +861,9 @@ class Element {
   remove() {}
   scrollIntoView() {}
 }
-const document = {createElement: tag => new Element(tag), body: new Element("body")};
+const document = {createElement: tag => new Element(tag), body: new Element("body"),
+  documentElement: {lang: "de"}
+};
 const chat = new Element("chat");
 let activeToolGroup = null;
 let runId = "run-1";
@@ -880,6 +896,7 @@ function stream(events) {
   })}};
 }
 (async () => {
+  setToolDisplaySettings({agent__publish_artifact: false});
   const url = "/threads/~dGhyZWFk/artifacts/" + "a".repeat(32);
   const documentPart = {
     type: "document", source: {type: "url", value: url, mimeType: "text/csv"},
@@ -896,6 +913,8 @@ function stream(events) {
   await watchRun("run-1", stream(events));
   const row = activeToolGroup.list.children[0];
   assert(row.children.length === 3, "missing or duplicate download button");
+  assert(!row.hidden && !activeToolGroup.details.hidden, "hidden tool suppressed a valid download");
+  assert(activeToolGroup.summary.textContent === "Tool-Aufrufe (1)", "visible download not counted");
   const button = row.children[2];
   assert(button.textContent === "Herunterladen: report.csv", "wrong filename");
   assert(activeToolGroup.calls.get("publish").dataset.state === "success", "wrong status");
@@ -916,6 +935,7 @@ function stream(events) {
     {type: "RUN_FINISHED"}
   ]));
   assert(activeToolGroup.list.children[0].children.length === 2, "unsafe download exposed");
+  assert(activeToolGroup.details.hidden, "empty hidden-only tool group visible");
   assert(activeToolGroup.calls.get("unsafe").dataset.state === "finished", "unsafe result status");
   console.log("ok");
 })().catch(error => {console.error(error); process.exitCode = 1;});
@@ -1546,3 +1566,155 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     result = subprocess.run([node, "-"], input=script, text=True, encoding="utf-8",
                             capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+def test_tool_display_actual_i18n_defaults_force_show_and_language_switch():
+    import json
+    import shutil
+    import subprocess
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
+    from cli_agent.interfaces.web_ui_locales import get_locale
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    view = API_APP_JS.split("  function toolGroup() {", 1)[1].split(
+        "  function setBusy(value) {", 1
+    )[0]
+    context_tools = API_APP_JS.split("  function renderTools(tools) {", 1)[1].split(
+        "  function renderContexts(contexts, okf) {", 1
+    )[0]
+    catalogs = json.dumps({lang: get_locale(lang) for lang in ("en", "de")}, ensure_ascii=False)
+    script = "const catalogs = " + catalogs + ";\n" + r'''
+const assert = require("node:assert/strict");
+class Element {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.dataset = {}; this.hidden = false;
+  }
+  append(...children) { this.children.push(...children); }
+  appendChild(child) { this.append(child); }
+  replaceChildren() { this.children = []; }
+  querySelectorAll(selector) {
+    return this.children.flatMap(child => [
+      ...(selector === "." + child.className ? [child] : []),
+      ...child.querySelectorAll(selector)
+    ]);
+  }
+  set innerHTML(_) { throw Error("unsafe tool name"); }
+}
+const document = {
+  documentElement: {lang: "de"},
+  createElement: tag => new Element(tag)
+};
+const chat = new Element("chat");
+const workingToolsList = new Element("tools");
+const sent = [];
+const socket = {send: value => sent.push(JSON.parse(value))};
+function stateToggleButton(name, enabled, callback) {
+  const button = new Element("button");
+  button.click = callback;
+  return button;
+}
+let activeToolGroup = null;
+const t = (key, values = {}) =>
+  (catalogs[document.documentElement.lang][key] || catalogs.en[key] || key)
+    .replace(/\{(\w+)\}/g, (match, name) => values[name] ?? match);
+''' + '  function toolGroup() {' + view + "  function renderTools(tools) {" + context_tools + r'''
+setToolDisplaySettings({
+  final_result: true, external__search: {de: "Recherche", en: "Research"},
+  external__fixed: "<img onerror=alert(1)>",
+  os__write_file: false, data__calculate: {en: "Custom English"}
+});
+function started(name, id = name) {
+  toolStarted({toolCallId: id, toolCallName: name});
+  return activeToolGroup.rows.get(id);
+}
+function label(name) {
+  return activeToolGroup.rows.get(name).children[0].textContent;
+}
+const hidden = started("os__write_file");
+assert.equal(hidden.hidden, true);
+assert.equal(activeToolGroup.details.hidden, true);
+started("os__read_file");
+assert.equal(activeToolGroup.details.hidden, false);
+assert.equal(label("os__read_file"), "Datei lesen");
+assert.equal(activeToolGroup.calls.get("os__read_file").dataset.toolName, "os__read_file");
+assert.equal(activeToolGroup.rows.get("os__read_file").children[0].title, "os__read_file");
+assert.equal(started("final_result").hidden, false);
+assert.equal(label("final_result"), "Ergebnis übermitteln");
+started("external__search");
+assert.equal(label("external__search"), "Recherche");
+started("external__fixed");
+assert.equal(label("external__fixed"), "<img onerror=alert(1)>");
+started("external__unknown");
+assert.equal(label("external__unknown"), "external__unknown");
+started("constructor");
+assert.equal(label("constructor"), "constructor");
+started("a2a__specialist__ask");
+assert.equal(label("a2a__specialist__ask"), "Agent specialist befragen");
+started("skill__my_skill__search");
+assert.equal(label("skill__my_skill__search"), "Skill my_skill: search");
+started("data__calculate");
+assert.equal(label("data__calculate"), "Berechnen"); // missing locale uses catalog
+document.documentElement.lang = "en";
+refreshToolNames(activeToolGroup.details);
+assert.equal(label("os__read_file"), "Read file");
+assert.equal(label("external__search"), "Research");
+assert.equal(label("external__fixed"), "<img onerror=alert(1)>");
+assert.equal(label("external__unknown"), "external__unknown");
+assert.equal(label("data__calculate"), "Custom English");
+assert.equal(label("final_result"), "Submit result");
+assert.equal(label("a2a__specialist__ask"), "Ask agent specialist");
+assert.equal(hidden.hidden, true);
+assert.equal(activeToolGroup.visibleCount, 9);
+// The diagnostic list neither relabels nor hides the same two tools.
+renderTools([
+  {name: "os__write_file", description: "Original write schema description", enabled: true},
+  {name: "external__search", description: "Original search description", enabled: true}
+]);
+assert.equal(workingToolsList.children.length, 2);
+assert.equal(workingToolsList.children[0].children[0].textContent, "os__write_file");
+assert.equal(workingToolsList.children[1].children[0].textContent, "external__search");
+assert.equal(workingToolsList.children[1].children[1].textContent, "Original search description");
+workingToolsList.children[0].children[2].click();
+assert.deepEqual(sent[0], {type: "tool_toggle", name: "os__write_file", enabled: false});
+console.log("ok");
+'''
+    result = subprocess.run([node, "-e", script], text=True, encoding="utf-8",
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+@pytest.mark.asyncio
+async def test_tool_display_metadata_is_only_in_authenticated_browser_bootstrap():
+    from cli_agent.settings.config import UiConfig
+
+    service = AgentApiService(BrowserAgent)
+    session = await service.create()
+    settings = {
+        "os__write_file": False,
+        "external__search": {"de": '<img src=x onerror="alert(1)">', "en": "O'Reilly"},
+    }
+    origin = "http://127.0.0.1:9191"
+    ui = {"token": "browser-secret", "origin": origin,
+          "registry": BrowserSessionRegistry(service, session.id),
+          "session_id": session.id, "info": {},
+          "ui_config": UiConfig(tools=settings),
+          "ui_template": '{% extends "cli_agent/index.html" %}'}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(service, ui=ui)),
+            base_url=origin,
+        ) as client:
+            page = await client.get("/")
+            assert page.status_code == 200
+            assert "external__search" not in page.text
+            assert "O'Reilly" not in page.text
+            assert (await client.post("/ui/bootstrap", json={})).status_code == 401
+            headers = {**browser_headers(), "Origin": origin}
+            bootstrap = await client.post("/ui/bootstrap", json={}, headers=headers)
+            assert bootstrap.status_code == 200
+            assert bootstrap.json()["tool_display"] == settings
+    finally:
+        await service.shutdown()

@@ -227,3 +227,35 @@ async def test_direct_calculator_requires_discovery_and_fixed_catalog():
         await session.call_tool("calculate", {"expression": "1+2"})
     with pytest.raises(PermissionError):
         await session.list_tools()
+
+
+def test_packaged_ui_catalogs_cover_builtin_toolsets(tmp_path):
+    from cli_agent.interfaces.web_ui_locales import get_locale
+    from cli_agent.runtime.skills import SKILL_TOOL_NAMES
+    from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
+    from cli_agent.runtime.image_extraction import REQUEST_IMAGE_EXTRACTION
+    from cli_agent.runtime.planning import REENTRY
+    from cli_agent.state.evidence_tools import MODEL_TOOLS
+    from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
+    from cli_agent.state.sub_runs import START_SUB_RUN
+
+    config = McpServerConfig(name="os", config={"allow_write_files": True})
+    workspace = Workspace.from_directory(tmp_path, config)
+    # Construct catalogs only. No models or filesystem tool effects run.
+    (tmp_path / "index.md").write_text("# Index", encoding="utf-8")
+    os_tools = create_workspace_toolset(workspace, config, vision_config=object()).tools
+    data_tools = create_data_toolset(DataOperations(workspace), access="write").tools
+    okf_tools = create_okf_toolset(OkfRepository.from_directory(tmp_path)).tools
+    names = {
+        *("os__" + name for name in os_tools),
+        *("data__" + name for name in data_tools),
+        *("okf__" + name for name in okf_tools),
+        *SKILL_TOOL_NAMES, *SANDBOX_TOOL_NAMES,
+        *(tool["function"]["name"] for tool in MODEL_TOOLS),
+        REENTRY, REQUEST_IMAGE_EXTRACTION, PUBLISH_TOOL_NAME,
+        START_SUB_RUN, "vector__knowledge_search", "final_result",
+    }
+    for locale in ("en", "de"):
+        catalog = get_locale(locale)
+        assert not {name for name in names if not catalog.get("toolNames." + name)}
+        assert "tools.a2aAsk" in catalog and "tools.skillTool" in catalog
