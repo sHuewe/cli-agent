@@ -23,7 +23,7 @@ from cli_agent.security.audit import record_security_event
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.plan import validate_plan
 from cli_agent.state.evidence_tools import PLAN_TOOL_NAME
 from cli_agent.state.message_visibility import messages_for_model
 
@@ -165,7 +165,7 @@ def _parse_plan(content: Any) -> dict[str, Any] | None:
         return None
     # Preserve the product's exact diagnostics and constraints, then apply the
     # shared typed SDK contract rather than trusting a parsed dict.
-    plan = EvidenceState._validate_plan(data["plan"])
+    plan = validate_plan(data["plan"])
     if any(step["status"] != "pending" for step in plan["steps"]):
         raise ValueError("All preparation plan steps must be pending.")
     from cli_agent.native.phase_contracts import PlanningOutput

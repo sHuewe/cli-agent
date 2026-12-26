@@ -37,7 +37,7 @@ from cli_agent.runtime.knowledge_diagnostics import (
 )
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.state.evidence_tools import annotate_source_result
 from cli_agent.interfaces.ag_ui_frontend_tools import FRONTEND_FAILURE_META_KEY
 from cli_agent.models.model import log_model_call_diagnostics
@@ -108,7 +108,7 @@ class ConversationMixin:
         self._last_working_messages = []
         self._last_working_tools = []
         if getattr(self, "_evidence_state", None) is not None:
-            self._evidence_state = EvidenceState()
+            self._evidence_state = ProductEvidenceSession()
         artifacts = getattr(self, "_result_artifacts", None)
         if artifacts is not None:
             artifacts.cleanup()

@@ -8,8 +8,6 @@ native/runtime.py) owns the model/tool iteration itself.
 
 from __future__ import annotations
 
-import asyncio
-import copy
 import json
 import logging
 import uuid
@@ -25,9 +23,8 @@ from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
 from cli_agent.state.evidence_state import EvidenceError
 from cli_agent.state.evidence_tools import (
     PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME,
-    REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError, EvidenceValidationRejected,
+    REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError,
 )
-from cli_agent.state.evidence_cleanup import note_plan_update
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
 from cli_agent.platform.telemetry import traced_model_loop
 
@@ -128,7 +125,7 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
     evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
     evidence_calls = [
         call for call in backend_calls
-        if (call.get("function") or {}).get("name") in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME}
+        if (call.get("function") or {}).get("name") == PLAN_TOOL_NAME
     ] if evidence is not None else []
     backend_calls = [call for call in backend_calls if call not in evidence_calls]
     sub_calls = [call for call in backend_calls if phase == "main" and
@@ -184,87 +181,14 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
         recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
         if recorder is not None:
             recorder(event_id, debug_args)
-        previous_count = len(evidence.evidences)
-        previous_compacted = len(evidence.compacted)
-        checked = False
         result_text = None
         try:
             args = parse_tool_arguments(internal_call["function"].get("arguments"))
-            if tool_name == PLAN_TOOL_NAME:
-                before_plan = copy.deepcopy(evidence.plan)
-                plan_result = evidence.update_plan(args)
-                if phase == "main":
-                    note_plan_update(agent, before_plan, evidence.plan)
-                result_text = json.dumps(plan_result, ensure_ascii=False)
-            elif tool_name == ADD_EVIDENCE_TOOL_NAME:
-                from cli_agent.state.evidence_validation import validate_operation
-                checked = await validate_operation(agent, evidence, "add_evidence", args)
-                evidence.add_evidence(args)
-                if checked:
-                    evidence.evidences[args["id"]]["validation_status"] = "supported"
-            elif tool_name == REMOVE_EVIDENCE_TOOL_NAME:
-                evidence.remove_evidence(args)
-            else:
-                from cli_agent.state.evidence_validation import validate_operation
-                checked = await validate_operation(agent, evidence, "update_evidence", args)
-                evidence.update_evidence(args)
-                if checked:
-                    evidence.evidences[args["id"]]["validation_status"] = "supported"
-            if tool_name != PLAN_TOOL_NAME:
-                result_text = (
-                    "Evidence state successfully updated. "
-                    f"Entries: {len(evidence.evidences)} "
-                    f"(previously {previous_count}); "
-                    f"hidden tool calls: {len(evidence.compacted)} "
-                    f"(previously {previous_compacted}). "
-                    "Do not save again unless a correction is needed."
-                )
-            if checked:
-                evidence.note_evidence_validation_result(args["id"], None)
-                result_text += " Evidence validation: supported."
-            logger.info("evidence_state_updated entries=%d hidden=%d",
-                        len(evidence.evidences), len(evidence.compacted))
-        except asyncio.CancelledError:
-            # There is no completed tool result to add to history. Preserve
-            # the cancellation even if best-effort diagnostics fail.
-            try:
-                trace_event(agent, "tool.result", phase=phase, tool=tool_name,
-                            call_id=event_id, status="cancelled")
-                if event_callback is not None:
-                    await event_callback("tool_finished", {
-                        "call_id": event_id, "tool": tool_name, "status": "error",
-                    })
-            except (Exception, asyncio.CancelledError):
-                logger.warning("evidence_cancellation_diagnostics_failed")
-            raise
-        except EvidenceValidationRejected as exc:
-            status = "error"
-            evidence.note_evidence_validation_result(args["id"], event_id)
-            result_text = json.dumps({
-                "status": "rejected",
-                "validation_status": exc.status,
-                "evidence_id": args["id"],
-                "reason": exc.reason,
-                "retry_instruction": (
-                    f"Evidence update NOT applied. To correct this finding, retry {tool_name} "
-                    "with exactly the same id (evidence_id) and corrected statement or "
-                    "source_refs. Use a new id only for a different finding."
-                ),
-            }, ensure_ascii=False)
-            logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
+            result_text = json.dumps(evidence.update_plan(args), ensure_ascii=False)
         except (EvidenceError, EvidenceInputError, TypeError, ValueError, json.JSONDecodeError) as exc:
             status = "error"
-            if tool_name == PLAN_TOOL_NAME:
-                result_text = json.dumps({
-                    "status": "error", "error": str(exc)[:1800],
-                    "plan": evidence.compact_plan(evidence.plan),
-                }, ensure_ascii=False)
-            else:
-                result_text = (
-                    "Evidence update NOT applied: " + str(exc)[:1800]
-                    + " Correct the specified arguments and retry."
-                )
-            logger.warning("evidence_update_rejected type=%s", type(exc).__name__)
+            result_text = json.dumps({"status": "error", "error": str(exc)[:1800],
+                                      "plan": evidence.compact_plan(evidence.plan)}, ensure_ascii=False)
         trace_event(agent, "tool.result", phase=phase, tool=tool_name, call_id=event_id, result=result_text, status=status)
         # Keep a protocol-complete, short confirmation in the model
         # history, but never repeat the potentially huge evidence

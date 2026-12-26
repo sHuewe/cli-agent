@@ -9,8 +9,9 @@ import copy
 import json
 from typing import Any
 
+from cli_agent.evidence.capability import EvidenceSession
 from cli_agent.evidence.core import (
-    EvidenceStore, EvidenceInputError, EvidenceValidationRejected as EvidenceValidationRejected,
+    EvidenceInputError, EvidenceValidationRejected as EvidenceValidationRejected,
     visible_evidence_state as core_visible_evidence_state,
 )
 
@@ -169,7 +170,7 @@ MODEL_TOOLS = (
 )
 
 
-class EvidenceOperationsMixin(EvidenceStore):
+class EvidenceOperationsMixin(EvidenceSession):
     def tool_definitions(self) -> list[dict[str, Any]]:
         if not hasattr(self, "_model_evidence_tools"):
             self._model_evidence_tools = copy.deepcopy(MODEL_TOOLS)
@@ -257,94 +258,21 @@ class EvidenceOperationsMixin(EvidenceStore):
 
     def merge_key(self, record: dict) -> tuple:
         return (record["type"], record.get("plan_step_id"))
-    @staticmethod
-    def compact_plan(plan: dict | None) -> dict | None:
-        if plan is None:
-            return None
-        return {
-            "goal": plan["goal"],
-            "steps": [
-                {"id": step["id"], "status": step["status"]}
-                for step in plan["steps"]
-            ],
-        }
-
-    @classmethod
-    def plan_response(cls, before: dict | None, after: dict) -> dict:
-        """Describe the committed plan change for the model."""
-        kind = "created" if before is None else (
-            "unchanged" if before == after else "updated"
-        )
-        changes = []
-        old_steps = {step["id"]: step for step in before["steps"]} if before else {}
-        new_steps = {step["id"]: step for step in after["steps"]}
-        for step_id, step in new_steps.items():
-            previous = old_steps.get(step_id)
-            if previous is None:
-                changes.append({"id": step_id, "action": "added", "status": step["status"]})
-            else:
-                fields = {
-                    key: {"before": previous[key], "after": step[key]}
-                    for key in ("description", "status")
-                    if previous[key] != step[key]
-                }
-                if fields:
-                    changes.append({"id": step_id, "action": "changed", "fields": fields})
-        for step_id in old_steps:
-            if step_id not in new_steps:
-                changes.append({"id": step_id, "action": "removed"})
-        if before is not None and before["goal"] != after["goal"]:
-            changes.insert(0, {
-                "action": "goal_changed",
-                "before": before["goal"], "after": after["goal"],
-            })
-        result = {"status": kind, "plan": cls.compact_plan(after)}
-        if changes:
-            result["changes"] = changes
-        if kind == "unchanged":
-            result["message"] = "Plan unchanged. Do not repeat the same call."
-        return result
+    from cli_agent.state.plan import PlanState as _PlanState
+    compact_plan = staticmethod(_PlanState.compact_plan)
+    plan_response = classmethod(_PlanState.plan_response.__func__)
 
     def update_plan(self, args: dict) -> dict:
-        if not isinstance(args, dict) or not args or set(args) - {"goal", "steps", "remove_step_ids"}:
-            raise EvidenceInputError("update_plan erwartet goal, steps oder remove_step_ids.")
-        if self.plan is None:
-            if set(args) != {"goal", "steps"}:
-                raise EvidenceInputError("Initial plan requires goal and complete steps.")
-            candidate = self._validate_plan(args)
-        else:
-            candidate = copy.deepcopy(self.plan)
-            if "goal" in args:
-                candidate["goal"] = args["goal"]
-            seen = set()
-            for patch in args.get("steps", []):
-                if (not isinstance(patch, dict) or "id" not in patch
-                        or set(patch) - {"id", "description", "status"}):
-                    raise EvidenceInputError("Planschritt braucht id sowie optionale description/status.")
-                sid = patch["id"]
-                if sid in seen:
-                    raise EvidenceInputError("Doppelte Planschritt-ID.")
-                seen.add(sid)
-                old = next((v for v in candidate["steps"] if v["id"] == sid), None)
-                if old is None:
-                    if set(patch) != {"id", "description", "status"}:
-                        raise EvidenceInputError("Neuer Planschritt braucht description und status.")
-                    candidate["steps"].append(copy.deepcopy(patch))
-                else:
-                    old.update({k: v for k, v in patch.items() if k != "id"})
-            remove = args.get("remove_step_ids", [])
-            if not isinstance(remove, list) or len(remove) != len(set(remove)) or any(
-                not isinstance(x, str) for x in remove
-            ):
-                raise EvidenceInputError("Invalid remove_step_ids.")
-            if any(v.get("plan_step_id") in remove for v in self.evidences.values()):
-                raise EvidenceInputError("Planschritt wird noch von einer Evidence verwendet.")
-            candidate["steps"] = [s for s in candidate["steps"] if s["id"] not in remove]
-            candidate = self._validate_plan(candidate)
-            valid = {s["id"] for s in candidate["steps"]}
-            if any(v.get("plan_step_id") not in (None, *valid)
-                   for v in self.evidences.values()):
-                raise EvidenceInputError("Evidence verliert ihre Planschritt-Zuordnung.")
+        state = self._PlanState()
+        state.plan = self.plan
+        try:
+            candidate = state.propose(args)
+        except ValueError as exc:
+            raise EvidenceInputError(str(exc)) from exc
+        valid = {s["id"] for s in candidate["steps"]}
+        if any(v.get("plan_step_id") not in (None, *valid)
+               for v in self.evidences.values()):
+            raise EvidenceInputError("Planschritt wird noch von einer Evidence verwendet.")
         self._check_budget(self.evidences, plan=candidate)
         before = copy.deepcopy(self.plan)
         self.plan = candidate

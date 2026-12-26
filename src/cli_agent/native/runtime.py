@@ -37,7 +37,8 @@ from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, sub_run_tool
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
-from cli_agent.state.evidence_cleanup import maybe_cleanup_evidences, note_tool_calls
+from cli_agent.evidence.capability import EVIDENCE_TOOL_NAMES
+from cli_agent.native.evidence import evidence_capabilities
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
 from cli_agent.platform.telemetry import span, set_attribute
@@ -78,8 +79,16 @@ class ProjectedModel(Model):
         # The native toolset is authoritative: do not advertise tools merely
         # because a caller has supplied a route or an administrative name.
         names = {t.name for t in model_request_parameters.function_tools}
-        definitions = [t for t in self.phase.offered if t["function"]["name"] in names]
-        message = await self.phase.request(definitions)
+        native_names = getattr(self.phase, "native_evidence_names", frozenset())
+        definitions = [t for t in self.phase.offered if t["function"]["name"] in names and t["function"]["name"] not in native_names]
+        definitions.extend({"type": "function", "function": {"name": t.name, "description": t.description,
+                            "parameters": copy.deepcopy(t.parameters_json_schema)}}
+                           for t in model_request_parameters.function_tools if t.name in native_names)
+        if native_names:
+            from cli_agent.native.provider import product_messages
+            message = await self.phase.request(definitions, projected=product_messages(messages))
+        else:
+            message = await self.phase.request(definitions)
         parts = []
         if message.get("content") and not message.get("tool_calls"):
             parts.append(TextPart(str(message["content"])))
@@ -144,7 +153,9 @@ class DeferredProductToolset(ExternalToolset):
 
     async def get_tools(self, ctx: RunContext):
         self.phase.offered = self.phase.get_tools()
-        self.tool_defs = [native_tool_definition(entry, require_schema=False) for entry in self.phase.offered]
+        native_names = getattr(self.phase, "native_evidence_names", frozenset())
+        self.tool_defs = [native_tool_definition(entry, require_schema=False) for entry in self.phase.offered
+                          if entry["function"]["name"] not in native_names]
         return await super().get_tools(ctx)
 
 
@@ -181,6 +192,9 @@ class ProductPhase:
         self.empty_responses = 0
         self.selection_only_rejections = 0
         self.structured_selection_rejected = False
+        self.native_evidence_names = frozenset()
+        self._native_evidence_active = False
+        self.hosted_evidence = None
 
     def get_tools(self):
         agent, phase = self.agent, self.phase
@@ -218,11 +232,30 @@ class ProductPhase:
         permitted = getattr(agent, "_flow_tool_allowlist", None)
         if permitted is not None:
             offered = [t for t in offered if t["function"]["name"] in permitted]
+        enabled = getattr(agent, "_tool_is_enabled", None)
+        if enabled is not None:
+            offered = [t for t in offered if t["function"]["name"] not in EVIDENCE_TOOL_NAMES
+                       or enabled(t["function"]["name"])]
         if phase == "main":
             agent._last_working_tools = offered
         return offered
 
-    async def request(self, tools):
+    async def prepare_main_prompt(self):
+        agent, messages = self.agent, self.messages
+        if self.phase == "main" and messages and messages[0].get("role") == "system" and hasattr(agent, "_skill_prompt_section"):
+            from cli_agent.native.skill_snapshots import render_active_skills
+            manager = getattr(agent, "_skills", None)
+            rendered = await render_active_skills(getattr(manager, "active", {}))
+            section = agent._skill_prompt_section(rendered_skills=rendered)
+            base = messages[0].setdefault("_meta", {}).setdefault("skill_base_prompt", messages[0]["content"])
+            messages[0]["content"] = base + ("\n\n" + section if section else "")
+
+    def enable_native_evidence(self):
+        if getattr(self.agent, "_evidence_state", None) is not None and self.phase in {"main", "sub"}:
+            self.native_evidence_names = EVIDENCE_TOOL_NAMES
+            self._native_evidence_active = True
+
+    async def request(self, tools, *, projected=None):
         agent, phase, messages = self.agent, self.phase, self.messages
         if phase == "knowledge" and self.knowledge_state is not None:
             k = self.knowledge_state
@@ -252,21 +285,11 @@ class ProductPhase:
                                      "Select only existing source tokens. " + KNOWLEDGE_FINALIZATION_GUIDANCE})
             if self.selection_only and not k.concepts:
                 raise PhaseFinished(self.fallback(None, "Knowledge budget exhausted before reading a source."))
-        if phase == "main":
-            await maybe_cleanup_evidences(agent)
-            if messages and messages[0].get("role") == "system" and hasattr(agent, "_skill_prompt_section"):
-                from cli_agent.native.skill_snapshots import render_active_skills
-                manager = getattr(agent, "_skills", None)
-                rendered = await render_active_skills(getattr(manager, "active", {}))
-                section = agent._skill_prompt_section(rendered_skills=rendered)
-                base = messages[0].setdefault("_meta", {}).setdefault("skill_base_prompt", messages[0]["content"])
-                messages[0]["content"] = base + ("\n\n" + section if section else "")
-        evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
-        if evidence is not None:
-            evidence.sync_evidence_sources()
-            projected = evidence.project(messages)
-        else:
+        if projected is None:
+            await self.prepare_main_prompt()
             projected = messages_for_model(messages)
+        if phase == "main":
+            agent._last_working_tools = copy.deepcopy(tools)
         if phase == "knowledge" and self.knowledge_state is not None:
             k = self.knowledge_state
             if k.use_navigation_refs and k.rejected_navigation and not self.selection_only:
@@ -331,7 +354,6 @@ class ProductPhase:
         messages.append(message)
         if evidence is not None:
             evidence.pending_error = None
-            note_tool_calls(agent, message.get("tool_calls") or [])
         self.pending = message
         self.dispatched = False
         self.results = {}
@@ -415,13 +437,21 @@ class ProductPhase:
                 self.dispatched = True
                 self.selection_only = await dispatch_batch(
                     self.agent, message=self.pending, messages=self.messages,
-                    tool_calls=self.accepted, routes=self.routes,
+                    tool_calls=[c for c in self.accepted if c["function"]["name"] not in EVIDENCE_TOOL_NAMES], routes=self.routes,
                     enabled_server_names=self.enabled_server_names, max_tool_calls=self.max_tool_calls,
                     phase=self.phase, knowledge_state=self.knowledge_state,
                     max_concept_reads=self.max_concept_reads, state=self.state,
                     knowledge_selection_only_mode=self.selection_only,
                     transient_rejections=self.rejections,
                 )
+                # Session-bound SDK agents keep the worker lease as their
+                # effect boundary. Execute evidence via the same capability,
+                # never the generic backend dispatcher.
+                if not self._native_evidence_active and self.hosted_evidence is not None:
+                    from cli_agent.native.evidence import invoke_hosted_evidence
+                    for call in self.accepted:
+                        if call["function"]["name"] in EVIDENCE_TOOL_NAMES:
+                            await invoke_hosted_evidence(self, call)
                 for m in self.messages:
                     if m.get("role") == "tool" and m.get("tool_call_id"):
                         self.results[m["tool_call_id"]] = m.get("content", "")
@@ -432,10 +462,12 @@ class ProductPhase:
         # at the effect boundary. Match native IDs and names against the exact
         # batch captured from the provider, before any effect is attempted.
         from cli_agent.native.deferred import resolve_effect_batch
-        expected = {c["id"]: c["function"]["name"] for c in self.accepted}
+        expected = {c["id"]: c["function"]["name"] for c in self.accepted
+                    if c["function"]["name"] not in self.native_evidence_names}
         rejected = {c["id"]: c["function"]["name"]
                     for c in (self.pending or {}).get("tool_calls", ())
-                    if c["id"] in self.results and c["id"] not in expected}
+                    if c["function"]["name"] not in self.native_evidence_names
+                    and c["id"] in self.results and c["id"] not in expected}
         return await resolve_effect_batch(
             requests, accepted=expected, rejected=rejected, execute=self.execute,
         )
@@ -521,7 +553,6 @@ class ProductPhase:
         from cli_agent.native.phase_agents import run_replacement
         from cli_agent.native.phase_contracts import KnowledgeDependencies, SubAgentDependencies
         deps = KnowledgeDependencies() if self.phase == "knowledge" else SubAgentDependencies() if self.phase == "sub" else None
-        evidence = getattr(self.agent, "_evidence_state", None)
         if deps is not None:
             tokens = deps.known_tokens if self.phase == "knowledge" else deps.new_evidence_ids
             tokens.update(self.native_tokens())
@@ -532,11 +563,7 @@ class ProductPhase:
                 tokens.update(self.native_tokens())
             return results
 
-        if evidence is not None and self.phase in {"main", "sub"}:
-            evidence.sync_evidence_sources()
-            visible = evidence.project(self.messages)
-        else:
-            visible = messages_for_model(self.messages)
+        visible = messages_for_model(self.messages)
         from pydantic_ai.capabilities import AbstractCapability
         runner = self
 
@@ -548,7 +575,8 @@ class ProductPhase:
             self.agent, self.phase, visible, deps=deps,
             request_limit=max(3, self.max_tool_calls + 8), tool_limit=self.max_tool_calls,
             toolsets=[DeferredProductToolset(self)],
-            capabilities=[HandleDeferredToolCalls(resolve), ValidateProductOutput()],
+            capabilities=[HandleDeferredToolCalls(resolve), ValidateProductOutput(),
+                          *evidence_capabilities(self, override=True, deps=deps)],
         )
         if self.phase == "knowledge":
             # The product registry (not the supplied dependency object) is
@@ -558,6 +586,7 @@ class ProductPhase:
         return output
 
     async def run(self):
+        self.enable_native_evidence()
         from cli_agent.native.phase_agents import replacement
         if replacement(self.agent, self.phase) is not None:
             try:
@@ -567,7 +596,7 @@ class ProductPhase:
 
         native = AgentFactory(ProjectedModel(self)).create(
             instructions="", deps_type=object, toolsets=[DeferredProductToolset(self)],
-            capabilities=[HandleDeferredToolCalls(self.resolve_deferred)],
+            capabilities=[HandleDeferredToolCalls(self.resolve_deferred), *evidence_capabilities(self)],
             retries=max(3, MAX_KNOWLEDGE_SELECTION_RETRIES + 1),
             end_strategy="exhaustive", max_tool_concurrency=1,
         )

@@ -11,7 +11,7 @@ import pytest
 from cli_agent.runtime import agent_loop, product_phase
 from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.settings.config import LoggingConfig
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME, PLAN_TOOL_NAME
 from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
@@ -39,7 +39,7 @@ def call(name, arguments, call_id):
 
 async def run_internal(calls, *, monkeypatch=None):
     events = []
-    evidence = EvidenceState()
+    evidence = ProductEvidenceSession()
     model = Model(calls)
 
     async def callback(kind, data):
@@ -180,11 +180,12 @@ async def test_malformed_internal_calls_never_reach_effect_dispatch(monkeypatch)
 
 @pytest.mark.parametrize("preceding_result", [False, True])
 async def test_evidence_validation_cancellation_is_never_masked_or_reported_as_success(monkeypatch, preceding_result):
-    from cli_agent.state import evidence_validation
+    from cli_agent.evidence.capability import EvidenceCapability
+    from cli_agent.native import evidence as product_evidence
     entered = asyncio.Event()
     evidence_states = []
     trace = []
-    async def pause(agent, evidence, operation, args):
+    async def pause(self, ctx, evidence, record):
         evidence_states.append(evidence)
         entered.set()
         await asyncio.Event().wait()
@@ -193,15 +194,23 @@ async def test_evidence_validation_cancellation_is_never_masked_or_reported_as_s
         if event == "tool.result":
             trace.append(payload)
 
-    monkeypatch.setattr(evidence_validation, "validate_operation", pause)
-    monkeypatch.setattr(product_phase, "trace_event", record)
+    monkeypatch.setattr(EvidenceCapability, "_validate", pause)
+    monkeypatch.setattr(product_evidence, "trace_event", record)
+    original_capabilities = product_evidence.evidence_capabilities
+    from cli_agent.native import runtime
+    def validating(phase, **kwargs):
+        phase.agent._evidence_state.register_result("source", tool_name="sensor", content="value")
+        phase.agent._evidence_validation_enabled = True
+        return original_capabilities(phase, **kwargs)
+    monkeypatch.setattr(runtime, "evidence_capabilities", validating)
     calls = []
     if preceding_result:
         calls.append(call(PLAN_TOOL_NAME, {
             "goal": "Check evidence",
             "steps": [{"id": "read", "description": "Read source", "status": "in_progress"}],
         }, "plan-first"))
-    calls.append(call(ADD_EVIDENCE_TOOL_NAME, {"id": "cancelled"}, "evidence-cancelled"))
+    calls.append(call(ADD_EVIDENCE_TOOL_NAME, {"id": "cancelled", "type": "observation",
+                      "statement": "value", "source_refs": ["S1"]}, "evidence-cancelled"))
     task = asyncio.create_task(run_internal(calls))
     await asyncio.wait_for(entered.wait(), timeout=5)
     task.cancel()

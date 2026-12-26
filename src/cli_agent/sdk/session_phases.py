@@ -64,6 +64,13 @@ class PhaseLease:
         """Runs on the worker, inside the existing phase setup/teardown."""
         if self.ready.done():
             raise RuntimeError("A native phase lease can only serve one graph.")
+        from cli_agent.native.evidence import evidence_capabilities
+        if self.phase in {"main", "sub"}:
+            caps = evidence_capabilities(runner, override=True)
+            if caps:
+                runner.hosted_evidence = caps[-1]
+                runner.hosted_evidence.cleanup_enabled = self.phase == "main"
+                runner.hosted_evidence._last_cleanup_state = copy.deepcopy(runner.hosted_evidence.session.evidences)
         self.ready.set_result((copy.deepcopy(messages[1:]), budget))
         while True:
             operation, value, future = await self.commands.get()
@@ -73,6 +80,14 @@ class PhaseLease:
                 if operation == "tools":
                     runner.offered = runner.get_tools()
                     result = copy.deepcopy(runner.offered)
+                elif operation == "evidence_projection":
+                    capability = getattr(runner, "hosted_evidence", None)
+                    if capability is None:
+                        result = value
+                    else:
+                        from types import SimpleNamespace
+                        result = await capability.project_registered_request(
+                            SimpleNamespace(model=None, run_id="session-phase"), value)
                 elif operation == "instructions":
                     result = await instructions() if instructions else messages[0]["content"]
                 elif operation == "resolve":
@@ -223,6 +238,10 @@ class SessionPhaseCapability(AbstractCapability):
         self.requests += 1
         if self.requests > self.budget + 8:
             raise RuntimeError("Configured phase request budget exceeded.")
+        if self.phase in {"main", "sub"}:
+            from dataclasses import replace
+            projected = await self.toolset.active_lease().call("evidence_projection", copy.deepcopy(list(request_context.messages)))
+            return replace(request_context, messages=projected)
         return request_context
 
     async def handle_deferred_tool_calls(self, ctx, *, requests):
@@ -244,7 +263,7 @@ def _standalone_task(runtime, prompt):
     from cli_agent.runtime.planning import clear_planning_context
     from cli_agent.runtime.image_extraction import ImageContext
     from cli_agent.state.evidence_cleanup import reset_cleanup_tracking
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
 
     names = (
         "history", "_evidence_state", "_sub_runs", "_image_context", "_image_reentry_calls",
@@ -268,7 +287,7 @@ def _standalone_task(runtime, prompt):
         runtime._last_working_messages = []
         runtime._last_working_tools = []
         if runtime._evidence_state is not None:
-            runtime._evidence_state = EvidenceState()
+            runtime._evidence_state = ProductEvidenceSession()
             runtime._evidence_state.begin_task()
         clear_knowledge_contexts(runtime)
         clear_planning_context(runtime)

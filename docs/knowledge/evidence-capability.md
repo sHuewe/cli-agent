@@ -108,16 +108,40 @@ the host should also set limits on the primary agent.
 
 ## Product integration
 
-cli-agent's managed product uses the same plan-independent store, alias
-allocator, grounding contract, candidate validation and cleanup delta logic
-through its existing product adapter. Planning, legacy plan-step links,
-artifact provenance, provider/authorization policy, diagnostics, sub-run
-handoff and persisted-session format stay product-owned. Product
-`evidence_enabled` and `evidence_validation_enabled` settings retain their
-meaning, including Planning without Evidence.
+cli-agent registers the native `EvidenceCapability` directly in managed Main
+and Sub-run agents and in SDK replacement agents. The evidence tools are native
+function tools, not approval/deferred product effects. The capability owns
+their schema, mutations, validation retry/gate, cleanup and evidence projection.
+The product still admits the whole provider response before executing any effects;
+flow allowlists, tool enablement and tool-call budgets apply to evidence tools too.
 
-The managed product still uses its canonical projection and deferred
-dispatcher, not an unrestricted standalone capability registration.
+A `ProductEvidenceSession` extends the standalone `EvidenceSession` with
+trusted artifact provenance and a separate product `PlanState`. Evidence no
+longer has a required or optional `plan_step_id`; removing a plan step does
+not remove or invalidate a finding. Sub-run assignments may still identify a
+coordinator plan step, but promoted findings are independent of it. The saved
+session format is retained; obsolete plan links are discarded on restore.
+
+The product supplies explicit registered sources instead of treating arbitrary
+native graph history as authoritative: successful authorized tool results retain
+their product S IDs (and metadata-only delivery rules), while original user
+prompts, Knowledge and image extraction retain their C IDs. The native
+capability projects this authorized history before the guarded model adapter
+translates it to the existing ModelClient protocol. The canonical product
+transcript remains intact. No extra source aliases are generated for the same
+product result. Validation/cleanup use the configured isolated, tool-free
+provider transport, including the vision model and SDK validation-phase
+override, without exposing main-agent tools. Product trace and SDK events
+remain on that boundary.
+
+Session-bound exported SDK agents keep their exclusive worker lease; their
+evidence calls are forwarded to the same capability/schema on the worker
+rather than the generic effect dispatcher. The worker projects their native
+history as well. This preserves separation of mutable session state from the
+caller's graph. The product's `evidence_enabled` and
+`evidence_validation_enabled` settings retain their meaning, including
+Planning without Evidence.
+
 The standalone API is not the cli-agent admin security boundary.
 When combining it with other native capabilities, ensure data redaction
 and permissions are applied before Evidence sees the data, and avoid

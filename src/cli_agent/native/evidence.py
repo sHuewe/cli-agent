@@ -1,0 +1,261 @@
+"""Product boundary for the native evidence capability.
+
+Only transport, authorized source snapshots, trace events and tool admission
+belong here. The capability owns the tools, evidence operations, validation
+retry/gate, cleanup delta and model-history projection.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import time
+import uuid
+from dataclasses import replace
+from types import SimpleNamespace
+
+from pydantic_ai import ModelRetry
+from pydantic_ai.capabilities import AbstractCapability
+
+from cli_agent.evidence.capability import EvidenceCapability, EVIDENCE_TOOL_NAMES
+from cli_agent.evidence.core import EvidenceInputError
+from cli_agent.security.tool_arguments import parse_tool_arguments
+from cli_agent.models.image_input import user_message
+from cli_agent.native.isolated_phase import run_isolated_phase
+from cli_agent.native.provider import native_messages, product_messages
+from cli_agent.runtime.debug_trace import trace_event
+from cli_agent.state.evidence_cleanup import conversation_history_for_cleanup, MAX_CLEANUP_DIAGNOSTIC_RUNS
+from cli_agent.state.evidence_validation import product_image_resolver, _bound_diagnostics
+from cli_agent.state.message_visibility import messages_for_model
+
+
+class EvidenceTransport:
+    """One tool-free guarded request per capability inference attempt."""
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.cleanup_record = None
+
+    def images(self, source, content, ref):
+        originals = product_image_resolver(self.owner)(source, content, ref)
+        if not originals:
+            return []
+        return list(native_messages([user_message("", originals)])[0].parts[0].content[1:])
+
+    async def run(self, *, phase, model, instructions, payload, images, output_type,
+                  record=None, attempt=1):
+        from cli_agent.runtime.agent_conversation import _normalize_json_response
+        from cli_agent.runtime.image_extraction import vision_client
+        from cli_agent.state.sub_runs import _isolated_sub_run_client
+        from cli_agent.models.model import log_model_call_diagnostics
+        owner = self.owner
+        request = [{"role": "system", "content": instructions}, user_message(payload)]
+        if images:
+            from pydantic_ai.messages import ModelRequest, UserPromptPart
+            request[1] = product_messages([ModelRequest(parts=[UserPromptPart([payload, *images])])])[0]
+        client = vision_client(owner) if images else _isolated_sub_run_client(owner.model_client)
+        validation = phase == "evidence_validation"
+        call_id = f"{'validation' if validation else 'cleanup'}-{uuid.uuid4().hex}"
+        diagnostic = {
+            "id": call_id, "messages": copy.deepcopy(request),
+            "model": getattr(client, "model", "unknown"),
+            "processing_result": {"status": "running"},
+        }
+        if validation:
+            diagnostic.update(evidence_id=record["id"], attempt=attempt,
+                              source_refs=[s.get("source_ref", s["call_id"]) for s in record["tool_calls"]],
+                              parent_phase="sub" if getattr(owner, "_coordinator_evidence_state", None) is not None else "main")
+            diagnostics = getattr(owner, "_evidence_validation_runs", None)
+            if diagnostics is None:
+                diagnostics = owner._evidence_validation_runs = []
+            diagnostics.append(diagnostic)
+            _bound_diagnostics(diagnostics)
+        else:
+            diagnostics = getattr(owner, "_cleanup_runs", None)
+            if diagnostics is None:
+                diagnostics = owner._cleanup_runs = []
+            diagnostics.append(diagnostic)
+            del diagnostics[:-MAX_CLEANUP_DIAGNOSTIC_RUNS]
+            self.cleanup_record = diagnostic
+            count = len(owner._evidence_state.evidences)
+            diagnostic["processing_result"].update(evidences_before=count, evidences_after=count)
+        callback = getattr(owner, "event_callback", None) if getattr(owner, "_sdk_event_reporting", False) else None
+        started = time.monotonic()
+        status = "error"
+        if callback is not None:
+            await callback("model_started", {"call_id": call_id, "phase": phase})
+        try:
+            from cli_agent.platform.telemetry import span, set_attribute
+            with span("llm.request", phase=phase, model=getattr(client, "model", "unknown")) as llm_span:
+                response = await run_isolated_phase(owner, phase, client=client, messages=request)
+                usage = getattr(client, "last_usage", None)
+                for field in ("input_tokens", "output_tokens", "total_tokens"):
+                    set_attribute(llm_span, "llm." + field, getattr(usage, field, None))
+            log_model_call_diagnostics(client, phase=phase)
+            raw = response.get("content")
+            max_chars = 4000 if validation else 32000
+            if isinstance(raw, str):
+                diagnostic["messages"].append({"role": "assistant", "content": raw[:max_chars]})
+            if not isinstance(raw, str) or len(raw) > max_chars or response.get("tool_calls"):
+                raise ValueError("Invalid isolated evidence response.")
+            normalized, error = _normalize_json_response(raw)
+            if error is not None:
+                raise ValueError("Invalid evidence JSON.")
+            output = output_type.model_validate_json(normalized)
+            if validation:
+                diagnostic["processing_result"] = output.model_dump()
+            status = "success"
+            return output
+        except asyncio.CancelledError:
+            diagnostic["processing_result"]["status"] = "cancelled"
+            raise
+        except Exception as exc:
+            diagnostic["processing_result"].update(status="technical_error", error_type=type(exc).__name__)
+            if validation:
+                diagnostic["processing_result"]["will_retry"] = attempt <= 1
+            raise
+        finally:
+            diagnostic["duration_ms"] = round((time.monotonic() - started) * 1000, 2)
+            usage = getattr(client, "last_usage", None)
+            diagnostic["usage"] = {name: getattr(usage, name, None) for name in
+                                   ("input_tokens", "output_tokens", "total_tokens")}
+            if validation:
+                _bound_diagnostics(diagnostics)
+            if callback is not None:
+                await callback("model_finished", {"call_id": call_id, "phase": phase, "status": status})
+            trace_event(owner, "diagnostic.snapshot", name="evidence_validation_runs.json" if validation else "cleanup_runs.json", value=diagnostics)
+
+    def cleanup_finished(self, status):
+        if self.cleanup_record is not None:
+            self.cleanup_record["processing_result"].update(status=status, evidences_after=len(self.owner._evidence_state.evidences))
+            trace_event(self.owner, "diagnostic.snapshot", name="cleanup_runs.json", value=self.owner._cleanup_runs)
+            self.cleanup_record = None
+
+
+class EvidenceProductBridge(AbstractCapability):
+    """Provide trusted canonical history and observe admitted native tool calls."""
+
+    def __init__(self, phase, *, override=False, deps=None):
+        self.phase = phase
+        self.override = override
+        self.deps = deps
+
+    async def before_model_request(self, ctx, request_context):
+        if self.override:
+            return request_context
+        await self.phase.prepare_main_prompt()
+        return replace(request_context, messages=native_messages(messages_for_model(self.phase.messages)))
+
+    async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+        if tool_def.name not in EVIDENCE_TOOL_NAMES:
+            return await handler(args)
+        phase = self.phase
+        name, call_id = call.tool_name, call.tool_call_id
+        if self.override:
+            # SDK agents have their own provider and native tool graph, but
+            # product flow restrictions and call identity remain authoritative.
+            offered = phase.get_tools()
+            prior = {m.get("tool_call_id") for m in phase.messages}
+            if name not in {t["function"]["name"] for t in offered} or call_id in prior:
+                raise ModelRetry("Evidence tool is not authorized in this phase.")
+            message = {"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": name, "arguments": copy.deepcopy(call.args)}}]}
+            phase.admit_response(message, offered)
+            if message["tool_calls"][0]["id"] != call_id:
+                raise ModelRetry("Evidence tool call ID was reused.")
+        if not any(c["id"] == call_id and c["function"]["name"] == name for c in phase.accepted):
+            raise ModelRetry("Evidence tool is not authorized in this phase.")
+        if call_id in phase.results:
+            raise ModelRetry("Evidence tool call was already resolved.")
+        return await record_evidence_tool(phase, call_id, name, lambda: handler(args), deps=self.deps)
+
+    async def on_tool_validate_error(self, ctx, *, call, tool_def, args, error):
+        phase = self.phase
+        if not self.override and tool_def.name in EVIDENCE_TOOL_NAMES and any(
+            c["id"] == call.tool_call_id and c["function"]["name"] == call.tool_name for c in phase.accepted
+        ) and call.tool_call_id not in phase.results:
+            async def invalid():
+                return {"status": "error", "reason": "Invalid evidence tool arguments."}
+            await record_evidence_tool(phase, call.tool_call_id, call.tool_name, invalid)
+        raise error
+
+
+async def record_evidence_tool(phase, call_id, name, operation, *, deps=None):
+    owner = phase.agent
+    callback = getattr(owner, "event_callback", None)
+    raw_args = next(c["function"]["arguments"] for c in phase.accepted if c["id"] == call_id)
+    trace_event(owner, "tool.requested", phase=phase.phase, tool=name, call_id=call_id, arguments=raw_args)
+    recorder = getattr(owner, "_sdk_tool_argument_recorder", None)
+    if recorder is not None:
+        recorder(call_id, raw_args)
+    if callback is not None:
+        await callback("tool_started", {"call_id": call_id, "tool": name})
+    status = "error"
+    result = None
+    try:
+        result = await operation()
+        status = "success" if result.get("status") == "success" else "error"
+        content = json.dumps(result, ensure_ascii=False)
+        phase.results[call_id] = content
+        phase.messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+        # Keep raw arguments in gated trace only, never repeat them to the model.
+        matching = next(c for c in phase.pending["tool_calls"] if c["id"] == call_id)
+        matching["function"]["arguments"] = {}
+        phase.state.tool_calls += 1
+        if deps is not None and phase.phase == "sub":
+            deps.new_evidence_ids.update(phase.native_tokens())
+        return result
+    except asyncio.CancelledError:
+        status = "cancelled"
+        try:
+            trace_event(owner, "tool.result", phase=phase.phase, tool=name, call_id=call_id, status=status)
+            if callback is not None:
+                await callback("tool_finished", {"call_id": call_id, "tool": name, "status": "error"})
+        except (Exception, asyncio.CancelledError):
+            # Diagnostics must not mask cancellation.
+            import logging
+            logging.getLogger(__name__).warning("evidence_cancellation_diagnostics_failed")
+        raise
+    finally:
+        if status != "cancelled":
+            trace_event(owner, "tool.result", phase=phase.phase, tool=name, call_id=call_id,
+                        result=json.dumps(result, ensure_ascii=False) if result is not None else None, status=status)
+            if callback is not None:
+                await callback("tool_finished", {"call_id": call_id, "tool": name, "status": status})
+
+
+async def invoke_hosted_evidence(phase, call):
+    """The exported SDK graph is outside the exclusive product worker lease."""
+    name = call["function"]["name"]
+    ctx = SimpleNamespace(model=None, run_id="session-phase", tool_call_id=call["id"])
+    async def invoke():
+        try:
+            args = parse_tool_arguments(call["function"]["arguments"])
+            return await phase.hosted_evidence.invoke_registered_tool(ctx, name, args)
+        except (ValueError, EvidenceInputError):
+            return {"status": "error", "reason": "Invalid or disabled evidence tool arguments."}
+    return await record_evidence_tool(phase, call["id"], name, invoke)
+
+
+def evidence_capabilities(phase, *, override=False, deps=None):
+    state = getattr(phase.agent, "_evidence_state", None)
+    if state is None or phase.phase not in {"main", "sub"}:
+        return []
+    transport = EvidenceTransport(phase.agent)
+    owner = phase.agent
+    return [
+        EvidenceProductBridge(phase, override=override, deps=deps),
+        EvidenceCapability(
+            session=state, registered_sources=True, drop_compacted_pairs=not override,
+            validation_enabled=getattr(owner, "_evidence_validation_enabled", False),
+            cleanup_enabled=phase.phase == "main",
+            tool_filter=lambda ctx, name: name in {t["function"]["name"] for t in phase.get_tools()},
+            image_resolver=transport.images, model_runner=transport.run,
+            max_validation_request_bytes=14 * 1024 * 1024,
+            skill_knowledge_provider=lambda: getattr(getattr(owner, "_skills", None), "active", {}),
+            conversation_provider=lambda: conversation_history_for_cleanup(
+                getattr(owner, "history", []), getattr(owner, "_cleanup_question", "")),
+            cleanup_observer=transport.cleanup_finished,
+            readonly_evidence_ids=frozenset(getattr(state, "_sub_run_inherited_ids", ())),
+        ),
+    ]

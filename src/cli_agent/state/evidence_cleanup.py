@@ -1,7 +1,8 @@
-"""Tool-free, deterministic consolidation of session evidence.
+"""Product diagnostic/reset helpers and legacy direct cleanup API.
 
-The model proposes a JSON delta. Only trusted local code validates and commits
-the delta; the cleanup answer never enters the coordinator's conversation.
+Managed native phases use EvidenceCapability for consolidation. The old
+direct cleanup helper remains for compatibility with callers/tests of that
+internal API, not as a second cleanup path in the running product.
 """
 from __future__ import annotations
 

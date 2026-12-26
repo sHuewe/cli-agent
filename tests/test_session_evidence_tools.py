@@ -322,13 +322,13 @@ def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
                     "id": "invalid-evidence", "type": "function", "function": {
                         "name": "agent__add_evidence",
                         "arguments": {"id": "note", "type": "observation",
-                                      "statement": "test", "source_refs": ["S900"],
-                                      "plan_step_id": "read"},
+                                      "statement": "test", "source_refs": ["S900"]},
                     },
                 }]}
             return {"role": "assistant", "content": "done"}
 
-    state = EvidenceState()
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    state = ProductEvidenceSession()
     from cli_agent.runtime.debug_trace import DebugTrace
     trace = DebugTrace(tmp_path)
     agent = SimpleNamespace(

@@ -28,8 +28,8 @@ class Plan(_Contract):
 
     @model_validator(mode='after')
     def check_plan(self):
-        from cli_agent.state.evidence_state import EvidenceState
-        EvidenceState._validate_plan(self.model_dump())
+        from cli_agent.state.plan import validate_plan
+        validate_plan(self.model_dump())
         return self
 
 

@@ -12,6 +12,7 @@ from typing import Any
 
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.evidence_tools import EvidenceOperationsMixin, visible_evidence_state
+from cli_agent.state.product_sources import ProductSourceRegistry
 
 EVIDENCE_TOOL_NAME = "agent__update_evidence"
 MAX_EVIDENCES = 64
@@ -152,7 +153,7 @@ class EvidenceError(ValueError):
     """Invalid agent-internal evidence update; model can correct and retry."""
 
 
-class EvidenceState(EvidenceOperationsMixin):
+class EvidenceState(ProductSourceRegistry, EvidenceOperationsMixin):
     def __init__(self) -> None:
         super().__init__()
         self.plan: dict[str, Any] | None = None
@@ -161,58 +162,6 @@ class EvidenceState(EvidenceOperationsMixin):
     @property
     def source_limit(self) -> int:
         return MAX_SOURCE_CALLS
-    def register_result(
-        self,
-        call_id: str | None,
-        *,
-        tool_name: str,
-        artifact_metadata: dict[str, Any] | None = None,
-        sandbox_artifacts: list[dict[str, Any]] | None = None,
-        sandbox_exit_code: int | None = None,
-        content: str | None = None,
-    ) -> str | None:
-        source: dict[str, Any] = {}
-        if artifact_metadata is not None:
-            # Only the result-artifact store's own successful output may supply
-            # this metadata. In particular, never trust a path from raw MCP text.
-            workspace_path = artifact_metadata.get("workspace_path")
-            if isinstance(workspace_path, str):
-                source["workspace_path"] = workspace_path
-            records_path = artifact_metadata.get("records_path")
-            if isinstance(records_path, str) and "workspace_path" in source:
-                source["records_path"] = records_path
-            record_sets = artifact_metadata.get("record_sets")
-            if isinstance(record_sets, list) and "workspace_path" in source:
-                source["record_sets"] = copy.deepcopy(record_sets)
-        if artifact_metadata is not None:
-            for field in ("operation", "export_format"):
-                value = artifact_metadata.get(field)
-                if isinstance(value, str):
-                    source[field] = value[:80]
-            rows = artifact_metadata.get("row_count")
-            if type(rows) is int and rows >= 0:
-                source["row_count"] = rows
-            columns = artifact_metadata.get("columns")
-            if isinstance(columns, list):
-                source["columns"] = [v for v in columns[:24] if isinstance(v, str)]
-        # Separate trusted internal channel: never accept sandbox references from raw MCP metadata.
-        if sandbox_artifacts:
-            source["sandbox_artifacts"] = copy.deepcopy(sandbox_artifacts)
-        if type(sandbox_exit_code) is int:
-            source["sandbox_exit_code"] = sandbox_exit_code
-        ref = self._register_result(call_id, tool_name=tool_name, content=content,
-                                    metadata=source)
-        self._refresh_live_tool_definition()
-        return ref
-    def user_message_for_model(self, content: str, *, current: bool = False, images: list[dict[str, str]] | None = None) -> dict[str, Any]:
-        """Register actual user input; leave stored dialogue and its role intact."""
-        from cli_agent.models.image_input import image_digest, user_message
-        source = {"text": content, "image_digests": [image_digest(part) for part in images]} if images else content
-        ref = self.register_context("user_message", "user_message", source)
-        if current:
-            self.current_user_source_ref = ref
-        return user_message(f"[Quelle {ref}: user_message]\n{content}" if ref is not None else content, images)
-
     def tool_definition(self) -> dict[str, Any]:
         """Expose completed call IDs to the model as bounded schema enums.
 
@@ -268,33 +217,11 @@ class EvidenceState(EvidenceOperationsMixin):
 
     @staticmethod
     def _validate_plan(value: Any) -> dict[str, Any]:
-        if not isinstance(value, dict) or set(value) != {"goal", "steps"}:
-            raise EvidenceError("Plan requires exactly goal and steps.")
-        goal, steps = value["goal"], value["steps"]
-        if not isinstance(goal, str) or not goal.strip() or len(goal) > MAX_PLAN_GOAL_LENGTH:
-            raise EvidenceError("Plan-Ziel fehlt oder ist zu lang.")
-        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_PLAN_STEPS:
-            raise EvidenceError("Plan requires between 1 and 16 steps.")
-        seen: set[str] = set()
-        for step in steps:
-            if not isinstance(step, dict) or set(step) != {
-                "id", "description", "status",
-            }:
-                raise EvidenceError("Plan step requires exactly id, description and status.")
-            step_id, description, status = (
-                step["id"], step["description"], step["status"],
-            )
-            if not isinstance(step_id, str) or not _ID.fullmatch(step_id):
-                raise EvidenceError("Invalid plan step ID.")
-            if step_id in seen:
-                raise EvidenceError("Duplicate plan step ID.")
-            seen.add(step_id)
-            if (not isinstance(description, str) or not description.strip()
-                    or len(description) > MAX_PLAN_DESCRIPTION_LENGTH):
-                raise EvidenceError("Beschreibung des Planschritts fehlt oder ist zu lang.")
-            if not isinstance(status, str) or status not in _PLAN_STATUSES:
-                raise EvidenceError("Invalid plan step status.")
-        return copy.deepcopy(value)
+        from cli_agent.state.plan import validate_plan
+        try:
+            return validate_plan(value)
+        except ValueError as exc:
+            raise EvidenceError(str(exc)) from exc
 
     def update(self, arguments: dict[str, Any], *, call_id: str = "") -> None:
         if not isinstance(arguments, dict):
