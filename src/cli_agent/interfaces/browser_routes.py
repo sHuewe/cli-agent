@@ -118,6 +118,7 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
             return JSONResponse({
                 "session_id": session_id, "lease": lease,
                 "vision_enabled": bool(getattr(session.agent, "vision_enabled", False)),
+                "evidence_enabled": getattr(session.agent, "_evidence_state", None) is not None,
                 **ui["info"], **skill_status_snapshot(session.agent),
                 "initial_messages": session.initial_messages,
                 "history": session.ui_messages,
@@ -310,6 +311,41 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         except ValueError as exc:
             return error(400, str(exc))
 
+    async def ui_evidences(request: Request) -> Response:
+        """Trusted browser-only evidence access, separate from AG-UI state."""
+        import secrets
+
+        if (request.headers.get("x-cli-agent-browser") != "1"
+                or not secrets.compare_digest(
+                    request.headers.get("authorization", ""), "Bearer " + ui["token"])):
+            return error(403, "Browser authentication required.")
+        sid = request.path_params["session_id"]
+        lease = request.headers.get("x-cli-agent-lease")
+
+        def owned_session():
+            if not ui["registry"].is_owner(sid, lease):
+                raise PermissionError
+            return service.sessions[sid]
+
+        try:
+            session = owned_session()
+            if request.method == "GET":
+                snapshot = session.evidence_snapshot()
+            else:
+                async with checked_json(request, max_bytes=16_384) as body:
+                    # Ownership and run status may have changed during body read.
+                    session = owned_session()
+                    snapshot = session.mutate_evidence(request.method, body)
+            return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+        except PermissionError:
+            return error(403, "Session does not belong to this tab.")
+        except KeyError:
+            return error(404, "Session not found.")
+        except RuntimeError as exc:
+            return error(409, str(exc))
+        except ValueError as exc:
+            return error(400, str(exc))
+
     async def ui_system_prompt(request: Request) -> Response:
         """Browser-only, project-opt-in, tab-lease-bound session configuration."""
         import secrets
@@ -412,5 +448,6 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         ("ui_heartbeat", ui_heartbeat),
         ("ui_render", ui_render),
         ("ui_system_prompt", ui_system_prompt),
+        ("ui_evidences", ui_evidences),
         ("ui_command", ui_command),
     )}

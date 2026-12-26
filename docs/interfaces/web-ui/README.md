@@ -31,6 +31,29 @@ do not provide a remote-access or reverse-proxy feature.
 
 See [Browser UI](web-ui-api.md) and [Agent API](../api/README.md).
 
+## Evidences
+
+The **Evidences** button opens the current session's committed findings, with
+their type, validation status and source references (S/C/E). The list refreshes
+every two seconds while open, including during an active run. It is not a view
+of the last LLM request. The source list displays identifiers and source labels,
+not raw tool outputs or attachments.
+
+When the session is idle, users can add, edit or delete findings. Existing IDs
+remain stable on edit; additional source references are optional and must refer
+to registered session snapshots. Without references, the user's assertion is
+registered as a new immutable context source. A manually added or edited finding
+has status `user_provided` rather than `supported`: no LLM validation is invoked.
+The agent may cite it as a user premise, but cannot update, delete or consolidate
+it automatically. Users can change it again or remove it. Historical evidence
+source versions remain immutable. Saved sessions include manual findings;
+resetting history clears them with the rest of the evidence state.
+
+Writes are rejected by the server while a run or approval is pending. The
+read/write API is browser-authenticated and bound to the owning tab's lease,
+outside the AG-UI run protocol. The button is hidden when evidence is disabled
+or when `ui.buttons.show_evidences = false` (presentation only).
+
 
 ## Project-specific browser UI settings
 
@@ -49,6 +72,7 @@ new_session = false
 list_sessions = false
 reset_history = false
 show_working_context = false
+show_evidences = true
 end_session = true
 language_selector = false
 
@@ -144,6 +168,7 @@ Example:
   <div class="header-actions">
     {{ self.button_language_selector() }}
     {{ self.button_show_working_context() }}
+    {{ self.button_show_evidences() }}
     <span>Project controls</span>
     {{ self.button_new_session() }}
     {{ self.button_list_sessions() }}

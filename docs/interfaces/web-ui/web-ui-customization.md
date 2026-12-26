@@ -25,6 +25,7 @@ new_session = true
 list_sessions = true
 reset_history = false
 show_working_context = true
+show_evidences = true
 end_session = true
 language_selector = false
 
@@ -101,6 +102,7 @@ cli_agent/index.html
 │       ├── button_list_sessions
 │       ├── button_reset_history
 │       ├── button_show_working_context
+│       ├── button_show_evidences
 │       └── button_end_session
 ├── chat
 ├── commands
@@ -113,6 +115,7 @@ cli_agent/index.html
 ├── dialogs
 │   ├── sessions_dialog
 │   ├── working_context_dialog
+│   ├── evidences_dialog
 │   └── approval_dialog
 └── footer
 ```
@@ -132,6 +135,7 @@ cli_agent/index.html
 | `button_list_sessions` | List existing sessions |
 | `button_reset_history` | Reset conversation |
 | `button_show_working_context` | Inspect LLM context |
+| `button_show_evidences` | Inspect and edit session evidences |
 | `button_end_session` | End current session |
 | `chat` | Conversation and tool events |
 | `commands` | Local command toolbar |
@@ -144,6 +148,7 @@ cli_agent/index.html
 | `dialogs` | All dialogs |
 | `sessions_dialog` | Session management |
 | `working_context_dialog` | Context inspector |
+| `evidences_dialog` | Live committed findings and manual editor |
 | `approval_dialog` | Tool approval |
 | `footer` | Empty extension point |
 
@@ -168,6 +173,7 @@ Place this in `.cli-agent/ui/custom.html`:
 {% block header_buttons %}
 <div class="header-actions">
   {{ self.button_show_working_context() }}
+  {{ self.button_show_evidences() }}
   <span>Custom actions</span>
   {{ self.button_new_session() }}
   {{ self.button_language_selector() }}
@@ -213,6 +219,8 @@ controls. In particular, keep `session-meta`, `chat`, `composer`,
 `prompt`, `send`, `stop-run`, `commands`, the header controls, all
 command buttons and the dialog elements. The renderer validates
 required IDs, commands, and script tags but cannot verify visual layout.
+The optional Evidence button/dialog can be omitted from older custom templates;
+include the corresponding blocks to enable the new UI.
 
 Template and CSS files are trusted local configuration, not LLM input.
 They are read at UI startup with path/link restrictions and are not exposed

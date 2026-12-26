@@ -157,3 +157,28 @@ history compaction that removes new results before Evidence captures them.
 Use tool failure signaling rather than returning an error as successful
 business data. Provider-hosted native tools that do not yield ordinary
 function-tool return parts need an explicit context adapter.
+
+
+### Trusted user edits
+
+A host can create or replace a human-provided finding between runs without
+calling the model or the grounding validator:
+
+```python
+session.set_user_evidence({
+    "id": "operator-premise",
+    "type": "observation",
+    "statement": "The operator reports that the sensor has been recalibrated.",
+    "source_refs": [],  # optional registered sources, otherwise a user C reference
+}, create=True)
+```
+
+Use `create=False` to replace an existing finding while retaining its ID.
+`session.remove_evidence({"evidence_ids": ["operator-premise"]})` removes it.
+These are trusted host operations, not tools; hosts must enforce user
+authorization and exclusive access to session state. The resulting finding has
+`validation_status=user_provided`, not `supported`. The capability prevents its
+model tools and automatic cleanup from changing or deleting it. A later model
+can cite it as a user premise, but it does not independently establish a fact.
+
+Historical source snapshots remain immutable when a finding is edited.

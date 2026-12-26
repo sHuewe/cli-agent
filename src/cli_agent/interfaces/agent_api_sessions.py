@@ -203,6 +203,53 @@ class AgentSession:
         self.agent.base_system_prompt = self._default_system_prompt if prompt is None else prompt
         self._system_prompt_override = prompt
 
+    def _evidence_writable(self) -> bool:
+        return not (self._busy or self._closed or self._closing or self._pending_frontend
+                    or self._pending_interrupt is not None)
+
+    def evidence_snapshot(self) -> dict[str, Any]:
+        """Small, read-only view of committed findings; no raw tool results or images."""
+        # A delegated sub-run temporarily installs a private local store on
+        # the agent. Show the coordinator's committed findings until promotion.
+        state = getattr(self.agent, "_coordinator_evidence_state", None)
+        if state is None:
+            state = getattr(self.agent, "_evidence_state", None)
+        if state is None:
+            return {"enabled": False, "editable": False, "evidences": [], "sources": []}
+
+        def source_view(source):
+            return {"ref": source.get("source_ref", ""), "kind": source.get("source_kind", "tool"),
+                    "type": source.get("tool_name", ""), "label": source.get("label", "")}
+
+        return {
+            "enabled": True,
+            "editable": self._evidence_writable(),
+            "evidences": [
+                {"id": item["id"], "type": item["type"], "statement": item["statement"],
+                 "validation_status": item.get("validation_status", "not_validated"),
+                 "sources": [source_view(source) for source in item["tool_calls"]]}
+                for item in state.evidences.values()
+            ],
+            "sources": [source_view(source) for source in state.tool_results.values()
+                        if source.get("source_ref")],
+        }
+
+    def mutate_evidence(self, operation: str, body: dict) -> dict[str, Any]:
+        # All checks and the store mutation are synchronous on the worker's
+        # event loop, after the route has read the complete request body.
+        if not self._evidence_writable():
+            raise RuntimeError("Evidence changes are not allowed during a run.")
+        state = getattr(self.agent, "_evidence_state", None)
+        if state is None:
+            raise RuntimeError("Evidence is disabled.")
+        if operation in {"POST", "PATCH"}:
+            state.set_user_evidence(body, create=operation == "POST")
+        elif operation == "DELETE":
+            state.remove_evidence(body)
+        else:
+            raise ValueError("Invalid evidence operation.")
+        return self.evidence_snapshot()
+
     async def start(self) -> None:
         self._task = asyncio.create_task(self._worker())
         try:

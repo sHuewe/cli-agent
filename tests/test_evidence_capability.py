@@ -361,3 +361,90 @@ async def test_default_validator_model_and_rejected_revision():
     await agent.run("Capacity 5")
     assert session.evidences["finding"]["statement"] == "The capacity is 5"
     assert session.evidences["finding"]["validation_status"] == "supported"
+
+
+async def test_user_evidence_is_an_immutable_user_premise_not_validated_by_model():
+    session = EvidenceSession()
+    source = session.register_result("original", tool_name="sensor", content="capacity 5")
+    session.add_evidence({"id": "finding", "type": "observation",
+                          "statement": "Capacity 5", "source_refs": [source]})
+    session.evidences["finding"]["validation_status"] = "supported"
+    session.sync_evidence_sources()
+    old_ref = session.evidence_source_refs["finding"]
+    before = dict(session.context_source_aliases.refs)
+    with pytest.raises(EvidenceInputError):
+        session.set_user_evidence({"id": "finding", "type": "observation",
+                                   "statement": "Changed capacity", "source_refs": ["S99"]}, create=False)
+    assert session.context_source_aliases.refs == before
+    assert session.evidences["finding"]["validation_status"] == "supported"
+    session.set_user_evidence({"id": "finding", "type": "observation",
+                               "statement": "User assumes capacity 9", "source_refs": []}, create=False)
+    manual = session.evidences["finding"]
+    assert manual["validation_status"] == "user_provided"
+    assert manual["tool_calls"][0]["tool_name"] == "user_evidence"
+    assert "User assumes capacity 9" in session.source_payloads[manual["tool_calls"][0]["call_id"]]
+    assert old_ref not in session.active_context_refs
+    session.set_user_evidence({"id": "new", "type": "hypothesis", "statement": "Another premise",
+                               "source_refs": [source]}, create=True)
+    assert session.evidences["new"]["tool_calls"][0]["source_ref"] == source
+
+    def start(messages, _):
+        assert "User assumes capacity 9" in text(messages)
+        assert "user_provided" in text(messages)
+        return ToolCallPart("agent__update_evidence", {"id": "finding", "statement": "Overwrite"}, "overwrite")
+
+    def remove(messages, _):
+        assert "user-provided evidence is read-only" in text(messages)
+        return ToolCallPart("agent__remove_evidence", {"evidence_ids": ["new"]}, "delete")
+
+    def finish(messages, _):
+        assert "user-provided evidence is read-only" in text(messages)
+        return TextPart("done")
+
+    def forbidden(*_args):
+        pytest.fail("No model validation of manual entries or blocked changes.")
+
+    agent = Agent(scripted(start, remove, finish), capabilities=[
+        EvidenceCapability(session=session, validation_enabled=True, validation_model=FunctionModel(forbidden))
+    ])
+    await agent.run("Read human findings")
+    assert session.evidences["finding"] == manual
+    assert "new" in session.evidences
+    assert session.evidence_source_refs["finding"] != old_ref
+
+
+def test_manual_evidence_failed_registration_is_atomic():
+    session = EvidenceSession()
+    # Full finding budget; a new user source must not survive the failed add.
+    for i in range(64):
+        session.set_user_evidence({"id": f"user-{i}", "type": "observation", "statement": "premise",
+                                   "source_refs": []}, create=True)
+    before = (dict(session.tool_results), dict(session.source_payloads),
+              dict(session.context_source_aliases.refs), set(session.active_context_refs))
+    with pytest.raises(EvidenceInputError, match="Evidence limit"):
+        session.set_user_evidence({"id": "overflow", "type": "observation", "statement": "another",
+                                   "source_refs": []}, create=True)
+    assert before == (session.tool_results, session.source_payloads,
+                      session.context_source_aliases.refs, session.active_context_refs)
+
+
+async def test_cleanup_rejects_delta_touching_user_evidence_before_validation():
+    from types import SimpleNamespace
+    state = EvidenceSession()
+    for i in range(3):
+        state.set_user_evidence({"id": f"human-{i}", "type": "observation", "statement": "x" * 1100,
+                                 "source_refs": []}, create=True)
+    observed = []
+
+    async def runner(**kwargs):
+        assert kwargs["phase"] == "cleanup"
+        return {"remove": [], "update": [{"id": "human-0", "statement": "Overwrite"}], "merge": []}
+
+    cap = EvidenceCapability(session=state, validation_enabled=True, model_runner=runner,
+                             cleanup_observer=observed.append)
+    cap._completed_results = 10
+    await cap._maybe_cleanup(SimpleNamespace(model=None), [])
+    assert observed == ["rejected"]
+    assert state.evidences["human-0"]["statement"] == "x" * 1100
+    assert state.evidences["human-0"]["validation_status"] == "user_provided"
+    assert cap._validation_calls == 0

@@ -90,6 +90,7 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `ui.buttons.list_sessions` | boolean or table; `true` | Overrides the user value. Visibility of list sessions; no permission change. |
 | `ui.buttons.reset_history` | boolean or table; `true` | Overrides the user value. Visibility of reset history; no permission change. |
 | `ui.buttons.show_working_context` | boolean or table; `true` | Overrides the user value. Visibility of show working context; no permission change. |
+| `ui.buttons.show_evidences` | boolean or table; `true` | Overrides the user value. Visibility of the Evidence dialog; no permission change. |
 | `ui.buttons.end_session` | boolean or table; `true` | Overrides the user value. Visibility of end session; no permission change. |
 | `ui.buttons.language_selector` | boolean or table; `true` | Overrides the user value. Visibility of language selector; no permission change. |
 | `ui.buttons.commands.tokens` | boolean or table; `true` | Overrides the user value. Visibility of tokens command; no permission change. |

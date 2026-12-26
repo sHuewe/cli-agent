@@ -1470,6 +1470,9 @@
       if (tokenDialog.open) tokenDialog.close();
       sessionId = response.session_id;
       visionEnabled = response.vision_enabled === true;
+      const evidenceButton = document.querySelector("#show-evidences");
+      if (evidenceButton) evidenceButton.hidden =
+        response.evidence_enabled !== true || evidenceButton.dataset.configured !== "true";
       clearImages();
       leaseToken = response.lease;
       aguiMessages = Array.isArray(response.agui_messages)
@@ -1593,6 +1596,189 @@
   contextTabMessages.addEventListener("click", () => setContextTab("messages"));
   contextTabTools.addEventListener("click", () => setContextTab("tools"));
   contextTabContexts.addEventListener("click", () => setContextTab("contexts"));
+
+  // Optional elements keep older custom templates compatible. Evidence is
+  // fetched separately from historical LLM context, even while SSE is active.
+  function initializeEvidenceDialog() {
+    const open = document.querySelector("#show-evidences");
+    const dialog = document.querySelector("#evidences-dialog");
+    if (!open || !dialog) return;
+    const element = id => dialog.querySelector("#" + id);
+    const list = element("evidence-list");
+    const status = element("evidence-status");
+    const error = element("evidence-error");
+    const add = element("evidence-add");
+    const editor = element("evidence-editor");
+    const id = element("evidence-id");
+    const type = element("evidence-type");
+    const statement = element("evidence-statement");
+    const refs = element("evidence-refs");
+    const sourceList = element("evidence-source-list");
+    const save = element("evidence-save");
+    const refresh = element("evidence-refresh");
+    const close = element("evidence-close");
+    const cancel = element("evidence-cancel");
+    if ([list, status, error, add, editor, id, type, statement, refs, sourceList, save,
+         refresh, close, cancel].some(item => !item)) return;
+    let snapshot = null;
+    let pending = false;
+    let editingId = null;
+    let timer = null;
+    let readError = false;
+    const writable = () => Boolean(snapshot?.editable && sessionId && !busy && !pending);
+    const endpoint = () => "/ui/sessions/" + encodeURIComponent(sessionId) + "/evidences";
+    const sourceLabel = source => [source.ref, source.type, source.label].filter(Boolean).join(" · ");
+
+    function controls() {
+      const editable = writable();
+      add.disabled = !editable || !editor.hidden;
+      save.disabled = !editable;
+      id.disabled = !editable || editingId !== null;
+      type.disabled = statement.disabled = refs.disabled = !editable;
+      refresh.disabled = pending;
+      for (const button of list.querySelectorAll("button")) button.disabled = !editable || !editor.hidden;
+      status.textContent = t(!snapshot ? "loading" : !snapshot.enabled ? "evidence.disabled" :
+        snapshot.editable && !busy ? "evidence.editable" : "evidence.readOnly");
+    }
+
+    function startEditor(record = null) {
+      if (!writable()) return;
+      editingId = record ? record.id : null;
+      id.value = record?.id || "";
+      type.value = record?.type || "observation";
+      statement.value = record?.statement || "";
+      // A replacement statement gets a fresh user source if no other
+      // sources were selected; do not silently keep its own old snapshot.
+      refs.value = (record?.sources || []).filter(source =>
+        !(source.type === "user_evidence" && source.label === record.id))
+        .map(source => source.ref).filter(Boolean).join(", ");
+      editor.hidden = false;
+      controls();
+      (record ? statement : id).focus();
+    }
+
+    function render() {
+      list.replaceChildren();
+      sourceList.replaceChildren();
+      if (snapshot) {
+        for (const source of snapshot.sources) {
+          const item = document.createElement("li");
+          item.textContent = sourceLabel(source);
+          sourceList.append(item);
+        }
+        if (!snapshot.evidences.length) list.textContent = t("evidence.empty");
+        for (const record of snapshot.evidences) {
+          const item = document.createElement("article");
+          item.className = "evidence-item";
+          const heading = document.createElement("strong");
+          heading.textContent = record.id;
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = t("evidence." + record.type) + " · " +
+            t("evidence." + record.validation_status);
+          const content = document.createElement("p");
+          content.textContent = record.statement;
+          const sources = document.createElement("div");
+          sources.className = "state-source";
+          sources.textContent = record.sources.map(sourceLabel).join(" | ");
+          const actions = document.createElement("div");
+          actions.className = "dialog-actions";
+          const edit = document.createElement("button");
+          const remove = document.createElement("button");
+          for (const button of [edit, remove]) {
+            button.type = "button";
+            button.className = "secondary";
+          }
+          edit.textContent = t("evidence.edit");
+          remove.textContent = t("evidence.delete");
+          edit.addEventListener("click", () => startEditor(record));
+          remove.addEventListener("click", () => {
+            if (writable() && window.confirm(t("evidence.confirmDelete", {id: record.id}))) {
+              void request("DELETE", {evidence_ids: [record.id]});
+            }
+          });
+          actions.append(edit, remove);
+          item.append(heading, meta, content, sources, actions);
+          list.append(item);
+        }
+      }
+      controls();
+    }
+
+    async function request(method = "GET", body = undefined) {
+      if (!dialog.open || pending || (method !== "GET" && !writable())) return;
+      if (!sessionId) {
+        snapshot = null;
+        render();
+        return;
+      }
+      const sid = sessionId;
+      pending = true;
+      controls();
+      try {
+        const response = await api(endpoint(), method, body);
+        const next = await response.json();
+        if (sid !== sessionId || !dialog.open) return;
+        const changed = JSON.stringify(snapshot) !== JSON.stringify(next);
+        snapshot = next;
+        if (method !== "GET") {
+          editor.hidden = true;
+          editingId = null;
+        }
+        // Avoid losing focus/scroll in the list on unchanged polls.
+        if (changed || method !== "GET") render();
+        if (method !== "GET" || readError) error.hidden = true;
+        readError = false;
+      } catch (failure) {
+        if (sid !== sessionId || !dialog.open) return;
+        // Never call showApiError: a failed read must not clear global busy.
+        error.textContent = String(failure?.message || failure);
+        error.hidden = false;
+        readError = method === "GET";
+        if (readError || failure.status === 409 || failure.status === 403) {
+          snapshot = null;
+          render();
+        }
+      } finally {
+        pending = false;
+        controls();
+      }
+    }
+
+    open.addEventListener("click", () => {
+      if (!sessionId) return;
+      snapshot = null;
+      editingId = null;
+      editor.hidden = true;
+      error.hidden = true;
+      readError = false;
+      render();
+      dialog.showModal();
+      void request();
+      timer = window.setInterval(() => { if (editor.hidden) void request(); }, 2000);
+    });
+    dialog.addEventListener("close", () => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
+    });
+    refresh.addEventListener("click", () => { error.hidden = true; void request(); });
+    close.addEventListener("click", () => dialog.close());
+    cancel.addEventListener("click", () => {
+      editor.hidden = true;
+      editingId = null;
+      controls();
+    });
+    editor.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!writable()) return;
+      void request(editingId === null ? "POST" : "PATCH", {
+        id: id.value, type: type.value, statement: statement.value,
+        source_refs: refs.value.split(",").map(value => value.trim()).filter(Boolean)
+      });
+    });
+    window.addEventListener("cli-agent-language-change", render);
+  }
+  initializeEvidenceDialog();
 
   if (editSystemPrompt && systemPromptDialog) {
     const field = systemPromptDialog.querySelector("#system-prompt-value");
