@@ -1680,8 +1680,10 @@ workingToolsList.children[0].children[2].click();
 assert.deepEqual(sent[0], {type: "tool_toggle", name: "os__write_file", enabled: false});
 console.log("ok");
 '''
-    result = subprocess.run([node, "-e", script], text=True, encoding="utf-8",
-                            capture_output=True, timeout=15)
+    # Both complete locale catalogs and the extracted UI code can exceed
+    # Windows' CreateProcess command-line limit. Stream the test via stdin.
+    result = subprocess.run([node, "--input-type=commonjs", "-"], input=script,
+                            text=True, encoding="utf-8", capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
 
