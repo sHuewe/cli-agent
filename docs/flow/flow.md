@@ -445,8 +445,9 @@ Example `schemas/extract.schema.json`:
 ```
 
 The schema is provided as a formatting requirement in the model system
-prompt and checked against the final JSON. Invalid answers use the existing
-in-context format correction budget; optional `json_restart_attempts` then
+prompt and checked by the native Pydantic AI output validator against the
+final JSON text. Invalid answers use the existing five-attempt in-phase
+format correction budget; optional `json_restart_attempts` then
 starts a fresh attempt if correction is exhausted. Schema validation takes
 place before writing the output file, preventing invalid model responses
 from becoming checkpoints. The same rule applies to each iteration of a

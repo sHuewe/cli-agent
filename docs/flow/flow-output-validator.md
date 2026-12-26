@@ -49,7 +49,13 @@ else:
 Use the foreach item or named JSON inputs for validation against task data.
 Emit exactly one JSON verdict: `{"valid": true}` or
 `{"valid": false, "error": "..."}` (nonempty, at most 4096 characters).
-A rejection asks the same agent to produce a complete corrected answer.
+JSON syntax, schema and the optional script are checked in that order by
+the native Pydantic AI output validator. A rejection triggers a model retry
+inside the same main phase: planning and initial knowledge retrieval are not
+restarted, and the current evidence and tool-call state is retained. The
+script runs only for syntactically valid, schema-conforming candidates.
+Output remains text JSON to preserve arbitrary root types, exact numbers and
+provider compatibility; no output tool or provider-specific JSON mode is required.
 The existing JSON-format restart policy is separate. A nonzero exit,
 timeout, malformed verdict or changed script is an execution error, not
 a rejection: do not retry semantically or delete a checkpoint on that basis.

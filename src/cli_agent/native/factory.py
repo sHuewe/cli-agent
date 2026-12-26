@@ -18,7 +18,7 @@ class AgentFactory:
         tools: list[Any] | None = None,
         deps_type: type = object,
         toolsets: list[Any] | None = None,
-        retries: int | None = None,
+        retries: int | dict[str, int] | None = None,
         capabilities: list[Any] | None = None,
         end_strategy: Any = "graceful",
         max_tool_concurrency: int | None = None,

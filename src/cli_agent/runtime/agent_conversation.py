@@ -329,6 +329,11 @@ class ConversationMixin:
         from cli_agent.models.json_contract import json_contract_error
         if last_error is None and getattr(self, "output_schema", None) is not None:
             last_error = json_contract_error(answer, self.output_schema)
+        contract = getattr(self, "_flow_output_contract", None)
+        if contract is not None and last_error is not None:
+            # The native graph owns retries. A terminal product fallback must
+            # never start a second graph or bypass the configured contract.
+            raise ValueError(f"Das Modell hat auch nach {MAX_RESPONSE_FORMAT_REPAIRS} Korrekturversuchen kein valid JSON: {last_error}")
         repairs = getattr(self, "_agui_pending_json_repairs", 0)
         while last_error is not None and repairs < MAX_RESPONSE_FORMAT_REPAIRS:
             repairs += 1
