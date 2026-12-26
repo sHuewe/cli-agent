@@ -143,6 +143,9 @@ class EvidenceProductBridge(AbstractCapability):
     async def before_model_request(self, ctx, request_context):
         if self.override:
             return request_context
+        # Before canonical history and the evidence projection are rebuilt,
+        # when all previous model/tool/validation/sub-run effects have settled.
+        await self.phase.pause_before_main_request()
         await self.phase.prepare_main_prompt()
         messages = native_messages(self.phase.messages, trusted_tool_results=True,
                                    evidence_state=self.phase.agent._evidence_state)

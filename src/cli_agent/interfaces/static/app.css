@@ -376,9 +376,12 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, summary:focu
   width: 10px;
   height: 10px;
   border-radius: 2px;
-  background: currentColor;
+  background: linear-gradient(to right, currentColor 0 35%, transparent 35% 65%, currentColor 65%);
   flex: 0 0 auto;
 }
+.paused-run-actions { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; gap: 5px; }
+.paused-run-actions[hidden] { display: none; }
+.paused-run-actions button { flex: 1; }
 dialog {
   background: var(--ui-panel, #fff);
   color: var(--ui-text, #17243b);

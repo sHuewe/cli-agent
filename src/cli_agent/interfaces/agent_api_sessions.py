@@ -91,6 +91,7 @@ class AgentRun:
     require_listener: bool = False
     agui: bool = False
     resume_approval: tuple[str, str] | None = None
+    resume_pause: bool | None = None
     frontend_results: list[dict[str, Any]] | None = None
     subscriber_ready: asyncio.Event = field(default_factory=asyncio.Event)
     cancel_requested: bool = False
@@ -143,6 +144,8 @@ class AgentSession:
         self.agui_state: Any = {}
         self.agui_context: list[dict[str, Any]] = []
         self._pending_interrupt: dict[str, Any] | None = None
+        self._pause_requested = False
+        self._pause_gate: asyncio.Event | None = None
         self._pending_frontend: tuple[Any, ...] | None = None
         self.published_artifacts: dict[str, dict[str, str]] = {}
         self._published_tool_calls: dict[str, str] = {}
@@ -203,9 +206,16 @@ class AgentSession:
         self.agent.base_system_prompt = self._default_system_prompt if prompt is None else prompt
         self._system_prompt_override = prompt
 
+    def _manually_paused(self) -> bool:
+        run = self._run
+        return bool(self._busy and run is not None and run.status == "interrupted"
+                    and not run.cancel_requested and self._pause_gate is not None
+                    and self._pending_interrupt is not None
+                    and self._pending_interrupt.get("reason") == "user_pause")
+
     def _evidence_writable(self) -> bool:
-        return not (self._busy or self._closed or self._closing or self._pending_frontend
-                    or self._pending_interrupt is not None)
+        return (not (self._closed or self._closing or self._pending_frontend)
+                and (self._manually_paused() or (not self._busy and self._pending_interrupt is None)))
 
     def evidence_snapshot(self) -> dict[str, Any]:
         """Small, read-only view of committed findings; no raw tool results or images."""
@@ -242,12 +252,19 @@ class AgentSession:
         state = getattr(self.agent, "_evidence_state", None)
         if state is None:
             raise RuntimeError("Evidence is disabled.")
+        paused = self._manually_paused()
+        before = state.evidences
         if operation in {"POST", "PATCH"}:
-            state.set_user_evidence(body, create=operation == "POST")
+            if paused:
+                state.set_user_evidence_at_checkpoint(body, create=operation == "POST")
+            else:
+                state.set_user_evidence(body, create=operation == "POST")
         elif operation == "DELETE":
             state.remove_evidence(body)
         else:
             raise ValueError("Invalid evidence operation.")
+        if paused:
+            state.release_changed_evidence_sources(before)
         return self.evidence_snapshot()
 
     async def start(self) -> None:
@@ -264,6 +281,7 @@ class AgentSession:
             agent = self._factory(self)
             async with agent:
                 self.agent = agent
+                agent._run_pause_checkpoint = self.pause_checkpoint
                 self._default_system_prompt = getattr(agent, "base_system_prompt", None)
                 if not self._startup_ready.done():
                     self._startup_ready.set_result(None)
@@ -277,6 +295,7 @@ class AgentSession:
                         return
                     if run.cancel_requested:
                         self._finish_cancelled(run)
+                        self._pause_requested = False
                         self._busy = False
                         continue
                     run.status = "running"
@@ -439,6 +458,8 @@ class AgentSession:
                     finally:
                         self._busy = False
                         self._pending_interrupt = None
+                        self._pause_requested = False
+                        self._pause_gate = None
                         self._opened_tool_calls.clear()
                         self._interrupt_tool_ids.clear()
                         run.changed.set()
@@ -567,6 +588,47 @@ class AgentSession:
             })
         else:
             run.emit({"type": "RUN_ERROR", "message": "Agentenlauf abgebrochen."})
+
+    def request_pause(self, *, thread_id: str, run_id: str) -> None:
+        """Request a cooperative stop at the next safe main request boundary."""
+        run = self._run
+        if (self._closed or self._closing or not self._busy or run is None
+                or not run.agui or run.thread_id != thread_id or run.id != run_id
+                or run.status not in {"queued", "running"} or run.cancel_requested):
+            raise RuntimeError("No matching active AG-UI run to pause.")
+        self._pause_requested = True
+
+    async def pause_checkpoint(self) -> None:
+        """Called only by the owning worker, before projecting the next main request."""
+        run = self._run
+        if (not self._pause_requested or run is None or run.status != "running"
+                or run.cancel_requested or self._pending_interrupt is not None
+                or self._opened_tool_calls):
+            return
+        self._pause_requested = False
+        interrupt = {
+            "id": uuid.uuid4().hex,
+            "reason": "user_pause",
+            "message": "Run paused by the user. Resume or end the run.",
+            "responseSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        }
+        gate = asyncio.Event()
+        self._pause_gate = gate
+        self._pending_interrupt = interrupt
+        run.status = "interrupted"
+        run.emit({"type": "RUN_FINISHED", "threadId": run.thread_id, "runId": run.id,
+                  "outcome": {"type": "interrupt", "interrupts": [interrupt]}})
+        try:
+            await gate.wait()
+            resumed = self._run
+            if resumed is None or resumed.resume_pause is None:
+                raise RuntimeError("Pause resume was not reserved.")
+            await self._await_run_subscriber(resumed)
+            if not resumed.resume_pause or resumed.cancel_requested:
+                resumed.cancel_requested = True
+                raise asyncio.CancelledError
+        finally:
+            self._pause_gate = None
 
     def cancel_run(self, *, thread_id: str, run_id: str) -> None:
         """Cancel only the currently active run, never the session itself.
@@ -771,7 +833,7 @@ class AgentSession:
 
     def resume_agui(self, *, thread_id: str, run_id: str,
                     response: dict[str, Any]) -> AgentRun:
-        """Reserve the next segment; approval is not applied until SSE attaches."""
+        """Reserve the next segment; do not resume effects until SSE attaches."""
         pending = self._pending_interrupt
         if not self._busy or pending is None or self._run is None:
             raise RuntimeError("Kein fortsetzbarer Interrupt vorhanden.")
@@ -779,7 +841,21 @@ class AgentSession:
             raise RuntimeError("The previous run is not interrupted.")
         if response.get("interruptId") != pending["id"]:
             raise ValueError("Interrupt ID does not match.")
-        if response.get("status") == "resolved":
+        manual_pause = pending.get("reason") == "user_pause"
+        resume_pause = None
+        decision = None
+        if manual_pause:
+            if self._pause_gate is None or self._run.cancel_requested:
+                raise RuntimeError("The paused run is no longer resumable.")
+            if response.get("status") == "resolved":
+                if response.get("payload", {}) != {}:
+                    raise ValueError("A pause resume accepts only an empty payload.")
+                resume_pause = True
+            elif response.get("status") == "cancelled":
+                resume_pause = False
+            else:
+                raise ValueError("Invalid resume status.")
+        elif response.get("status") == "resolved":
             payload = response.get("payload")
             if not isinstance(payload, dict) or type(payload.get("approved")) is not bool:
                 raise ValueError("A boolean approved field is required.")
@@ -796,7 +872,8 @@ class AgentSession:
             max_events=self._replay_capacity(), agui=True,
             require_listener=True,
             status="running",
-            resume_approval=(pending["id"], decision),
+            resume_approval=(pending["id"], decision) if not manual_pause else None,
+            resume_pause=resume_pause,
         )
         if run_id in self._agui_seen_run_ids:
             raise ValueError("runId wurde bereits verwendet.")
@@ -805,6 +882,8 @@ class AgentSession:
         next_run.emit({"type": "RUN_STARTED", "threadId": thread_id,
                        "runId": run_id, "protocolVersion": "1.0"})
         self._pending_interrupt = None
+        if manual_pause:
+            self._pause_gate.set()
         return next_run
 
     async def close(self) -> None:

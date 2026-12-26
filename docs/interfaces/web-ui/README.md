@@ -39,7 +39,7 @@ every two seconds while open, including during an active run. It is not a view
 of the last LLM request. The source list displays identifiers and source labels,
 not raw tool outputs or attachments.
 
-When the session is idle, users can add, edit or delete findings. Existing IDs
+When the session is idle or manually paused, users can add, edit or delete findings. Existing IDs
 remain stable on edit; additional source references are optional and must refer
 to registered session snapshots. Without references, the user's assertion is
 registered as a new immutable context source. A manually added or edited finding
@@ -49,8 +49,16 @@ it automatically. Users can change it again or remove it. Historical evidence
 source versions remain immutable. Saved sessions include manual findings;
 resetting history clears them with the rest of the evidence state.
 
-Writes are rejected by the server while a run or approval is pending. The
-read/write API is browser-authenticated and bound to the owning tab's lease,
+During an active run the composer offers **Pause**. The request is cooperative:
+the current model request, tool batch, evidence validation and preparation
+phases finish before the next safe main-model request boundary. If the run
+finishes first, it completes normally. Once paused, the composer offers
+**Resume** and **End run**. Resume keeps the same agent turn and includes
+the updated findings in the next model prompt; End run does not undo
+completed tool effects. Reloading the tab restores the paused controls.
+Writes remain rejected during execution, pending approvals and frontend
+tool handoffs; only a confirmed manual interruption permits editing.
+The read/write API is browser-authenticated and bound to the owning tab's lease,
 outside the AG-UI run protocol. The button is hidden when evidence is disabled
 or when `ui.buttons.show_evidences = false` (presentation only).
 

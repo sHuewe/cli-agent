@@ -125,7 +125,7 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             async with checked_json(request, max_bytes=MAX_IMAGE_REQUEST_BYTES if getattr(service, "vision_enabled", False) else MAX_JSON_BYTES) as body:
                 # Application-specific control envelope on the existing AG-UI
                 # URL. Normal RunAgentInput POSTs remain strictly AG-UI 1.0.
-                if body.get("action") == "cancel":
+                if body.get("action") in ("cancel", "pause"):
                     if (
                         set(body) != {"action", "threadId", "runId"}
                         or not all(
@@ -134,8 +134,9 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                             for key in ("threadId", "runId")
                         )
                     ):
-                        return error(400, "Invalid cancel request.")
+                        return error(400, "Invalid cancel request." if body.get("action") == "cancel" else "Invalid pause request.")
                     thread_id, run_id = body["threadId"], body["runId"]
+                    action = body["action"]
                     browser_cancel = (
                         ui is not None
                         and request.headers.get("x-cli-agent-browser") == "1"
@@ -154,10 +155,13 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                     if target is None:
                         return error(404, "AG-UI thread not found.")
                     try:
-                        target.cancel_run(thread_id=thread_id, run_id=run_id)
+                        if action == "pause":
+                            target.request_pause(thread_id=thread_id, run_id=run_id)
+                        else:
+                            target.cancel_run(thread_id=thread_id, run_id=run_id)
                     except RuntimeError as exc:
                         return error(409, str(exc))
-                    return JSONResponse({"status": "cancelling"}, status_code=202)
+                    return JSONResponse({"status": "pausing" if action == "pause" else "cancelling"}, status_code=202)
                 incoming = parse_run_input(body)
         except ValueError as exc:
             return error(400, str(exc))

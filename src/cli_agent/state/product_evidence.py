@@ -46,6 +46,25 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
             for source in record["tool_calls"]:
                 self.expire_artifact_source(source)
 
+    def set_user_evidence_at_checkpoint(self, args, *, create):
+        """Exclusive product worker is suspended at a main request boundary.
+
+        The trusted session controller, not an LLM tool, authorizes this path.
+        Do not clear the native capability's active/concurrency guard.
+        """
+        self._set_user_evidence(args, create=create)
+
+    def release_changed_evidence_sources(self, before):
+        # A manual edit/delete may invalidate a previous compaction decision.
+        # Re-expose original tool results unless another unchanged record cites
+        # them. Keep unrelated rejection compaction and immutable source IDs.
+        unchanged = {source["call_id"] for key, entry in self.evidences.items()
+                     if entry == before.get(key) for source in entry["tool_calls"]}
+        changed = {source["call_id"] for key, entry in before.items()
+                   if entry != self.evidences.get(key) for source in entry["tool_calls"]
+                   if source.get("source_kind", "tool") == "tool"}
+        self.compacted.difference_update(changed - unchanged)
+
     def model_snapshot(self):
         snapshot = super().model_snapshot()
         if self.plan is not None:

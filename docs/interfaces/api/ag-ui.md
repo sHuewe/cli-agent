@@ -92,6 +92,28 @@ MCP connections and the running agent coroutine remain on their original
 worker task across interrupt/resume. A disconnected UI cannot make a tool
 execute merely by leaving a stale approval in memory.
 
+## Cooperative manual interruption
+
+The cli-agent-specific control request (not a standard AG-UI input) is
+`POST /ag-ui` with `{"action":"pause","threadId":"…","runId":"…"}` and
+the usual authentication/thread ownership. HTTP 202 acknowledges the request,
+not a completed pause. At the next safe main-model request boundary following
+completed tool effects, the SSE segment ends with standard
+`RUN_FINISHED`, outcome `interrupt`, reason `user_pause`, a unique
+interrupt ID and an empty-object response schema (no tool call ID).
+An already finishing run may complete normally. Active model requests,
+preparation phases and tools are not preempted.
+
+Resume with a new run ID on the same thread, unchanged history, and
+`"resume":[{"interruptId":"…","status":"resolved","payload":{}}]`.
+To end the paused run, send `"status":"cancelled"` instead, without a
+payload. The original worker resumes or ends only once the new SSE stream
+attaches; no new model turn is started. The existing immediate
+`action:"cancel"` control remains available to API clients.
+Manual pauses are distinct from approval interrupts: the browser's
+lease-bound Evidence API permits edits only while manually paused, not
+during approval waits or ordinary execution.
+
 ## Discoverable capabilities
 
 `GET /ag-ui/capabilities` returns AG-UI's standardized

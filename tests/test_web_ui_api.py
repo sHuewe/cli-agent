@@ -304,7 +304,7 @@ def test_browser_rendering_failures_fall_back_to_plain_text():
 def test_local_exit_and_quit_are_not_sent_to_agent():
     from cli_agent.interfaces.web_ui_api import API_APP_JS
 
-    dispatch = API_APP_JS.split("async function dispatchAction(msg)", 1)[1]
+    dispatch = API_APP_JS.split('if (msg.type === "message") {', 1)[1]
     assert '["exit", "quit"].includes(msg.content.trim().toLowerCase())' in dispatch
     assert dispatch.index('await deleteUnusedSession(sessionId);') < dispatch.index(
         'api("/ag-ui", "POST", input)'
@@ -991,6 +991,7 @@ let sessionId = "session-1";
 let aguiMessages = [];
 let runId = null;
 let busy = true;
+let pausedInterruptId = null;
 let attempts = 0;
 let closed = 0;
 const buttons = [{disabled: false}, {disabled: false}];
@@ -1503,6 +1504,7 @@ const window = {setInterval: cb => (callback = cb, 13), clearInterval: id => {
 }, addEventListener() {}, confirm: () => true};
 const t = key => key;
 let busy = true;
+let pausedInterruptId = null;
 let sessionId = "owner";
 const calls = [];
 const record = {id: "finding", type: "observation", statement: "<img onerror=alert(1)>",
@@ -1526,7 +1528,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   snapshot = {...snapshot, evidences: [record, {...record, id: "live"}]};
   callback(); await tick();
   assert.equal(list.children.length, 2);
-  busy = false; snapshot = {...snapshot, editable: true};
+  pausedInterruptId = "pause-id"; snapshot = {...snapshot, editable: true};
   callback(); await tick();
   assert.equal(element("#evidence-add").disabled, false);
   list.querySelectorAll("button")[0].events.click();
