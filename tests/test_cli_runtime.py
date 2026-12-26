@@ -160,7 +160,7 @@ def test_inspection_rejects_built_in_mcp_tools_before_starting_agent(tmp_path) -
         asyncio.run(
             cli_module._inspect_mcp_tool(
                 server=server,
-                tool_name="read_file",
+                tool_name="os__read_text_file",
                 workspace=tmp_path,
                 config_file=tmp_path / "config.toml",
                 admin_config=AdminConfig(),

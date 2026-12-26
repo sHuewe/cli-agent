@@ -26,10 +26,8 @@ class LoopAgent:
         self.dumps = []
         self.discarded = []
 
-    def _dump_context(self, messages, *, phase):
-        return None
 
-    def _dump_value(self, filename, value):
+    def _trace_diagnostic(self, filename, value):
         self.dumps.append((filename, value))
 
     def _discard_rejected_tool_call(self, messages, assistant_message, tool_call, tool_message):
@@ -411,14 +409,14 @@ def test_model_usage_diagnostics_marks_missing_usage_unknown(caplog):
 
 
 def test_request_tool_limit_trims_batch_and_finalizes(monkeypatch):
-    from cli_agent.runtime import agent_loop
+    from cli_agent.runtime import agent_loop, product_phase
     seen = []
 
     async def dispatch(agent, *, tool_calls, calls, **kwargs):
         seen.extend(c["function"]["name"] for c in tool_calls)
         return calls + len(tool_calls), False
 
-    monkeypatch.setattr(agent_loop, "process_tool_calls", dispatch)
+    monkeypatch.setattr(product_phase, "process_tool_calls", dispatch)
     tool = {"type": "function", "function": {"name": "os_read_file"}}
     call = lambda n: {"id": str(n), "type": "function", "function": {"name": "os_read_file", "arguments": {}}}
     agent = LoopAgent([
@@ -442,7 +440,7 @@ def test_zero_request_tool_limit_hides_all_tools():
 
 
 def test_additional_knowledge_limit_hides_only_reentry(monkeypatch):
-    from cli_agent.runtime import agent_loop
+    from cli_agent.runtime import agent_loop, product_phase
     name = "knowledge_reentry__request_additional_knowledge"
     reentry = {"function": {"name": name}}
     other = {"function": {"name": "os_analyze_image"}}
@@ -451,7 +449,7 @@ def test_additional_knowledge_limit_hides_only_reentry(monkeypatch):
         agent._knowledge_reentry_calls += 1
         return calls + len(tool_calls), False
 
-    monkeypatch.setattr(agent_loop, "process_tool_calls", dispatch)
+    monkeypatch.setattr(product_phase, "process_tool_calls", dispatch)
     agent = LoopAgent([
         {"role": "assistant", "tool_calls": [{"id": "k", "function": {"name": name, "arguments": {}}}]},
         {"role": "assistant", "content": "answer"},

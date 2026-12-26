@@ -12,7 +12,7 @@ from cli_agent.security.mcp_limits import (
     MCP_TOOL_CALL_TIMEOUT_SECONDS, await_mcp_operation,
     enforce_mcp_tool_result_limit,
 )
-from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments
+from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments_async
 
 
 def _result_text(result: Any) -> str:
@@ -86,7 +86,7 @@ async def execute_direct_tool(runtime: Any, name: str, supplied: Any) -> DirectM
 
     call_id = uuid.uuid4().hex
     trace_event(runtime, "tool.requested", phase="sdk.direct", tool=name, call_id=call_id, arguments=args)
-    validation_error = validate_mcp_tool_arguments(
+    validation_error = await validate_mcp_tool_arguments_async(
         tool_name=name, schema=schema, arguments=args,
     )
     if validation_error is not None:

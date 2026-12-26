@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from cli_agent.security.tool_arguments import parse_tool_arguments
+
 import cli_agent.runtime.agent_tool_calls as agent_tool_calls_module
 from cli_agent.context.agent_knowledge import _KnowledgeRunState
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
@@ -31,7 +33,6 @@ class ToolAgent:
         self.approval = approval
         self.schemas = schemas or {}
         self.approvals: list[tuple[str, dict]] = []
-        self.dumps = []
         self.compressions = []
 
     def _append_tool_error(self, messages, tool_call, tool_name, message):
@@ -61,8 +62,6 @@ class ToolAgent:
         self.compressions.append(kwargs)
         return "compressed"
 
-    def _dump_context(self, messages, *, phase):
-        self.dumps.append((phase, list(messages)))
 
 
 def _tool_call(name: str, arguments, *, call_id: str = "call-1") -> dict:
@@ -117,6 +116,29 @@ def test_non_object_json_arguments_are_rejected() -> None:
     assert transient
     assert "JSON object" in messages[-1]["content"]
 
+
+
+@pytest.mark.parametrize("raw", [
+    None, False, 0, [], "", " ", "null", "false", "0", "[]", '""',
+    '{"x":', '{"x": NaN}', '{"x": 1, "x": 2}',
+])
+def test_invalid_argument_envelope_never_reaches_noarg_tool(raw) -> None:
+    agent = ToolAgent(approval=True)
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    call = _tool_call("external__run", raw)
+    (_, _), messages, transient = _run(
+        agent=agent, tool_calls=[call], routes={"external__run": (session, "run", config)},
+    )
+    assert session.calls == []
+    assert agent.approvals == []
+    assert transient
+    assert "JSON" in messages[-1]["content"]
+
+
+@pytest.mark.parametrize("raw", [{}, "{}", '{"nested": [true, null, 0]}'])
+def test_valid_object_arguments_are_accepted(raw):
+    assert isinstance(parse_tool_arguments(raw), dict)
 
 def test_disabled_server_tool_is_rejected() -> None:
     agent = ToolAgent()
@@ -443,10 +465,12 @@ def test_configured_mcp_tool_timeout_includes_reentry(name, native, server_name)
 
 @pytest.mark.parametrize("found_content", [False, True])
 def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_content):
-    from unittest.mock import Mock
+    from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.native.tool_results import take_trusted_tool_result
 
     agent = ToolAgent()
-    agent._evidence_state = SimpleNamespace(register_result=Mock(return_value="S1"))
+    state = agent._evidence_state = EvidenceSession()
     name = "knowledge_reentry__request_additional_knowledge"
     payload = {"status": "incomplete", "knowledge": {
         "found_content": found_content, "retrieval_incomplete": True,
@@ -460,11 +484,17 @@ def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_co
     _, messages, _ = _run(agent=agent, tool_calls=[_tool_call(name, {"question": "Focused question?"})],
                          routes=routes)
     assert "tool_budget" in messages[-1]["content"]
+    assert not state.tool_results  # effect dispatcher never issues S aliases
+    capability = EvidenceCapability(session=state, registered_sources=True,
+                                    trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
+    projected = product_messages(asyncio.run(capability.project_registered_request(
+        SimpleNamespace(run_id="main", model=None), native_messages(messages, trusted_tool_results=True))))
     if found_content:
-        agent._evidence_state.register_result.assert_called_once()
-        assert "Original source" in messages[-1]["content"]
+        assert state.tool_results["call-1"]["source_ref"] == "S1"
+        assert "Original source" in state.source_payloads["call-1"]
+        assert '"source_ref": "S1"' in projected[-1]["content"]
     else:
-        agent._evidence_state.register_result.assert_not_called()
+        assert not state.tool_results
 
 
 def test_effective_tool_allowlist_blocks_execution_before_approval():
@@ -539,3 +569,102 @@ def test_adversarial_schema_and_disabled_server_reject_before_approval(capsys):
     records = [json.loads(line) for line in output.splitlines()
                if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
     assert [r["outcome"] for r in records] == ["schema_rejected", "disabled", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_schema_validation_never_approves_or_dispatches(monkeypatch):
+    from cli_agent.security import mcp_schema_guard
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def hold_validation(**kwargs):
+        entered.set()
+        try:
+            assert release.wait(5)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(mcp_schema_guard, "validate_mcp_tool_arguments", hold_validation)
+    agent = ToolAgent()
+    session = FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    calls = [_tool_call("external__read", {})]
+    assistant = {"role": "assistant", "content": "", "tool_calls": calls}
+    task = asyncio.create_task(process_tool_calls(
+        agent,
+        assistant_message=assistant, messages=[assistant], tool_calls=calls,
+        routes={"external__read": (session, "read", config)},
+        enabled_server_names={"external"}, max_tool_calls=10,
+        phase="main", knowledge_state=None, max_concept_reads=None, calls=0,
+        knowledge_selection_only_mode=False, transient_rejections=[],
+    ))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert agent.approvals == [] and session.calls == []
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        async with asyncio.timeout(3):
+            while not finished.is_set():
+                await asyncio.sleep(.01)
+    assert agent.approvals == [] and session.calls == []
+
+
+@pytest.mark.parametrize("mode", ["compressed", "metadata", "failed"])
+def test_native_evidence_capture_preserves_authorized_snapshot(tmp_path, mode):
+    from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.native.tool_results import take_trusted_tool_result
+    from cli_agent.security.mcp_result_artifacts import (
+        McpResultArtifacts, ONLY_METADATA_TO_LLM_KEY, METADATA_FOR_LLM_KEY,
+    )
+
+    agent = ToolAgent()
+    state = agent._evidence_state = EvidenceSession()
+    agent.workspace_access = "read"
+    agent._result_artifacts = McpResultArtifacts(tmp_path, ())
+    secret = "original-not-in-projection-" * 10
+    result = SimpleNamespace(content=[SimpleNamespace(text=secret)], isError=mode == "failed")
+    if mode == "metadata":
+        result.meta = {ONLY_METADATA_TO_LLM_KEY: True, METADATA_FOR_LLM_KEY: {"summary": "allowed metadata"}}
+    config = McpServerConfig(name="server", command="unused", built_in=True,
+                             compress_result=True, compress_min_chars=1)
+    name = "server__read"
+    _, messages, _ = _run(agent=agent, tool_calls=[_tool_call(name, {})],
+                         routes={name: (FakeSession(result), "read", config)})
+    assert not state.tool_results
+    native = native_messages(messages, trusted_tool_results=True)
+    cap = EvidenceCapability(session=state, registered_sources=True,
+                             trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
+    projected = product_messages(asyncio.run(cap.project_registered_request(
+        SimpleNamespace(run_id="main", model=None), native)))
+    if mode == "failed":
+        assert native[-1].parts[0].outcome == "failed"
+        assert not state.tool_results
+        assert not state.source_payloads
+    else:
+        assert state.tool_results["call-1"]["source_ref"] == "S1"
+        assert "S1" in projected[-1]["content"]
+        assert secret not in messages[-1]["content"]
+        if mode == "compressed":
+            assert state.source_payloads["call-1"] == secret
+            assert messages[-1]["content"] == "compressed"
+        else:
+            assert secret not in state.source_payloads["call-1"]
+            assert "allowed metadata" in state.source_payloads["call-1"]
+            assert "workspace_path" in state.tool_results["call-1"]
+        from cli_agent.evidence.validation import build_validation_payload
+        state.add_evidence({"id": "result", "type": "observation",
+                            "statement": "A result was received.", "source_refs": ["S1"]})
+        _, _, sources, _ = build_validation_payload(state, state.evidences["result"])
+        assert sources[0]["content"] == state.source_payloads["call-1"]
+        assert (secret in sources[0]["content"]) is (mode == "compressed")

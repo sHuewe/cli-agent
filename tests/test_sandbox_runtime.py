@@ -386,12 +386,26 @@ async def test_start_failure_still_cleans_container():
 
 
 @pytest.mark.asyncio
-async def test_real_docker_when_operator_supplies_local_image():
+async def test_real_docker_when_operator_supplies_local_image(tmp_path, monkeypatch):
     image = os.environ.get("CLI_AGENT_SANDBOX_TEST_IMAGE")
     if not image:
         pytest.skip("Explicit local Docker image ID required")
     runtime = RuntimeConfig("integration", image)
-    code = b"""import os, pathlib, socket
+    sentinel = tmp_path / "host-only.txt"
+    sentinel.write_text("HOST-ONLY-SANDBOX-CONTRACT", encoding="utf-8")
+    monkeypatch.setenv("CLI_AGENT_SANDBOX_HOST_SECRET", "HOST-ONLY-SANDBOX-CONTRACT")
+    # Pass only the path, not its contents, to probe actual host isolation.
+    code = (f"host_path = {str(sentinel)!r}\n".encode() + b"""import errno, os, pathlib, socket
+assert not pathlib.Path(host_path).exists()
+assert 'CLI_AGENT_SANDBOX_HOST_SECRET' not in os.environ
+assert set(os.listdir('/sys/class/net')) == {'lo'}
+assert os.statvfs('/').f_flag & os.ST_RDONLY
+try:
+    pathlib.Path('/sandbox-root-write-probe').write_text('must fail')
+except OSError as exc:
+    assert exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM)
+else:
+    raise AssertionError('root filesystem unexpectedly writable')
 assert os.getuid() == 65532
 assert not pathlib.Path('/var/run/docker.sock').exists()
 try:
@@ -405,9 +419,18 @@ assert (pathlib.Path('/work/input') / ('a' * 101 + '.txt')).read_bytes() == b'lo
 assert (pathlib.Path('/work/skill') / ('b' * 128) / 'asset.bin').read_bytes() == b'long-directory'
 pathlib.Path('/output/result.bin').write_bytes(b'\\x01\\xff')
 print('sandbox-ok')
-"""
+""")
     distro = os.environ.get("CLI_AGENT_SANDBOX_TEST_WSL_DISTRO")
-    backend = DockerBackend(
+    class ObservedDockerBackend(DockerBackend):
+        created_name = None
+
+        async def command(self, *args, **kwargs):
+            result = await super().command(*args, **kwargs)
+            if args[0] == "create" and result.code == 0:
+                self.created_name = args[args.index("--name") + 1]
+            return result
+
+    backend = ObservedDockerBackend(
         os.environ.get("CLI_AGENT_SANDBOX_TEST_DOCKER_EXECUTABLE"),
         backend="docker-wsl" if distro else "docker",
         wsl_distribution=distro,
@@ -419,6 +442,12 @@ print('sandbox-ok')
     assert result.exit_code == 0, result.stderr
     assert result.stdout.strip() == "sandbox-ok"
     assert result.files == {"result.bin": b"\x01\xff"}
+    assert sentinel.read_text(encoding="utf-8") == "HOST-ONLY-SANDBOX-CONTRACT"
+    assert backend.created_name
+    after = await backend.command("ps", "-a", "--filter", f"name={backend.created_name}",
+                                  "--format", "{{.Names}}")
+    assert after.code == 0
+    assert not after.stdout.strip()
 
 
 
@@ -473,4 +502,48 @@ async def test_invalid_sandbox_command_never_reaches_docker(argv):
     backend = FakeBackend()
     with pytest.raises(SandboxError, match="Invalid sandbox command"):
         await SandboxRuntime(backend).execute(config(), argv, {})
+    assert backend.calls == []
+
+
+def test_sandbox_entry_budget_counts_unique_parent_directories(monkeypatch):
+    from cli_agent.sandbox import runtime
+
+    monkeypatch.setattr(runtime, "MAX_FILES", 4)
+    # Two files plus two shared parents exactly consume the budget.
+    files = {"a/b/first": b"", "a/b/second": b""}
+    assert unpack_outputs(pack_inputs(files)) == files
+
+    # Even empty files can exceed the entry budget through their parents.
+    with pytest.raises(SandboxError, match="entry quota"):
+        pack_inputs({"a/b/c/d/file": b""})
+
+
+def test_sandbox_path_depth_is_bounded():
+    from cli_agent.sandbox.runtime import MAX_PATH_DEPTH
+
+    name = "/".join(["a"] * MAX_PATH_DEPTH)
+    assert safe_relative_path(name) == name
+    with pytest.raises(SandboxError, match="Invalid sandbox file path"):
+        pack_inputs({name + "/file": b""})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quota", ["entries", "headers", "padding"])
+async def test_invalid_archive_fails_before_docker_command(monkeypatch, quota):
+    from cli_agent.sandbox import runtime
+
+    # Long names force the GNU long-name record in addition to the file header.
+    files = {"root/" + "a" * 128: b""}
+    expected = len(pack_inputs(files))
+    if quota == "entries":
+        monkeypatch.setattr(runtime, "MAX_FILES", 1)
+    elif quota == "headers":
+        monkeypatch.setattr(runtime, "MAX_ARCHIVE_BYTES", 1024)
+    else:
+        monkeypatch.setattr(runtime, "MAX_ARCHIVE_BYTES", expected - 1)
+    backend = FakeBackend()
+    with pytest.raises(SandboxError, match="quota"):
+        await SandboxRuntime(backend).execute(
+            config(), ["/usr/local/bin/python"], files,
+        )
     assert backend.calls == []

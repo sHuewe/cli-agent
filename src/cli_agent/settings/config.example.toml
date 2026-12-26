@@ -4,7 +4,6 @@
 # separate in the machine-wide admin_config.toml. In particular, [network] is
 # not valid here and cannot override administrator allowlists.
 
-dump_llm_context = false # legacy; requires admin logging.allow_debug_trace
 
 # Optional IANA timezone for the current time in the system prompt.
 # Without it, the local system timezone is used.
@@ -57,8 +56,8 @@ dump_llm_context = false # legacy; requires admin logging.allow_debug_trace
 [logging]
 enabled = true
 level = "INFO"
-# Optional relative path below the cli-agent state directory. Absolute paths and
-# '..' are rejected so a project config cannot redirect log rotation elsewhere.
+# Optional .log basename in the dedicated state-directory logs/ subdirectory.
+# file, max_bytes and backup_count are global/explicit user configuration only.
 # file = "logs/cli-agent.log"
 debug_trace = false # sensitive local trace; requires admin logging.allow_debug_trace
 max_bytes = 5000000
@@ -73,8 +72,9 @@ max_pdf_pages = 100
 [model]
 provider = "ollama"
 model = "qwen3.5:9b"
-base_url = "http://localhost:11434"
+base_url = "http://localhost:11434/v1"
 timeout = 120
+# Optional session guard; configure the actual context window in Ollama.
 # context_length = 24576
 
 # OpenAI-compatible model endpoint:
@@ -95,7 +95,7 @@ timeout = 120
 # An explicitly false value also disables legacy VISION_* environment settings.
 [vision]
 enabled = false
-# model = "specialized-vision-model" # used for image extraction, visual validation and os__analyze_image
+# model = "specialized-vision-model" # used for image extraction, visual validation and analyze_image
 # timeout = 300
 # provider = "openai"
 # base_url = "https://llm.example.org/v1"
@@ -155,7 +155,7 @@ enabled = false
 #   cli-agent-rag init-vector-db --okf-repo C:/knowledge/okf --embedding-model embeddinggemma --sqlite-file C:/knowledge/indexes/okf.sqlite
 #   cli-agent-rag update-vector-db --okf-repo C:/knowledge/okf --embedding-model embeddinggemma --sqlite-file C:/knowledge/indexes/okf.sqlite
 # Indexing is outside the LLM loop's trust boundary and follows model-host Admin-Policy.
-# See docs/knowledge-vector.md for the security model and mode-specific setup. Pure OKF without this
+# See docs/knowledge/knowledge-vector.md for the security model and mode-specific setup. Pure OKF without this
 # section remains unchanged and needs neither an index nor an embedding model.
 #
 # For hybrid OKF + vectors, configure [okf] above and set mode = "okf".
@@ -179,7 +179,7 @@ enabled = false
 # Standalone read-only ChromaDB retrieval (no [okf] required):
 # The Chroma collection and chunk embeddings are managed externally, e.g.
 # by a PyMuPDF ingestion script. cli-agent only creates query embeddings.
-# Install with pipx install '.[web,rag]' or pip install 'cli-agent[rag]'
+# Install with pipx install 'shuewe-cli-agent[web,rag]' or pip install 'shuewe-cli-agent[rag]'
 #
 # [knowledge.vector]
 # backend = "chroma"

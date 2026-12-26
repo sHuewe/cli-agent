@@ -805,6 +805,9 @@ async def run(args: argparse.Namespace) -> None:
         network=admin_config.network,
         credential_rules=admin_config.model_credentials,
     )
+    # Productive cutover: validate the configured tool names and create
+    # the native session. The legacy agent below remains only for the
+    # transition path and is not the productive configuration.
     agent = WebContextCliAgent(
         workspace,
         model_client,
@@ -821,7 +824,6 @@ async def run(args: argparse.Namespace) -> None:
         **({"evidence_validation_enabled": True} if config.agent.evidence_validation_enabled else {}),
         sub_runs_enabled=config.agent.sub_runs_enabled,
         config_file=args.config or default_config_file(),
-        dump_llm_context=config.dump_llm_context,
         network=admin_config.network,
         web_providers=admin_config.web.providers,
         mcp_policy=admin_config.mcp,

@@ -339,3 +339,67 @@ async def test_speculative_child_output_checks_wait_for_ancestor_gate(
         assert target.read_text(encoding="utf-8") == "new text"
     else:
         assert not target.exists()
+
+
+@pytest.mark.asyncio
+async def test_external_flow_relative_interpreter_uses_definition_root(tmp_path):
+    import os
+    import venv
+    root, workspace = setup(tmp_path)
+    exe = '.venv/Scripts/python.exe' if os.name == 'nt' else '.venv/bin/python'
+    (workspace / exe).parent.mkdir(parents=True)
+    (workspace / exe).write_bytes(b'workspace interpreter must not be used')
+    venv.EnvBuilder(with_pip=False).create(root / '.venv')
+    (root / 'scripts/work.py').write_text('import json, sys\nprint(json.dumps({"prefix": sys.prefix}))\n', encoding='utf-8')
+    path = root / 'child.toml'
+    path.write_text(path.read_text(encoding='utf-8') + f'interpreter = {json.dumps(exe)}\n', encoding='utf-8')
+    flow = load_flow(path, workspace=workspace, flow_root=root)
+    await run_flow(flow, workspace=workspace, flow_input={'folder': 'state', 'value': 1})
+    assert Path(json.loads((workspace / 'state/result.json').read_text())['prefix']).resolve() == (root / '.venv').resolve()
+
+
+@pytest.mark.parametrize('kind', ['script', 'validator'])
+@pytest.mark.parametrize('selection', ['relative', 'absolute'])
+def test_external_flow_rejects_workspace_interpreter(tmp_path, kind, selection):
+    from cli_agent.workflows.flow_python_script import prepare_script_config
+    from cli_agent.workflows.flow_output_validator import prepare_validator_config
+    root, workspace = setup(tmp_path)
+    impostor = workspace / 'fake-python'
+    impostor.write_bytes(b'not an interpreter')
+    prepare = prepare_script_config if kind == 'script' else prepare_validator_config
+    interpreter = 'fake-python' if selection == 'relative' else str(impostor)
+    with pytest.raises((ValueError, FileNotFoundError)):
+        prepare(workspace, {'path': 'scripts/work.py', 'interpreter': interpreter}, flow_root=root)
+
+
+def test_external_flow_rejects_interpreter_alias_into_workspace(tmp_path):
+    from cli_agent.workflows.flow_python_script import prepare_script_config
+    root, workspace = setup(tmp_path)
+    fake = workspace / 'fake-python'
+    fake.write_bytes(b'not an interpreter')
+    try:
+        (root / 'alias').symlink_to(workspace, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    with pytest.raises(ValueError, match='data workspace'):
+        prepare_script_config(workspace, {'path': 'scripts/work.py', 'interpreter': 'alias/fake-python'}, flow_root=root)
+
+
+@pytest.mark.parametrize('target', ['outside', 'case_variant', 'unc'])
+def test_workspace_rejects_outside_path_before_filesystem_probe(tmp_path, monkeypatch, target):
+    workspace = tmp_path / 'Workspace'
+    workspace.mkdir()
+    if target == 'outside':
+        rejected = str(tmp_path / 'outside' / 'file.json')
+    elif target == 'case_variant':
+        rejected = str(tmp_path / 'WORKSPACE' / 'file.json')
+    else:
+        rejected = r'\\server\share\file.json'
+    def no_probe(*args, **kwargs):
+        pytest.fail('Rejected path must not reach filesystem probes')
+    with monkeypatch.context() as patch:
+        patch.setattr(flow_module, 'path_entry_is_symlink_or_reparse', no_probe)
+        patch.setattr(flow_module, 'resolve_local_source', no_probe)
+        patch.setattr(Path, 'resolve', no_probe)
+        with pytest.raises(ValueError):
+            flow_module._workspace_path(workspace, rejected, purpose='test', must_exist=False)

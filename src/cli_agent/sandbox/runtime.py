@@ -18,7 +18,8 @@ from cli_agent.settings.sandbox_config import RuntimeConfig, resolve_docker_sett
 logger = logging.getLogger(__name__)
 MAX_FILE_BYTES = 20_000_000
 MAX_TRANSFER_BYTES = 32_000_000
-MAX_FILES = 512
+MAX_FILES = 512  # Includes implicit parent directories.
+MAX_PATH_DEPTH = 32
 MAX_LOG_BYTES = 64_000
 MAX_ARCHIVE_BYTES = 36_000_000
 USER = "65532:65532"
@@ -40,43 +41,71 @@ class ExecutionResult:
 def safe_relative_path(name: str) -> str:
     if not isinstance(name, str) or not name or len(name) > 512:
         raise SandboxError("Invalid sandbox file path.")
-    if any(not _SAFE_PART.fullmatch(p) or p.endswith((".", " "))
-           for p in name.split("/")):
+    parts = name.split("/")
+    if len(parts) > MAX_PATH_DEPTH or any(
+        not _SAFE_PART.fullmatch(p) or p.endswith((".", " ")) for p in parts
+    ):
         raise SandboxError("Invalid sandbox file path.")
     return name
 
 
-def pack_inputs(files: Mapping[str, bytes]) -> bytes:
-    if len(files) > MAX_FILES or sum(len(data) for data in files.values()) > MAX_TRANSFER_BYTES:
-        raise SandboxError("Sandbox input quota exceeded.")
-    buffer = io.BytesIO()
+def validate_file_mapping(files: Mapping[str, bytes]) -> set[str]:
+    """Bound logical entries and bytes without materializing a TAR.
+
+    Return the unique implicit parent directories for the local archive writer.
+    Both local and remote executors use the same path and payload limits.
+    """
+    if len(files) > MAX_FILES:
+        raise SandboxError("Sandbox file entry quota exceeded.")
     directories: set[str] = set()
+    total = 0
+    for name, payload in files.items():
+        safe_relative_path(name)
+        if not isinstance(payload, bytes) or len(payload) > MAX_FILE_BYTES:
+            raise SandboxError("Invalid sandbox input.")
+        total += len(payload)
+        if total > MAX_TRANSFER_BYTES:
+            raise SandboxError("Sandbox transfer quota exceeded.")
+        parts = name.split("/")
+        for i in range(1, len(parts)):
+            directory = "/".join(parts[:i])
+            if directory in files:
+                raise SandboxError("Conflicting sandbox input paths.")
+            directories.add(directory)
+            if len(directories) + len(files) > MAX_FILES:
+                raise SandboxError("Sandbox file entry quota exceeded.")
+    return directories
+
+
+class _BoundedArchiveBuffer(io.BytesIO):
+    def write(self, data: bytes) -> int:
+        # Count actual GNU headers, long-name records, data and final padding
+        # before allocating them, not only the file payload sizes.
+        if self.tell() + len(data) > MAX_ARCHIVE_BYTES:
+            raise SandboxError("Sandbox input archive exceeds quota.")
+        return super().write(data)
+
+
+def pack_inputs(files: Mapping[str, bytes]) -> bytes:
+    directories = validate_file_mapping(files)
     # USTAR cannot encode all paths accepted by safe_relative_path (in
     # particular a basename over 100 bytes). GNU long-name records support
     # those paths and are understood by common Linux tar implementations.
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as archive:
-        for name, payload in sorted(files.items()):
-            safe_relative_path(name)
-            if not isinstance(payload, bytes) or len(payload) > MAX_FILE_BYTES:
-                raise SandboxError("Invalid sandbox input.")
-            parts = name.split("/")
-            for i in range(1, len(parts)):
-                directory = "/".join(parts[:i])
-                if directory in files:
-                    raise SandboxError("Conflicting sandbox input paths.")
-                if directory not in directories:
-                    info = tarfile.TarInfo(directory)
-                    info.type = tarfile.DIRTYPE
-                    info.mode = 0o700
-                    info.uid = info.gid = 65532
-                    archive.addfile(info)
-                    directories.add(directory)
-            info = tarfile.TarInfo(name)
-            info.size = len(payload)
-            info.mode = 0o600
-            info.uid = info.gid = 65532
-            archive.addfile(info, io.BytesIO(payload))
-    return buffer.getvalue()
+    with _BoundedArchiveBuffer() as buffer:
+        with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as archive:
+            for directory in sorted(directories):
+                info = tarfile.TarInfo(directory)
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o700
+                info.uid = info.gid = 65532
+                archive.addfile(info)
+            for name, payload in sorted(files.items()):
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                info.mode = 0o600
+                info.uid = info.gid = 65532
+                archive.addfile(info, io.BytesIO(payload))
+        return buffer.getvalue()
 
 
 def unpack_outputs(raw: bytes) -> dict[str, bytes]:
@@ -114,6 +143,9 @@ def unpack_outputs(raw: bytes) -> dict[str, bytes]:
                 files[name] = data
     except (tarfile.TarError, OSError, ValueError, OverflowError) as exc:
         raise SandboxError("Invalid sandbox output archive.") from exc
+    directories = validate_file_mapping(files)
+    if len(seen | directories) > MAX_FILES:
+        raise SandboxError("Sandbox output entry quota exceeded.")
     return files
 
 

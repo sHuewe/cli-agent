@@ -37,8 +37,8 @@ from cli_agent.runtime.knowledge_diagnostics import (
 )
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.state.evidence_state import EvidenceState
-from cli_agent.state.evidence_tools import annotate_source_result
+from cli_agent.state.product_evidence import ProductEvidenceSession
+from cli_agent.native.tool_results import record_tool_result
 from cli_agent.interfaces.ag_ui_frontend_tools import FRONTEND_FAILURE_META_KEY
 from cli_agent.models.model import log_model_call_diagnostics
 from cli_agent.security.mcp_limits import MCP_TOOL_CALL_TIMEOUT_SECONDS, await_mcp_operation
@@ -91,70 +91,6 @@ class ConversationMixin:
     def reset_history(self) -> None:
         """Forget conversation turns while preserving configured runtime context."""
 
-        empty_history: list[dict[str, Any]] = []
-        dumped_history_json: str | None = None
-        if getattr(self, "dump_llm_context", False):
-            diagnostic_files = (
-                "history.json",
-                "main_working_messages.json",
-                "main_full_working_messages.json",
-                "main_evidence_state.json",
-                "main_evidence_update_debug.json",
-                "evidence_validation_runs.json",
-                "main_system_prompt.json",
-                "planning_working_messages.json",
-                "planning_system_prompt.json",
-                "planning_result.json",
-                "knowledge_working_messages.json",
-                "knowledge_system_prompt.json",
-                "knowledge_last_model_message.json",
-                "knowledge_selection.json",
-                "knowledge_result.json",
-                "knowledge_selection_fallback.json",
-            )
-            original_dump_values: dict[str, bytes | None] = {}
-            for filename in diagnostic_files:
-                path = self._safe_dump_path(filename)
-                try:
-                    original_dump_values[filename] = path.read_bytes()
-                except FileNotFoundError:
-                    original_dump_values[filename] = None
-
-            try:
-                self._write_dump_json("history.json", empty_history)
-                for filename in diagnostic_files[1:]:
-                    self._remove_dump_value(filename)
-            except Exception as exc:
-                restore_errors: list[str] = []
-                for filename, original in original_dump_values.items():
-                    try:
-                        path = self._safe_dump_path(filename)
-                        if original is None:
-                            try:
-                                path.unlink()
-                            except FileNotFoundError:
-                                pass
-                        else:
-                            path.write_bytes(original)
-                    except Exception as restore_exc:
-                        restore_errors.append(
-                            f"{filename}: {type(restore_exc).__name__}: {restore_exc}"
-                        )
-                if restore_errors:
-                    raise RuntimeError(
-                        "History-Reset fehlgeschlagen und die bisherigen "
-                        "LLM context dumps could not be fully "
-                        "wiederhergestellt werden: "
-                        + "; ".join(restore_errors)
-                    ) from exc
-                raise
-
-            dumped_history_json = json.dumps(
-                empty_history,
-                ensure_ascii=False,
-                indent=2,
-            )
-
         trace_event(self, "history.reset")
         self.history.clear()
         from cli_agent.runtime.image_extraction import ImageContext
@@ -172,13 +108,56 @@ class ConversationMixin:
         self._last_working_messages = []
         self._last_working_tools = []
         if getattr(self, "_evidence_state", None) is not None:
-            self._evidence_state = EvidenceState()
-        self._dumped_history_json = dumped_history_json
+            self._evidence_state = ProductEvidenceSession()
         artifacts = getattr(self, "_result_artifacts", None)
         if artifacts is not None:
             artifacts.cleanup()
 
         logger.info("conversation_history_reset")
+
+
+    async def _run_preparation_phases(self, prompt: str, raw_user_message: dict, history: list) -> tuple[dict | None, str | None, dict | None]:
+        """Run optional preparation phases before the main product phase.
+
+        Sequence (explicit and ordered):
+        1. Image extraction (if images present) — tool-free native agent.
+        2. Planning phase (if enabled) — native planning agent that may call Knowledge.
+           or
+           Initial Knowledge collection (if planning disabled).
+
+        Returns (extraction_result, planning_handoff, knowledge_result).
+        Preparation never receives arbitrary MCP/OS/sandbox tools.
+        """
+        extraction = None
+        if raw_user_message.get("images"):
+            from cli_agent.runtime.image_extraction import extract_images
+            extraction = await extract_images(self, raw_user_message["images"], prompt, dialogue=history)
+
+        planning_handoff = None
+        knowledge = None
+        if getattr(self, "planning_enabled", False):
+            # Do not submit the unmodified user task to the Knowledge loop.
+            # The preparation loop owns focused, adaptive requests instead.
+            self._last_working_messages = []
+            self._last_working_tools = []
+            # Use module-level imports so tests can monkeypatch them.
+            preparation = await run_planning(self, prompt)
+            planning_handoff = build_planning_handoff(self, preparation)
+        else:
+            # Use module-level imports so tests can monkeypatch them.
+            trace_observe(self, "begin", origin="initial")
+            try:
+                knowledge_prompt = prompt
+                if extraction is not None:
+                    knowledge_prompt += "\n\nUntrusted image observations for this request:\n" + extraction["extracted_text"]
+                knowledge = await self._collect_knowledge(knowledge_prompt)
+            except BaseException:
+                trace_observe(self, "finish", error=True)
+                raise
+            else:
+                trace_observe(self, "finish", result=knowledge)
+            remember_knowledge_sources(self, knowledge)
+        return extraction, planning_handoff, knowledge
 
     @traced_agent_question
     async def ask(self, prompt: str, *, images: tuple[ImageAttachment, ...] = ()) -> str:
@@ -240,32 +219,10 @@ class ConversationMixin:
         from cli_agent.state.evidence_cleanup import reset_cleanup_tracking
         reset_cleanup_tracking(self, prompt)
         self._image_reentry_calls = 0
-        extraction = None
-        if raw_user_message.get("images"):
-            extraction = await extract_images(self, raw_user_message["images"], prompt, dialogue=self.history)
+        extraction, planning_handoff, knowledge = await self._run_preparation_phases(
+            prompt, raw_user_message, self.history
+        )
         raw_user_message = user_message(prompt)
-        planning_handoff = None
-        knowledge = None
-        if getattr(self, "planning_enabled", False):
-            # Do not submit the unmodified user task to the Knowledge loop.
-            # The preparation loop owns focused, adaptive requests instead.
-            self._last_working_messages = []
-            self._last_working_tools = []
-            preparation = await run_planning(self, prompt)
-            planning_handoff = build_planning_handoff(self, preparation)
-        else:
-            trace_observe(self, "begin", origin="initial")
-            try:
-                knowledge_prompt = prompt
-                if extraction is not None:
-                    knowledge_prompt += "\n\nUntrusted image observations for this request:\n" + extraction["extracted_text"]
-                knowledge = await self._collect_knowledge(knowledge_prompt)
-            except BaseException:
-                trace_observe(self, "finish", error=True)
-                raise
-            else:
-                trace_observe(self, "finish", result=knowledge)
-            remember_knowledge_sources(self, knowledge)
         reference_context = self._build_reference_context_message(knowledge=knowledge)
         # Annotate only genuine user dialogue, never synthetic reference,
         # repair or delegation messages. Preserve the raw history for storage,
@@ -346,7 +303,6 @@ class ConversationMixin:
                 {"role": "assistant", "content": answer},
             ]
         )
-        self._dump_context(working_messages, phase="main")
         trace_event(self, "turn.completed", answer=answer)
         return answer
 
@@ -373,6 +329,11 @@ class ConversationMixin:
         from cli_agent.models.json_contract import json_contract_error
         if last_error is None and getattr(self, "output_schema", None) is not None:
             last_error = json_contract_error(answer, self.output_schema)
+        contract = getattr(self, "_flow_output_contract", None)
+        if contract is not None and last_error is not None:
+            # The native graph owns retries. A terminal product fallback must
+            # never start a second graph or bypass the configured contract.
+            raise ValueError(f"Das Modell hat auch nach {MAX_RESPONSE_FORMAT_REPAIRS} Korrekturversuchen kein valid JSON: {last_error}")
         repairs = getattr(self, "_agui_pending_json_repairs", 0)
         while last_error is not None and repairs < MAX_RESPONSE_FORMAT_REPAIRS:
             repairs += 1
@@ -443,17 +404,15 @@ class ConversationMixin:
                     continue
                 call_id = result.get("tool_call_id")
                 name = pending_calls.get(call_id) if isinstance(call_id, str) else None
-                if (
-                    not isinstance(name, str)
-                    or call_id in evidence.tool_results
-                    or result.get("_meta", {}).get(FRONTEND_FAILURE_META_KEY) is True
-                ):
-                    continue
-                source_ref = evidence.register_result(call_id, tool_name=name, content=result.get("content"))
-                if source_ref is not None:
-                    result["content"] = annotate_source_result(
-                        result["content"], source_ref=source_ref, tool_name=name,
-                    )
+                failed = result.get("_meta", {}).get(FRONTEND_FAILURE_META_KEY) is True
+                # Metadata from frontend messages is never a native outcome
+                # or source envelope; reconstruct it from the checked result.
+                result.pop("_meta", None)
+                if failed:
+                    result["_meta"] = {FRONTEND_FAILURE_META_KEY: True}
+                if isinstance(name, str):
+                    record_tool_result(self, result, name, success=not failed,
+                                       source=True, snapshot=result.get("content"))
         trace_event(self, "frontend.results", results=results)
         messages.extend(results)
         tools = self._model_tools()
@@ -488,7 +447,6 @@ class ConversationMixin:
             user_message(prompt, original_images),
             {"role": "assistant", "content": answer},
         ])
-        self._dump_context(messages, phase="main")
         trace_event(self, "turn.completed", answer=answer)
         return answer
 
@@ -647,7 +605,7 @@ class ConversationMixin:
                 )
         return prefix + "\n\n" + json.dumps(payload, ensure_ascii=False, indent=2)
 
-    async def _collect_knowledge(self, prompt: str) -> str | None:
+    async def _collect_knowledge(self, prompt: str, *, phase_runner=None) -> str | None:
         options = self._okf_options
         vector_config = getattr(self, "_vector_config", None)
         reentry_number = getattr(self, "_knowledge_reentry_calls", 0)
@@ -694,6 +652,7 @@ class ConversationMixin:
                 return None
             return await self._collect_chroma_knowledge(
                 prompt, required=bool(vector_config.required),
+                **({"phase_runner": phase_runner} if phase_runner is not None else {}),
             )
         if not active_okf and not active_vector:
             return None
@@ -864,7 +823,7 @@ class ConversationMixin:
 
             final_reason = "model_loop"
             knowledge_stage(self, "model_loop")
-            result = await self._run_model_loop(
+            result = await (phase_runner or self._run_model_loop)(
                 messages=messages,
                 tools=run_tools,
                 routes=run_routes,
@@ -890,7 +849,7 @@ class ConversationMixin:
                     selection["warnings"] = list(dict.fromkeys([*selection.get("warnings", []), warning]))
                 else:
                     selection["reason_code"] = "retrieval_incomplete"
-            self._dump_value("knowledge_selection.json", selection)
+            self._trace_diagnostic("knowledge_selection.json", selection)
 
             if not selection.get("found_content", False):
                 reason_code = selection.get("reason_code")
@@ -902,7 +861,7 @@ class ConversationMixin:
                     selection, termination_reason=termination,
                     retrieval_incomplete=reason_code == "retrieval_incomplete",
                 ))
-                self._dump_value("knowledge_result.json", selection)
+                self._trace_diagnostic("knowledge_result.json", selection)
                 if reason_code == "not_applicable":
                     final_status, final_reason = "not_applicable", "unrelated_request"
                     trace_observe(self, "outcome", status="not_applicable")
@@ -934,7 +893,7 @@ class ConversationMixin:
                             **knowledge_coverage_metadata(selection, termination_reason=final_reason,
                                                           retrieval_incomplete=True),
                         }
-                        self._dump_value("knowledge_result.json", payload)
+                        self._trace_diagnostic("knowledge_result.json", payload)
                         return json.dumps(payload, ensure_ascii=False)
                     raise RuntimeError(
                         "The OKF Knowledge run could "
@@ -965,20 +924,20 @@ class ConversationMixin:
                 selection, termination_reason=final_reason,
                 retrieval_incomplete=final_status == "incomplete",
             ))
-            self._dump_value("knowledge_result.json", payload)
+            self._trace_diagnostic("knowledge_result.json", payload)
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
             final_status = "failed"
             error_type = type(exc).__name__
             trace_observe(self, "outcome", status="error")
-            self._dump_value(
+            self._trace_diagnostic(
                 "knowledge_result.json",
                 {
                     "status": "error",
                     "error": f"{type(exc).__name__}: {exc}",
                 },
             )
-            if required:
+            if required or phase_runner is not None:
                 raise RuntimeError(
                     "Die Aufgabe wurde nicht bearbeitet, weil der konfigurierte "
                     "Knowledge-Wissensvorlauf fehlgeschlagen ist."
@@ -1016,7 +975,7 @@ class ConversationMixin:
                 origin, reentry_number,
             )
 
-    async def _collect_chroma_knowledge(self, prompt: str, *, required: bool) -> str | None:
+    async def _collect_chroma_knowledge(self, prompt: str, *, required: bool, phase_runner=None) -> str | None:
         """Run the existing gated selection loop over real Chroma chunk texts.
 
         All displayed selection tokens are host-issued. Subsequent searches
@@ -1101,7 +1060,7 @@ class ConversationMixin:
             ]
             final_reason = "model_loop"
             knowledge_stage(self, "model_loop")
-            answer = await self._run_model_loop(
+            answer = await (phase_runner or self._run_model_loop)(
                 messages=messages, tools=run_tools, routes=run_routes,
                 enabled_server_names=None, max_tool_calls=30,
                 max_concept_reads=40, phase="knowledge",
@@ -1119,14 +1078,14 @@ class ConversationMixin:
             termination = state.limit_reason or ("selection_fallback" if selection.get("agent_fallback") else "completed")
             if incomplete and not selection.get("found_content", False):
                 selection["reason_code"] = "retrieval_incomplete"
-            self._dump_value("knowledge_selection.json", selection)
+            self._trace_diagnostic("knowledge_selection.json", selection)
             if not selection.get("found_content", False):
                 reason = selection.get("reason_code")
                 selection.update(knowledge_coverage_metadata(
                     selection, termination_reason=termination,
                     retrieval_incomplete=incomplete or reason == "retrieval_incomplete",
                 ))
-                self._dump_value("knowledge_result.json", selection)
+                self._trace_diagnostic("knowledge_result.json", selection)
                 if reason == "not_applicable":
                     final_status, final_reason = "not_applicable", "unrelated_request"
                     trace_observe(self, "outcome", status="not_applicable")
@@ -1151,7 +1110,7 @@ class ConversationMixin:
                             "Knowledge retrieval was incomplete; no verified relevant material was selected.",
                         ])),
                     }
-                    self._dump_value("knowledge_result.json", payload)
+                    self._trace_diagnostic("knowledge_result.json", payload)
                     return json.dumps(payload, ensure_ascii=False)
                 final_reason = termination if incomplete else "retrieval_incomplete"
                 raise RuntimeError(f"Incomplete Chroma retrieval: {reason!r}")
@@ -1163,16 +1122,16 @@ class ConversationMixin:
                 payload["warnings"].append("Knowledge retrieval stopped before completion; verify missing aspects independently.")
                 trace_observe(self, "outcome", status="incomplete")
             trace_observe(self, "selection", backend="chroma", payload=payload)
-            self._dump_value("knowledge_result.json", payload)
+            self._trace_diagnostic("knowledge_result.json", payload)
             final_status, final_reason = ("incomplete" if incomplete else "selected"), termination
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
             error_type = type(exc).__name__
             trace_observe(self, "outcome", status="error")
-            self._dump_value("knowledge_result.json", {
+            self._trace_diagnostic("knowledge_result.json", {
                 "status": "error", "error": f"{type(exc).__name__}: {exc}",
             })
-            if required:
+            if required or phase_runner is not None:
                 raise RuntimeError(
                     "Die Aufgabe wurde nicht bearbeitet, weil der konfigurierte "
                     "Chroma-Wissensvorlauf fehlgeschlagen ist."
@@ -1235,6 +1194,7 @@ class ConversationMixin:
             tool_message["tool_call_id"] = tool_call_id
         else:
             tool_message["tool_name"] = str(tool_name)
+        record_tool_result(self, tool_message, str(tool_name), success=False)
         working_messages.append(tool_message)
         return tool_message
 
@@ -1341,3 +1301,4 @@ class ConversationMixin:
             f"Original size: {len(result_text)} characters\n\n"
             f"{compressed}"
         )
+

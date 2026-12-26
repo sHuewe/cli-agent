@@ -1,0 +1,184 @@
+# Standalone EvidenceCapability
+
+The evidence core and native capability are independent of cli-agent's
+Planning phase, plan tools, runtime, MCP dispatcher and SDK session. Import
+the capability from the installed `shuewe-cli-agent` distribution:
+
+```python
+from pydantic_ai import Agent
+from cli_agent.capabilities import EvidenceCapability, EvidenceSession
+
+session = EvidenceSession()
+session.add_context(
+    kind="knowledge", label="specification.md",
+    content="The system must operate offline.",
+)
+
+def read_requirement() -> str:
+    return "On-premises deployment is required."
+
+agent = Agent(
+    "openai:gpt-5.2",
+    tools=[read_requirement],
+    capabilities=[EvidenceCapability(
+        session=session,
+        validation_enabled=True,
+        # Optional: validation_model="openai:gpt-5.2",
+    )],
+)
+
+result = agent.run_sync("Identify the deployment requirements.")
+print(result.output)
+print(session.model_snapshot())
+```
+
+The example requires a model configured by the host application. The
+capability itself neither discovers credentials nor accesses files, services
+or knowledge repositories.
+
+## Sources and state
+
+- Completed, successful local/native function-tool returns (including
+  completed deferred calls) get S references. Retry, denial, failure, skipped
+  or interrupted returns, output tools and evidence-internal tools are not
+  sources. Tool return IDs are scoped by the native run and result identity.
+- The original `Agent.run(user_prompt=...)` gets a C reference. Other
+  user-channel messages are not automatically treated as original user
+  input. With an explicit session, known original user prompts in trusted
+  history retain their aliases; arbitrary imported histories are not sources.
+- Call `session.add_context(kind=..., label=..., content=...)` between runs
+  to register JSON-compatible Knowledge or other reference context. The
+  context is injected as a native data capability part. It remains active
+  across runs until `session.remove_context(ref)` is called. Retrieved
+  Knowledge returned through a normal tool needs no special registration.
+- For native local binary image prompts and results, snapshots retain
+  original supported images within the separate bounded archive. For a
+  derived image observation, supply the original via the `images` keyword
+  on `add_context`. Remote multimodal URLs and unsupported file types
+  are not automatically fetched or registered. Additional tool-generated
+  user-channel content is not classified as original user input; provide
+  additional material explicitly if it is not in the tool return.
+- Stored findings receive immutable E aliases for their versions. The
+  registry resolves these aliases rather than trusting IDs in result text.
+- The capability contributes the three tools `agent__add_evidence`,
+  `agent__update_evidence`, and `agent__remove_evidence`. No `plan_step_id`
+  or plan tool is present. It displays the latest state before model requests.
+- After storing a finding, cited tool return contents are replaced in the
+  model-facing projection by short reference placeholders. Native call/
+  return pairing and canonical `result.all_messages()` remain intact.
+  Explicit source snapshots survive projection within the registry budget.
+  This is evidence-directed compaction, not destructive history pruning.
+
+An explicit `EvidenceSession` is in-memory and belongs to one trusted
+conversation. Use a distinct session for each user/tenant. Concurrent
+runs using the same session are rejected. Without a session, each run gets
+a fresh store. Resume a deferred run with the same explicit session.
+The capability is not durable-replay aware; the host owns persistence.
+Do not pass untrusted client-generated message history or mutate registry
+internals. The host must authorize the source data and model destination.
+
+## Configuration
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `session` | `None` | Explicit session for multi-turn use; otherwise run-local. |
+| `validation_enabled` | `False` | Validate new or revised findings before accepting them. |
+| `validation_model` | Run model | Optional separately configured Pydantic AI model. |
+| `cleanup_enabled` | `True` | Opportunistically consolidate sufficiently large, changed evidence stores. |
+| `cleanup_model` | Run model | Optional separately configured cleanup model. |
+| `skill_knowledge` | Empty | Trusted, relevant domain guidance passed to the verifier as data. |
+| `max_validation_calls` | `128` | Per-run bound on validation attempts, including retries and cleanup. |
+
+Validation uses an isolated, uninstrumented native Agent with prompted
+structured output (`EvidenceValidationOutput`), no tools, and only the
+finding, cited source snapshots, supplied skill knowledge and cited
+original images. Technical failure may retry once; semantic rejection
+does not retry automatically. On rejection or missing data, the proposed
+change and source compaction are not committed. Cleanup uses the same
+deterministic delta checks and validation gate; invalid cleanup leaves the
+store unchanged. Validation checks grounding, not the truth of sources or
+the completeness of the final answer.
+
+Snapshot storage is bounded; unavailable snapshots cannot be validated.
+The product's existing 64-finding, 16-source-per-finding, 32 KB projected
+state and 16 MiB text-source registry limits apply. The native capability
+also caps original-image storage at 16 MiB and combined validation requests
+at 2 MiB. Validation and cleanup calls have independent one-request limits;
+the host should also set limits on the primary agent.
+
+## Product integration
+
+cli-agent registers the native `EvidenceCapability` directly in managed Main
+and Sub-run agents and in SDK replacement agents. The evidence tools are native
+function tools, not approval/deferred product effects. The capability owns
+their schema, mutations, validation retry/gate, cleanup and evidence projection.
+The product still admits the whole provider response before executing any effects;
+flow allowlists, tool enablement and tool-call budgets apply to evidence tools too.
+
+A `ProductEvidenceSession` extends the standalone `EvidenceSession` with
+trusted artifact provenance and a separate product `PlanState`. Evidence no
+longer has a required or optional `plan_step_id`; removing a plan step does
+not remove or invalidate a finding. Sub-run assignments may still identify a
+coordinator plan step, but promoted findings are independent of it. The saved
+session format is retained; obsolete plan links are discarded on restore.
+
+The product explicitly registers original user prompts, Knowledge and image
+extraction as C sources, because its multi-phase handoffs are not ordinary
+native user prompts. For S sources the capability itself captures completed
+native `ToolReturnPart`s, assigns aliases and labels the model-facing result
+(in JSON objects via `source_ref`, otherwise via a text prefix). The product
+effect adapter supplies native success/failure outcomes and, for authorized
+results, a bounded one-time original snapshot and verified artifact metadata.
+A resolver matches the native return against the server-owned admitted result;
+caller-supplied native history or metadata alone cannot create a source.
+Metadata-only delivery remains metadata-only, while compressed text can still
+be validated against its authorized original. Failed backend calls never
+receive an S alias; a successfully collected sandbox execution report may
+describe a nonzero program exit and is still a valid source. No special
+per-tool registration of S references is necessary. The canonical product
+tool results remain unlabelled and intact; S labels are added only in the
+capability's model-facing projection. Validation/cleanup use the configured isolated, tool-free
+provider transport, including the vision model and SDK validation-phase
+override, without exposing main-agent tools. Product trace and SDK events
+remain on that boundary.
+
+Session-bound exported SDK agents keep their exclusive worker lease; their
+evidence calls are forwarded to the same capability/schema on the worker
+rather than the generic effect dispatcher. The worker projects their native
+history as well. This preserves separation of mutable session state from the
+caller's graph. The product's `evidence_enabled` and
+`evidence_validation_enabled` settings retain their meaning, including
+Planning without Evidence.
+
+The standalone API is not the cli-agent admin security boundary.
+When combining it with other native capabilities, ensure data redaction
+and permissions are applied before Evidence sees the data, and avoid
+history compaction that removes new results before Evidence captures them.
+Use tool failure signaling rather than returning an error as successful
+business data. Provider-hosted native tools that do not yield ordinary
+function-tool return parts need an explicit context adapter.
+
+
+### Trusted user edits
+
+A host can create or replace a human-provided finding between runs without
+calling the model or the grounding validator:
+
+```python
+session.set_user_evidence({
+    "id": "operator-premise",
+    "type": "observation",
+    "statement": "The operator reports that the sensor has been recalibrated.",
+    "source_refs": [],  # optional registered sources, otherwise a user C reference
+}, create=True)
+```
+
+Use `create=False` to replace an existing finding while retaining its ID.
+`session.remove_evidence({"evidence_ids": ["operator-premise"]})` removes it.
+These are trusted host operations, not tools; hosts must enforce user
+authorization and exclusive access to session state. The resulting finding has
+`validation_status=user_provided`, not `supported`. The capability prevents its
+model tools and automatic cleanup from changing or deleting it. A later model
+can cite it as a user premise, but it does not independently establish a fact.
+
+Historical source snapshots remain immutable when a finding is edited.

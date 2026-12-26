@@ -8,7 +8,7 @@ from pathlib import Path
 
 from cli_agent.runtime.agent import BASE_SYSTEM_PROMPT, MCP_TOOL_SYSTEM_RULE, CliAgent
 from cli_agent.data.data_mcp_server import _server_instructions
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "agent_quality_timeseries.json"
@@ -17,7 +17,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "agent_quality_timeseries.json"
 def _agent(tmp_path: Path, *, agent_timezone: str | None = None) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         agent_timezone=agent_timezone,
     )
@@ -27,7 +27,7 @@ def _agent(tmp_path: Path, *, agent_timezone: str | None = None) -> CliAgent:
 @pytest.mark.parametrize("evidence,sub_runs", [(True, True), (True, False), (False, True), (False, False)])
 def test_capability_flags_control_tools_and_generated_prompt(tmp_path, evidence, sub_runs):
     agent = CliAgent(
-        tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"), (),
+        tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None), (),
         evidence_enabled=evidence, sub_runs_enabled=sub_runs,
     )
     agent._active_servers = {"example"}
@@ -539,7 +539,7 @@ def test_sub_run_evidence_tools_ignore_plan_ids_and_hide_schema_field() -> None:
     child.register_result("child-call-two", tool_name="sensor")
     assert all("plan_step_id" not in tool["function"]["parameters"]["properties"]
                for tool in child.tool_definitions()[1:])
-    assert "Sub-runs have NO local plan" in SUB_RUN_RULES
+    assert "Sub-runs have no local plan" in SUB_RUN_RULES
 
 
 def test_delegation_warns_about_fanout_and_soft_budget(tmp_path: Path) -> None:
@@ -579,7 +579,7 @@ def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> N
     agent = SimpleNamespace(
         _evidence_state=evidence, model_client=Model(),
         logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **k: None,
+
     )
     state = ModelLoopRunState(tool_calls=118)
     output = asyncio.run(run_model_loop(

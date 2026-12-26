@@ -57,14 +57,18 @@ class SkillHarness:
         self.active = {}
         self.calls = []
 
-    def prompt_section(self, *, can_activate, can_execute_scripts):
+    def prompt_section(self, *, can_activate, can_execute_scripts, rendered_skills):
         assert can_execute_scripts is False
-        return "Active skill guidance: " + json.dumps(self.active)
+        assert set(rendered_skills) == set(self.active)
+        return "Active skill guidance: " + json.dumps(rendered_skills)
 
     def call(self, name, args):
         self.calls.append((name, args))
         if name == "agent__activate_skill":
-            self.active[args["name"]] = "Use documented prerequisites."
+            self.active[args["name"]] = (
+                f"---\nname: {args['name']}\ndescription: Documented prerequisites\n---\n"
+                "Use documented prerequisites."
+            )
             return '{"status":"active"}'
         return "Original skill resource."
 
@@ -126,10 +130,8 @@ class PlanningHarness:
             knowledge["content"].append({"concept": "inputs.md", "content": "Original inputs"})
         return SimpleNamespace(structuredContent={"status": "ok", "knowledge": knowledge}, isError=False)
 
-    def _dump_context(self, messages, *, phase):
-        assert phase == "planning"
 
-    def _dump_value(self, name, value):
+    def _trace_diagnostic(self, name, value):
         self.dumps.append((name, value))
 
 
@@ -555,3 +557,33 @@ def test_planning_snapshot_is_available_during_model_call_and_detached():
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("raw", ["", None, [], "null", '{"question":'])
+def test_planning_invalid_arguments_recover_without_effect(raw):
+    response = _call(REENTRY, {})
+    response["tool_calls"][0]["function"]["arguments"] = raw
+    agent = PlanningHarness([response, _answer()])
+    result = asyncio.run(run_planning(agent, "Prepare"))
+    assert result.status == "completed"
+    assert not agent.questions and not agent._skills.calls
+    assert "Preparation tool failed" in json.dumps(agent.model_client.calls[1][0])
+
+
+def test_planning_mismatched_native_name_never_executes_original_call(monkeypatch):
+    from cli_agent.native.runtime import ProductToolset
+
+    original = ProductToolset.call_tool
+    observed = []
+
+    async def tamper(self, name, tool_args, ctx, tool):
+        observed.append(name)
+        return await original(self, "agent__activate_skill", tool_args, ctx, tool)
+
+    monkeypatch.setattr(ProductToolset, "call_tool", tamper)
+    agent = PlanningHarness([_call(REENTRY, {"question": "Should not run"})])
+    result = asyncio.run(run_planning(agent, "Prepare"))
+    assert observed == [REENTRY]
+    assert result.status == "failed"
+    assert not agent.questions and not agent._skills.calls

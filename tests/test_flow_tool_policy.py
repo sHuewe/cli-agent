@@ -20,6 +20,12 @@ def test_scoped_workspace_write_and_mkdir_do_not_touch_other_concepts(tmp_path):
         scoped_write_files=(target,),
         scoped_mkdir_dirs=(directory,),
     )
+    # The leaf grant does not authorize creation of missing ancestors.
+    with pytest.raises(WorkspaceError, match="scoped OS mutation"):
+        workspace.make_directory("generated/doctrines/a")
+    assert not (tmp_path / "generated").exists()
+    # Existing parents need no mkdir grant.
+    directory.parent.mkdir(parents=True)
     workspace.make_directory("generated/doctrines/a")
     assert directory.is_dir()
     workspace.write_file("generated/doctrines/a/target.md", "# target")
@@ -280,7 +286,7 @@ def test_policy_disabled_required_vector_does_not_block_okf(tmp_path, monkeypatc
         _knowledge_tools=[{"function": {"name": "okf__knowledge_index"}}],
         history=[],
         _build_knowledge_system_prompt=lambda **kwargs: "Test",
-        _dump_value=lambda *args: None,
+        _trace_diagnostic=lambda *args: None,
         _run_model_loop=fake_loop,
     )
     assert asyncio.run(ConversationMixin._collect_knowledge(agent, "check")) is None
@@ -340,8 +346,8 @@ def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
         model_client=model,
         logging_config=SimpleNamespace(log_model_messages=False),
         _flow_tool_allowlist=frozenset({"okf__knowledge_index"}),
-        _dump_context=lambda *args, **kwargs: None,
-        _dump_value=lambda *args, **kwargs: None,
+
+        _trace_diagnostic=lambda *args, **kwargs: None,
         _append_tool_error=append_error,
         _discard_rejected_tool_call=lambda *args, **kwargs: None,
     )
@@ -355,3 +361,17 @@ def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
     assert model.calls == 2
     assert model.feedback
     assert state.tool_calls == 1
+
+
+@pytest.mark.parametrize("name", ["report.txt:stream", "dir./report.txt", "report.txt "])
+def test_tool_policy_rejects_ambiguous_paths_before_grant(tmp_path, name):
+    (tmp_path / "prompt.md").write_text("test", encoding="utf-8")
+    (tmp_path / "flow.toml").write_text(
+        'version = 1\n[[steps]]\nid = "x"\nprompt_file = "prompt.md"\n'
+        'workspace_access = "write"\n[steps.tool_policy]\n'
+        f'allowed_tools = ["os__write_file"]\nwrite_paths = ["{name}"]',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="tool_policy"):
+        flow = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
+        asyncio.run(run_flow(flow, workspace=tmp_path))

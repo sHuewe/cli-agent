@@ -1,0 +1,106 @@
+"""Product-owned source metadata and plan state over the native evidence session.
+
+The native capability owns evidence mutations and inference. This adapter
+preserves the product's source IDs, artifact provenance and saved-session wire
+format while keeping its optional task plan independent of evidence records.
+"""
+from __future__ import annotations
+
+import copy
+import json
+
+from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
+from cli_agent.evidence.core import EvidenceInputError, visible_evidence_state
+from cli_agent.state.evidence_tools import MODEL_TOOLS, source_artifacts_from_evidences
+from cli_agent.state.product_sources import ProductSourceRegistry
+from cli_agent.state.plan import PlanState
+
+
+class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
+    def __init__(self):
+        self._plan_state = PlanState()
+        super().__init__()
+
+    @property
+    def plan(self):
+        return self._plan_state.plan
+
+    @plan.setter
+    def plan(self, value):
+        self._plan_state.plan = value
+
+    def update_plan(self, args):
+        return self._plan_state.update(args)
+
+    compact_plan = staticmethod(PlanState.compact_plan)
+
+    def begin_task(self):
+        from cli_agent.native.tool_results import clear_pending_tool_results
+        clear_pending_tool_results(self)
+        self.plan = None
+        super().begin_task()
+        for source in self.tool_results.values():
+            self.expire_artifact_source(source)
+        for record in self.evidences.values():
+            record.pop("plan_step_id", None)  # migrate an old persisted entry
+            for source in record["tool_calls"]:
+                self.expire_artifact_source(source)
+
+    def set_user_evidence_at_checkpoint(self, args, *, create):
+        """Exclusive product worker is suspended at a main request boundary.
+
+        The trusted session controller, not an LLM tool, authorizes this path.
+        Do not clear the native capability's active/concurrency guard.
+        """
+        self._set_user_evidence(args, create=create)
+
+    def release_changed_evidence_sources(self, before):
+        # A manual edit/delete may invalidate a previous compaction decision.
+        # Re-expose original tool results unless another unchanged record cites
+        # them. Keep unrelated rejection compaction and immutable source IDs.
+        unchanged = {source["call_id"] for key, entry in self.evidences.items()
+                     if entry == before.get(key) for source in entry["tool_calls"]}
+        changed = {source["call_id"] for key, entry in before.items()
+                   if entry != self.evidences.get(key) for source in entry["tool_calls"]
+                   if source.get("source_kind", "tool") == "tool"}
+        self.compacted.difference_update(changed - unchanged)
+
+    def model_snapshot(self):
+        snapshot = super().model_snapshot()
+        if self.plan is not None:
+            snapshot["plan"] = copy.deepcopy(self.plan)
+        artifacts = source_artifacts_from_evidences(self.evidences)
+        if artifacts:
+            snapshot["source_artifacts"] = artifacts
+        return snapshot
+
+    def _check_budget(self, entries):
+        super()._check_budget(entries)
+        # Authorized artifact metadata is projected too; retain the product's
+        # evidence size bound independently of its bounded task plan.
+        projected = visible_evidence_state(entries)
+        for item in projected["evidences"]:
+            item["validation_status"] = entries[item["id"]].get("validation_status", "not_validated")
+        artifacts = source_artifacts_from_evidences(entries)
+        if artifacts:
+            projected["source_artifacts"] = artifacts
+        if len(json.dumps(projected, ensure_ascii=False).encode("utf-8")) > 32000:
+            raise EvidenceInputError("Evidence state exceeds the size limit.")
+
+    def snapshot(self):
+        return {"evidences": copy.deepcopy(list(self.evidences.values())),
+                **({"plan": copy.deepcopy(self.plan)} if self.plan is not None else {}),
+                "compacted_tool_call_ids": sorted(self.compacted)}
+
+    def tool_definitions(self):
+        return [copy.deepcopy(MODEL_TOOLS[0]), *[
+            {"type": "function", "function": {"name": tool.name,
+             "description": tool.description, "parameters": copy.deepcopy(tool.parameters_json_schema)}}
+            for tool in EvidenceCapability.tool_definitions()
+        ]]
+
+    def project(self, messages):
+        from cli_agent.native.provider import native_messages, product_messages
+        capability = EvidenceCapability(session=self, registered_sources=True, drop_compacted_pairs=True)
+        return product_messages(capability.project_registered_preview(
+            native_messages(messages, trusted_tool_results=True)))

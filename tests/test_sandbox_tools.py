@@ -890,3 +890,99 @@ async def test_network_model_calls_require_approval_and_offline_does_not(tmp_pat
             if online and decision is not True:
                 assert any("not approved" in m.get("content", "") for m in model.seen[-1][0]
                            if m.get("role") == "tool")
+
+
+@pytest.mark.asyncio
+async def test_workspace_import_has_no_private_artifact_exception(tmp_path):
+    from cli_agent.platform.os_operations import WorkspaceError
+    from cli_agent.settings.config import McpServerConfig
+
+    os_server = McpServerConfig(name="os", command="unused", built_in=True)
+    agent = CliAgent(tmp_path, Model(), (os_server,), workspace_access="read", sandbox_policy=POLICY)
+    agent._active_servers.add("os")
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
+    store = agent._result_artifacts
+    ref = store.save("private data", structured=False)
+    assert store.workspace.resolve_readable_file(ref, direct=True) == tmp_path.resolve() / ref
+    # The workspace policy itself must deny the session path, independently
+    # of the earlier sandbox-relative-path syntax validation.
+    assert not store.import_workspace.allowed_paths
+    with pytest.raises(WorkspaceError):
+        store.import_workspace.resolve_readable_file(ref, direct=True)
+    with pytest.raises(SandboxError):
+        SandboxTools._workspace_input(agent, ref, 100)
+
+    # The registered route still works, with original identity and digest.
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+        "code": "print(1)", "language": "python",
+        "inputs": [{"name": "data.txt", "artifact": ref}],
+    })
+    assert fake.calls[-1][2]["input/data.txt"] == b"private data"
+    await agent.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link_type", ["hardlink", "symlink"])
+async def test_workspace_import_rejects_link_alias_of_private_artifact(tmp_path, link_type):
+    import os
+    from cli_agent.platform.os_operations import WorkspaceError
+    from cli_agent.settings.config import McpServerConfig
+
+    os_server = McpServerConfig(name="os", command="unused", built_in=True)
+    agent = CliAgent(tmp_path, Model(), (os_server,), workspace_access="read", sandbox_policy=POLICY)
+    agent._active_servers.add("os")
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
+    store = agent._result_artifacts
+    ref = store.save("private data", structured=False)
+    alias = tmp_path / "alias.txt"
+    try:
+        try:
+            if link_type == "hardlink":
+                os.link(tmp_path / ref, alias)
+            else:
+                alias.symlink_to(tmp_path / ref)
+        except OSError:
+            pytest.skip(f"{link_type} not available on the test filesystem")
+        with pytest.raises(WorkspaceError):
+            SandboxTools._workspace_input(agent, "alias.txt", 100)
+    finally:
+        alias.unlink(missing_ok=True)
+        await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_rejects_excessive_implicit_entries_before_executor(tmp_path, monkeypatch):
+    from cli_agent.sandbox import runtime
+
+    agent = CliAgent(tmp_path, Model(), (), sandbox_policy=POLICY)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    monkeypatch.setattr(runtime, "MAX_FILES", 4)
+    with pytest.raises(SandboxError, match="entry quota"):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+            "code": "print(1)", "language": "python",
+            "inputs": [{"name": "a/b/c/d/file", "text": ""}],
+        })
+    assert not fake.calls
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_rejects_excessive_result_entries_before_registration(tmp_path, monkeypatch):
+    from cli_agent.sandbox import runtime
+
+    class ExcessiveResult(FakeRuntime):
+        async def execute(self, runtime, argv, files):
+            return ExecutionResult(0, "", "", {"a/b/c/d/file": b""})
+
+    agent = CliAgent(tmp_path, Model(), (), sandbox_policy=POLICY)
+    agent._sandbox_tools.runtime = ExcessiveResult()
+    monkeypatch.setattr(runtime, "MAX_FILES", 4)
+    with pytest.raises(SandboxError, match="entry quota"):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+            "code": "print(1)", "language": "python",
+        })
+    assert not agent._result_artifacts._memory_files
+    await agent.close()

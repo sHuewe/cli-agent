@@ -1077,3 +1077,92 @@ def test_chroma_agui_result_allowlist_rejects_malformed_summaries(summary):
         "vector__knowledge_search",
         {"status": "success", "search_summary": summary},
     ) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failed_part', ['primary', 'sidecar'])
+async def test_export_failure_is_terminal_error_but_preserves_answer(tmp_path, monkeypatch, failed_part):
+    from pathlib import Path
+    from cli_agent.context.file_context import OutputTarget, prepare_output_target
+    from cli_agent.settings.output_labels import sidecar_path
+
+    target = prepare_output_target(tmp_path, Path('answer.md'), overwrite=False)
+    target.configure_ai_label(tmp_path, mode='sidecar', model='test', provider='openai', response_format='text')
+    failed_path = target.path if failed_part == 'primary' else sidecar_path(target.path)
+    original = OutputTarget._write_text
+    def fail_selected(self, text):
+        if self.path == failed_path:
+            raise OSError('private export details')
+        original(self, text)
+    monkeypatch.setattr(OutputTarget, '_write_text', fail_selected)
+    service = AgentApiService(AgUiAgent, output_target=target)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service)), base_url='http://127.0.0.1:9191') as client:
+            auth = {'Authorization': 'Bearer ' + service.token, 'Accept': 'text/event-stream'}
+            events = _events(await client.post('/ag-ui', json=_input('export-thread', 'Hi'), headers=auth))
+        assert events[-1]['type'] == 'RUN_ERROR'
+        assert events[-1]['code'] == 'output_error'
+        assert 'private export details' not in events[-1]['message']
+        assert any(e.get('delta') == 'reply Hi' for e in events)
+        assert not any(e['type'] == 'RUN_FINISHED' for e in events)
+        session = next(iter(service.sessions.values()))
+        assert session._run.status == 'failed'
+        assert session._run.answer == 'reply Hi'
+        assert target.path.exists() == (failed_part == 'sidecar')
+        assert not sidecar_path(target.path).exists()
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", [False, True])
+async def test_manual_pause_http_interrupt_and_resume_uses_standard_agui_events(end):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class PausingAgent(AgUiAgent):
+        async def ask(self, prompt):
+            self.calls.append(prompt)
+            started.set()
+            await release.wait()
+            await self._run_pause_checkpoint()
+            return "finished"
+
+    service = AgentApiService(PausingAgent)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(service)),
+            base_url="http://127.0.0.1:9191",
+        ) as client:
+            auth = {"Authorization": "Bearer " + service.token, "Accept": "text/event-stream"}
+            first = _input("pause-thread", "task")
+            pending = asyncio.create_task(client.post("/ag-ui", json=first, headers=auth))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                control = {"action": "pause", "threadId": "pause-thread", "runId": first["runId"]}
+                assert (await client.post("/ag-ui", json=control, headers={})).status_code == 401
+                assert (await client.post("/ag-ui", json={**control, "runId": "stale"}, headers=auth)).status_code == 409
+                request = await client.post("/ag-ui", json=control, headers=auth)
+                assert request.status_code == 202
+                assert request.json() == {"status": "pausing"}
+            finally:
+                release.set()
+            events = _events(await asyncio.wait_for(pending, timeout=5))
+            interrupt = events[-1]["outcome"]["interrupts"][0]
+            assert interrupt["reason"] == "user_pause"
+            assert "toolCallId" not in interrupt
+            entry = {"interruptId": interrupt["id"], "status": "cancelled" if end else "resolved"}
+            if not end:
+                entry["payload"] = {}
+            second = _input("pause-thread", "task", messages=first["messages"], resume=[entry])
+            _INPUT_VALIDATOR.validate(second)
+            continued = _events(await client.post("/ag-ui", json=second, headers=auth))
+            assert continued[0]["runId"] == second["runId"]
+            if end:
+                assert not any(e["type"] == "TEXT_MESSAGE_CONTENT" for e in continued)
+            else:
+                assert any(e.get("delta") == "finished" for e in continued)
+            assert continued[-1]["type"] == "RUN_FINISHED"
+            assert next(iter(service.sessions.values())).agent.calls == ["task"]
+    finally:
+        release.set()
+        await service.shutdown()

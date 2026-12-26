@@ -168,7 +168,6 @@ async def test_model_loop_hands_off_frontend_tools_without_mcp_execution():
         model_client = FakeModel()
         logging_config = SimpleNamespace(log_model_messages=False, log_tool_calls=False)
         _agui_frontend_tools = normalize_frontend_tools([definition()], server_names=set())
-        def _dump_context(self, *a, **kw): pass
 
     agent = FakeAgent()
     with pytest.raises(FrontendToolHandoff) as raised:
@@ -355,7 +354,6 @@ async def test_real_conversation_mixin_resumes_checkpoint_without_replaying_prom
             self.calls = 0
 
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             self.calls += 1
@@ -501,8 +499,11 @@ async def test_agui_tool_result_from_another_thread_is_rejected():
                     *inp["messages"], *completed_messages()[1:],
                 ],
             }, headers=headers)
-            assert second.status_code == 200
+            assert second.status_code == 409
             assert len(service.sessions) == 2
+            other_session = service.sessions[service._agui_threads["different"]]
+            assert other_session.agent.started == 0
+            assert other_session._pending_frontend is None
             first_session = service.sessions[service._agui_threads["original"]]
             assert first_session._pending_frontend[0].id == "call-1"
     finally:
@@ -602,7 +603,6 @@ async def test_model_loop_routes_only_advertised_frontend_tool_calls():
         logging_config = SimpleNamespace(log_model_messages=False, log_tool_calls=False)
         _agui_frontend_tools = normalize_frontend_tools([definition()], server_names=set())
 
-        def _dump_context(self, *_args, **_kwargs): pass
         def _append_tool_error(self, messages, tool_call, name, text):
             item = {"role": "tool", "content": text, "tool_call_id": tool_call["id"]}
             messages.append(item)
@@ -720,7 +720,6 @@ async def test_frontend_tool_budget_is_counted_before_any_backend_side_effect():
         _agui_frontend_tools = normalize_frontend_tools(
             [definition()], server_names=set()
         )
-        def _dump_context(self, *_args, **_kwargs): pass
 
     with pytest.raises(RuntimeError, match="Tool-Aufrufen"):
         await run_model_loop(
@@ -762,7 +761,6 @@ async def test_frontend_continuation_repairs_json_response_and_preserves_budget(
             self.calls = 0
 
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             assert kwargs["run_state"].tool_calls == 3
@@ -827,7 +825,6 @@ async def test_json_repair_frontend_tool_handoff_saves_checkpoint_and_resumes():
         def _build_reference_context_message(self, **kwargs): return None
         def _build_system_prompt(self, **kwargs): return "Trusted policy"
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, *, messages, run_state, **kwargs):
             self.calls += 1
@@ -921,7 +918,6 @@ async def test_frontend_handoff_during_json_repair_keeps_checkpoint_and_budget()
         def _build_reference_context_message(self, **_kwargs): return None
         def _build_system_prompt(self, **_kwargs): return "trusted"
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             self.calls += 1
@@ -975,7 +971,6 @@ async def test_repair_budget_is_not_reset_by_repeated_frontend_handoffs():
         def _build_reference_context_message(self, **_kwargs): return None
         def _build_system_prompt(self, **_kwargs): return "trusted"
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
             self.calls += 1
@@ -1002,6 +997,18 @@ async def test_repair_budget_is_not_reset_by_repeated_frontend_handoffs():
     assert agent.calls == 8
     assert agent.history == []
 
+
+
+async def _project_resumed_evidence(agent, messages):
+    from types import SimpleNamespace
+    from cli_agent.evidence.capability import EvidenceCapability
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.native.tool_results import take_trusted_tool_result
+    state = agent._evidence_state
+    capability = EvidenceCapability(session=state, registered_sources=True, drop_compacted_pairs=True,
+                                    trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
+    return product_messages(await capability.project_registered_request(
+        SimpleNamespace(run_id="resumed", model=None), native_messages(messages, trusted_tool_results=True)))
 
 
 @pytest.mark.asyncio
@@ -1033,10 +1040,10 @@ async def test_frontend_evidence_source_registered_on_resume():
         def _model_tools(self):
             return []
 
-        def _dump_context(self, *_args, **_kwargs):
-            pass
 
         async def _run_model_loop(self, **kwargs):
+            assert not self._evidence_state.tool_results
+            await _project_resumed_evidence(self, kwargs["messages"])
             self._evidence_state.update({
                 "evidences": [{
                     "id": "view_open",
@@ -1093,10 +1100,9 @@ async def test_failed_frontend_result_cannot_be_used_as_evidence():
         def _model_tools(self):
             return []
 
-        def _dump_context(self, *_args, **_kwargs):
-            pass
 
         async def _run_model_loop(self, **kwargs):
+            await _project_resumed_evidence(self, kwargs["messages"])
             assert "front-fail" not in self._evidence_state.tool_results
             assert "ERROR: denied" in kwargs["messages"][-1]["content"]
             assert "_meta" not in messages_for_model(kwargs["messages"])[-1]
@@ -1174,10 +1180,10 @@ async def test_resumed_frontend_results_expose_verified_short_source_refs():
             self._agui_frontend_tools = {}
 
         def _model_tools(self): return []
-        def _dump_context(self, *_args, **_kwargs): pass
 
         async def _run_model_loop(self, **kwargs):
-            self.received = kwargs["messages"]
+            assert not self._evidence_state.tool_results
+            self.received = await _project_resumed_evidence(self, kwargs["messages"])
             return "Done"
 
     agent = Agent()
@@ -1192,6 +1198,95 @@ async def test_resumed_frontend_results_expose_verified_short_source_refs():
     assert agent._evidence_state.tool_results["one"]["source_ref"] == "S1"
     assert agent._evidence_state.tool_results["two"]["source_ref"] == "S2"
     assert "failed" not in agent._evidence_state.tool_results
-    assert agent.received[-3]["content"].startswith("[Quelle S1: show_view]")
-    assert json.loads(agent.received[-2]["content"])["source_ref"] == "S2"
-    assert agent.received[-1]["content"] == "ERROR: denied"
+    received = [m for m in agent.received if m["role"] == "tool"]
+    assert received[-3]["content"].startswith("[Quelle S1: show_view]")
+    assert json.loads(received[-2]["content"])["source_ref"] == "S2"
+    assert received[-1]["content"] == "ERROR: denied"
+
+
+
+@pytest.mark.asyncio
+async def test_malformed_frontend_arguments_are_rejected_without_handoff():
+    from cli_agent.runtime.agent_conversation import ConversationMixin
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, *, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "invalid", "type": "function",
+                     "function": {"name": "show_view", "arguments": ""}},
+                ]}
+            assert any("valid JSON arguments" in m.get("content", "")
+                       for m in messages if m.get("role") == "tool")
+            return {"role": "assistant", "content": "No handoff"}
+
+    class FakeAgent:
+        model_client = FakeModel()
+        logging_config = SimpleNamespace(log_model_messages=False, log_tool_calls=False)
+        _agui_frontend_tools = normalize_frontend_tools([definition()], server_names=set())
+        _append_tool_error = ConversationMixin._append_tool_error
+        _discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call
+
+
+    agent = FakeAgent()
+    assert await run_model_loop(
+        agent, messages=[{"role": "system", "content": "trusted"}],
+        tools=list(agent._agui_frontend_tools.values()), routes={}, enabled_server_names=set(),
+        max_tool_calls=4, phase="main",
+    ) == "No handoff"
+
+
+@pytest.mark.parametrize("name", [
+    "agent__start_sub_run", "agent__request_image_extraction", "agent__future_tool",
+    "knowledge_reentry__request_additional_knowledge", "skill__future__tool", "a2a__other__ask",
+])
+def test_frontend_cannot_shadow_internal_names_without_discovery(name):
+    with pytest.raises(ValueError, match="colliding"):
+        normalize_frontend_tools([definition(name)], server_names=set())
+
+
+def test_frontend_size_and_structure_checked_before_schema_worker(monkeypatch):
+    from cli_agent.security import mcp_schema_guard
+    def no_validation(*args, **kwargs):
+        pytest.fail('over-budget definition reached schema validation')
+    monkeypatch.setattr(mcp_schema_guard, 'check_draft202012_schemas', no_validation)
+    deep = {}
+    for _ in range(60):
+        deep = {'nested': deep}
+    for schema in ({'x': 'z' * 66000}, deep, {'x': [0] * 5000}):
+        with pytest.raises(ValueError, match='too large|structure limit'):
+            normalize_frontend_tools([{'name': 'safe', 'description': 'demo', 'parameters': schema}], server_names=set())
+
+
+@pytest.mark.asyncio
+async def test_frontend_schema_wait_does_not_block_health_or_create_thread(monkeypatch):
+    import asyncio
+    import httpx
+    from cli_agent.security import mcp_schema_guard
+    from cli_agent.interfaces.agent_api import AgentApiService, create_app
+    started, release = asyncio.Event(), asyncio.Event()
+    async def slow_validation(schemas):
+        started.set()
+        await release.wait()
+        raise RuntimeError('over budget')
+    monkeypatch.setattr(mcp_schema_guard, 'check_draft202012_schemas_async', slow_validation)
+    def no_agent(_session):
+        pytest.fail('Invalid schema must not create an agent')
+    service = AgentApiService(no_agent)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service)), base_url='http://127.0.0.1:9191') as client:
+        headers = {'Authorization': 'Bearer ' + service.token, 'Accept': 'text/event-stream'}
+        pending = asyncio.create_task(client.post('/ag-ui', headers=headers, json={
+            'threadId': 'budget', 'runId': 'run', 'messages': [{'id': 'u', 'role': 'user', 'content': 'Hi'}], 'tools': [definition()],
+        }))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            result = await asyncio.wait_for(client.get('/health', headers=headers), 1)
+            assert result.status_code == 200
+            assert not service.sessions
+        finally:
+            release.set()
+        assert (await pending).status_code == 400

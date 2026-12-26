@@ -7,7 +7,6 @@ from cli_agent.security.audit import record_security_event
 import json
 import logging
 import os
-import sys
 import tempfile
 from pathlib import Path
 from contextlib import AsyncExitStack
@@ -18,22 +17,20 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from cli_agent.security.mcp_diagnostics import install_managed_mcp_diagnostics
 from cli_agent.security.mcp_path_policy import write_path_policy
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
-from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.context.agent_knowledge import EXPECTED_KNOWLEDGE_TOOLS
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
-from cli_agent.state.agent_types import ServerConfig, ToolRoute, _RuntimeMcpServerConfig
+from cli_agent.state.agent_types import EffectToolSession, ServerConfig, ToolRoute, _RuntimeMcpServerConfig
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME
-from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
+from cli_agent.settings.admin_config import resolve_trusted_stdio_command
 from cli_agent.security.mcp_limits import (
     MCP_INITIALIZE_TIMEOUT_SECONDS,
     MCP_LIST_TOOLS_TIMEOUT_SECONDS,
     await_mcp_operation,
 )
-from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata
+from cli_agent.security.tool_names import is_reserved_internal_tool_name
+from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata_async
 from cli_agent.security.network_policy import validate_http_url
 from cli_agent.security.tls import create_tls_context
 from cli_agent.platform.workspace_access import (
@@ -44,20 +41,12 @@ from cli_agent.platform.workspace_access import (
 )
 
 def _stdio_error_stream(stack: AsyncExitStack):
-    """Provide a real OS file descriptor for the MCP subprocess stderr.
+    """Discard untrusted subprocess stderr without persisting it locally.
 
-    Notebook kernels replace sys.stderr with an IPython stream whose fileno()
-    raises UnsupportedOperation. On Windows anyio passes this object through
-    subprocess.Popen, so the stdio MCP subprocess cannot be started.
+    The OS null device also supplies the real descriptor needed by Windows
+    subprocesses and notebook hosts with non-file stderr streams.
     """
-    try:
-        stream = sys.stderr
-        os.fstat(stream.fileno())
-    except (AttributeError, OSError, ValueError, TypeError):
-        # Keep the fallback alive for the entire MCP transport lifetime.
-        # TemporaryFile is removed automatically when the stack closes.
-        return stack.enter_context(tempfile.TemporaryFile(mode="w+t", encoding="utf-8"))
-    return stream
+    return stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
 
 
 logger = logging.getLogger("cli_agent.runtime.agent_mcp")
@@ -100,10 +89,10 @@ class CancellableClientSession(ClientSession):
                         )),
                         related_request_id=request_id,
                     )
-                except Exception:
+                except Exception as exc:
                     logger.warning(
-                        "mcp_cancel_notification_failed request_id=%s",
-                        request_id, exc_info=True,
+                        "mcp_cancel_notification_failed request_id=%s error_type=%s",
+                        request_id, type(exc).__name__,
                     )
             if scope.cancel_called:
                 logger.warning("mcp_cancel_notification_timeout request_id=%s", request_id)
@@ -145,6 +134,12 @@ class McpLifecycleMixin:
                 pass
             server_stack = self._server_stacks.pop(server_name, None)
             if server_stack is not None:
+                # A later discovery can return a different contract under the
+                # same tool name. Interactive grants cannot cross that boundary.
+                self._session_approved_tools.difference_update(
+                    name for name, route in self._tool_routes.items()
+                    if route[2].name == server_name
+                )
                 try:
                     await server_stack.aclose()
                 finally:
@@ -177,9 +172,10 @@ class McpLifecycleMixin:
     async def start(self) -> None:
         if self._exit_stack is not None:
             return
+        self._session_approved_tools.clear()
         if getattr(self.logging_config, "debug_trace", False) is True:
             self._debug_trace = DebugTrace(self.workspace_directory)
-            trace_event(self, "session.started", flow_step=getattr(self, "dump_file_prefix", None))
+            trace_event(self, "session.started", flow_step=getattr(self, "trace_step", None))
         stack = AsyncExitStack()
         await stack.__aenter__()
         try:
@@ -205,6 +201,7 @@ class McpLifecycleMixin:
                 trace_event(self, "session.ready", system_prompt=system_prompt, tools=self._model_tools())
             self._exit_stack = stack
         except BaseException as exc:
+            self._session_approved_tools.clear()
             trace_event(self, "session.start_failed", error_type=type(exc).__name__)
             if getattr(self, "_debug_trace", None) is not None:
                 self._debug_trace.close()
@@ -268,7 +265,7 @@ class McpLifecycleMixin:
                 timeout_seconds=MCP_LIST_TOOLS_TIMEOUT_SECONDS,
                 operation=f"MCP-Server {server_config.name!r}: list_tools",
             )
-            validate_mcp_server_metadata(
+            await validate_mcp_server_metadata_async(
                 server_name=server_config.name,
                 instructions=instructions,
                 tools=list(listed.tools),
@@ -287,7 +284,7 @@ class McpLifecycleMixin:
                 # This name is handled inside the main model loop, not by
                 # MCP routing. Reject any MCP spelling that would shadow it
                 # before committing routes, tool definitions or identity state.
-                if exposed_name in {PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME} | SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(exposed_name) or exposed_name.startswith("a2a__"):
+                if is_reserved_internal_tool_name(exposed_name):
                     raise RuntimeError(
                         f"MCP tool name {exposed_name!r} is reserved for an "
                         "internal agent tool."
@@ -325,6 +322,10 @@ class McpLifecycleMixin:
     async def _start_knowledge_server(self, stack: AsyncExitStack) -> None:
         options = self._okf_options
         if options is None: return
+        from cli_agent.security.local_sources import resolve_local_source
+        # Revalidate before starting/restarting the worker, even for an
+        # optional source: a forbidden destination is not ordinary absence.
+        resolve_local_source(options.repository)
         if not options.repository.is_dir():
             error = ValueError(f"Konfiguriertes OKF-Repository existiert nicht oder kein Verzeichnis: {options.repository}")
             if options.required: raise error
@@ -358,7 +359,7 @@ class McpLifecycleMixin:
                 timeout_seconds=MCP_LIST_TOOLS_TIMEOUT_SECONDS,
                 operation=f"MCP-Server {server_config.name!r}: list_tools",
             )
-            validate_mcp_server_metadata(
+            await validate_mcp_server_metadata_async(
                 server_name=server_config.name,
                 instructions=instructions,
                 tools=list(listed.tools),
@@ -398,6 +399,10 @@ class McpLifecycleMixin:
                     ),
                 )
             else:
+                from cli_agent.context.knowledge_vector import (
+                    VectorKnowledgeSession, db_path, source_root,
+                )
+
                 root = source_root(
                     config,
                     okf_root=self._okf_options.repository if self._okf_options else None,
@@ -509,10 +514,71 @@ class McpLifecycleMixin:
         headers["Authorization"] = f"Bearer {token}"
         return headers
 
-    async def _connect_server(self, stack: AsyncExitStack, server_config: ServerConfig) -> tuple[ClientSession, str | None]:
+    def _prepare_vision_environment(self, stack: AsyncExitStack, environment: dict[str, str], vision) -> None:
+        """Authorize the original credential, then pass only a fixed child channel."""
+        from dataclasses import asdict, replace
+        from urllib.parse import urlsplit
+        from cli_agent.models.model_factory import _validate_api_key_env
+        from cli_agent.platform.vision_analysis import VISION_CONFIG_ENV, VISION_CREDENTIAL_ENV
+        from cli_agent.settings.admin_config import ModelCredentialRule
+
+        validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
+        _validate_api_key_env(vision, self._model_credential_rules)
+        hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
+        rules = []
+        if vision.api_key_env:
+            credential = os.environ.get(vision.api_key_env)
+            if not credential:
+                raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")
+            # A user-selected name is data, never a Python startup setting or
+            # another child policy field. Only this fixed channel is forwarded.
+            environment[VISION_CREDENTIAL_ENV] = credential
+            vision = replace(vision, api_key_env=VISION_CREDENTIAL_ENV)
+            rules.append(asdict(ModelCredentialRule(vision.provider, hostname, (VISION_CREDENTIAL_ENV,))))
+        else:
+            environment.pop(VISION_CREDENTIAL_ENV, None)
+        tls_trust = []
+        for rule in self.network.tls_trust:
+            if rule.host != hostname:
+                continue
+            # Preserve the parent's CA snapshot, not a mutable source file.
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="cli-agent-vision-tls-"))
+            ca_file = Path(directory) / "ca.pem"
+            ca_file.write_text(rule.ca_pem, encoding="ascii")
+            tls_trust.append({
+                "host": hostname, "ca_file": str(ca_file),
+                "include_default_cas": rule.include_default_cas,
+            })
+        environment[VISION_CONFIG_ENV] = json.dumps({
+            "model_config": asdict(vision),
+            "model_allowed_hosts": [hostname],
+            "model_credentials": rules,
+            "tls_trust": tls_trust,
+        })
+
+    async def _connect_server(self, stack: AsyncExitStack, server_config: ServerConfig) -> tuple[EffectToolSession, str | None]:
+        if server_config.transport == "native":
+            # Never accept a project-selected in-process implementation.
+            if (not isinstance(server_config, McpServerConfig)
+                    or not server_config.built_in or server_config.name != "data"
+                    or server_config.config != {"allow_write_files": False}
+                    or server_config.command or server_config.args or server_config.literal_args
+                    or server_config.env or server_config.url or server_config.headers):
+                raise PermissionError("Untrusted native tool configuration.")
+            from cli_agent.data.data_mcp_server import _server_instructions
+            from cli_agent.native.local_calculator import NativeCalculatorSession
+
+            local = NativeCalculatorSession()
+            stack.callback(local.close)
+            return local, _server_instructions("none")
+        install_managed_mcp_diagnostics()
         if server_config.transport == "stdio":
             if server_config.command is None: raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
             built_in = bool(getattr(server_config, "built_in", False))
+            command = (
+                self._resolve_stdio_value(server_config.command) if built_in
+                else resolve_trusted_stdio_command(server_config.command)
+            )
             environment = self._stdio_environment(built_in=built_in)
             environment.update(
                 {
@@ -521,62 +587,17 @@ class McpLifecycleMixin:
                     if built_in or not is_reserved_workspace_environment_name(key)
                 }
             )
-            if built_in and server_config.name == "os" and getattr(self, "_vision_explicit", False):
-                from dataclasses import asdict
-                from cli_agent.models.model_factory import _validate_api_key_env
-                vision = getattr(self, "_vision_model_config", None)
-                environment["CLI_AGENT_VISION_CONFIG"] = "null"
+            if built_in and server_config.name == "os":
+                from cli_agent.platform.vision_analysis import (
+                    VISION_CONFIG_ENV, legacy_vision_model_from_environment,
+                )
+                if getattr(self, "_vision_explicit", False):
+                    vision = getattr(self, "_vision_model_config", None)
+                    environment[VISION_CONFIG_ENV] = "null"
+                else:
+                    vision = legacy_vision_model_from_environment(self.network)
                 if vision is not None:
-                    from urllib.parse import urlsplit
-
-                    validate_http_url(vision.base_url, allowed_hosts=self.network.model_allowed_hosts, purpose="Vision model")
-                    if vision.provider == "openai":
-                        _validate_api_key_env(vision, self._model_credential_rules)
-                    # Pass the effective, already validated admin policy, scoped
-                    # to the selected model host. SDK policy may be instance-local.
-                    hostname = (urlsplit(vision.base_url).hostname or "").lower().rstrip(".")
-                    tls_trust = []
-                    for rule in self.network.tls_trust:
-                        if rule.host != hostname:
-                            continue
-                        # Preserve the parent's CA snapshot, not a potentially
-                        # changed source file. Do not put PEM bytes in the env.
-                        directory = stack.enter_context(
-                            tempfile.TemporaryDirectory(prefix="cli-agent-vision-tls-")
-                        )
-                        ca_file = Path(directory) / "ca.pem"
-                        ca_file.write_text(rule.ca_pem, encoding="ascii")
-                        tls_trust.append({
-                            "host": hostname, "ca_file": str(ca_file),
-                            "include_default_cas": rule.include_default_cas,
-                        })
-                    environment["CLI_AGENT_VISION_CONFIG"] = json.dumps({
-                        "model_config": asdict(vision),
-                        "model_allowed_hosts": [hostname],
-                        "model_credentials": [
-                            asdict(rule) for rule in self._model_credential_rules
-                            if rule.provider == vision.provider and rule.host == hostname
-                        ],
-                        "tls_trust": tls_trust,
-                    })
-                    if vision.provider == "openai" and vision.api_key_env:
-                        credential = os.environ.get(vision.api_key_env)
-                        if not credential:
-                            raise ValueError(f"Vision credential variable {vision.api_key_env!r} is missing.")
-                        environment[vision.api_key_env] = credential
-            elif built_in and server_config.name == "os" and os.environ.get("VISION_MODEL"):
-                # Pass only the explicitly selected Vision credential to the
-                # built-in OS process; the generic stdio environment is sanitized.
-                import re
-
-                for name in ("VISION_MODEL", "VISION_BASE_URL", "VISION_API_KEY_ENV", "VISION_TIMEOUT"):
-                    if name in os.environ:
-                        environment[name] = os.environ[name]
-                credential_name = os.getenv("VISION_API_KEY_ENV", "VISION_API_KEY")
-                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", credential_name):
-                    raise ValueError("VISION_API_KEY_ENV is invalid.")
-                if credential_name in os.environ:
-                    environment[credential_name] = os.environ[credential_name]
+                    self._prepare_vision_environment(stack, environment, vision)
             if not built_in:
                 environment[WORKSPACE_ACCESS_ENV] = self.workspace_access
                 environment.pop(WORKSPACE_DIRECTORY_ENV, None)
@@ -620,7 +641,7 @@ class McpLifecycleMixin:
                     write_path_policy(manifest_path, paths)
                     literal_args.extend(("--path-policy-file", str(manifest_path)))
             parameters = StdioServerParameters(
-                command=self._resolve_stdio_value(server_config.command),
+                command=command,
                 args=[
                     self._resolve_stdio_value(value)
                     for value in server_config.args
@@ -638,35 +659,50 @@ class McpLifecycleMixin:
                 purpose="MCP-Server",
             )
             headers = self._http_headers(server_config)
-            # A client with host-specific roots must never be reused for a
-            # different origin, even if a future MCP SDK follows redirects.
+            # Restrict every request (including SDK SSE resumption and
+            # redirect handling) to the exact approved endpoint.
             origin = httpx.URL(server_url)
 
-            async def check_origin(request: httpx.Request) -> None:
+            async def check_endpoint(request: httpx.Request) -> None:
                 target = request.url
-                if (target.scheme, target.host, target.port) != (origin.scheme, origin.host, origin.port):
-                    raise ValueError("MCP request attempted to leave the configured origin.")
+                if (target.scheme, target.host, target.port, target.raw_path) != (
+                    origin.scheme, origin.host, origin.port, origin.raw_path
+                ):
+                    raise ValueError("MCP request attempted to leave the configured endpoint.")
 
             http_client = await stack.enter_async_context(
                 httpx.AsyncClient(
                     headers=headers,
                     follow_redirects=False,
+                    # The MCP SDK follows same-origin redirects itself unless
+                    # its redirect budget is explicitly zero (including POST).
+                    max_redirects=0,
                     trust_env=False,
                     verify=create_tls_context(server_url, self.network.tls_trust),
-                    event_hooks={"request": [check_origin]},
+                    event_hooks={"request": [check_endpoint]},
                 )
             )
             connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection
         else: raise ValueError(f"Unsupported MCP transport: {server_config.transport!r}")
-        session = await stack.enter_async_context(CancellableClientSession(read_stream, write_stream))
-        initialize_result = await await_mcp_operation(
-            session.initialize(),
+        # Built-ins are also native MCPToolsets. Retain the protected worker
+        # transport and raw protocol result for the product effect broker.
+        from cli_agent.native.mcp import create_native_mcp, NativeMCPSession
+        toolset = create_native_mcp(
+            read_stream, write_stream, CancellableClientSession,
+            timeout=MCP_INITIALIZE_TIMEOUT_SECONDS + 1,
+        )
+        await await_mcp_operation(
+            stack.enter_async_context(toolset),
             timeout_seconds=MCP_INITIALIZE_TIMEOUT_SECONDS,
             operation=f"MCP-Server {server_config.name!r}: initialize",
         )
-        return session, initialize_result.instructions
+        return NativeMCPSession(toolset), toolset.instructions
 
     async def close(self) -> None:
+        # Interactive approvals belong to this connection/session lifetime.
+        # Clear even on an already-closed or partially initialized instance.
+        # Explicit CLI/Flow preapprovals live in the callback, not this set.
+        self._session_approved_tools.clear()
         from cli_agent.runtime.image_extraction import ImageContext
         self._image_context = ImageContext()
         self._image_model_client = None

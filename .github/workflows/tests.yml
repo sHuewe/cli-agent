@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -10,6 +10,15 @@ on:
 permissions:
   contents: read
 
+# Superseded PR runs should not consume another set of runners. Never
+# coalesce main, release tag or manually requested evidence runs.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Every PR keeps the base suite and trust-boundary checks on both platforms.
+# Full audit/compatibility evidence is required before merge to main, on
+# main/tag pushes, and on explicitly requested runs.
 jobs:
   release-check:
     name: Validate release tag and stable release ancestry
@@ -71,9 +80,133 @@ jobs:
           --cov-report=term-missing
           --cov-fail-under=85
 
+      - name: Check optimized Python security invariants for sub-PRs
+        if: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' }}
+        run: uv run --frozen --extra dev --extra telemetry python -O -m pytest tests/test_optimized_security.py -q
+
+  build-distributions:
+    name: Build candidate distributions once
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned uv
+        run: python -m pip install uv==0.12.13
+      - name: Verify lockfile
+        run: uv lock --check
+      - name: Build wheel and source distribution exactly once
+        run: uv build --no-sources
+      - name: Record distribution identity
+        shell: bash
+        run: |
+          # uv creates this local ignore marker in the output directory.
+          # It is not part of the immutable release payload.
+          rm -f dist/.gitignore
+          python scripts/release_artifacts.py record-build dist
+      - name: Upload immutable candidate distributions
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cli-agent-distributions-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  wheel-trust-contracts:
+    name: Built wheel trust-boundary contracts / ${{ matrix.os }}
+    needs: build-distributions
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned uv
+        run: python -m pip install uv==0.12.13
+      - name: Install locked dependencies without an editable project
+        run: uv sync --frozen --extra dev --extra telemetry --no-install-project
+      - name: Require immutable build artifact ID
+        shell: bash
+        env:
+          BUILD_ARTIFACT_ID: ${{ needs.build-distributions.outputs.artifact-id }}
+        run: python -c "import os; from scripts.release_artifacts import verify_artifact_id; verify_artifact_id(os.environ['BUILD_ARTIFACT_ID'])"
+      - name: Download the single candidate build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build-distributions.outputs.artifact-id }}
+          merge-multiple: true
+          path: dist
+      - name: Verify and install the candidate wheel
+        shell: bash
+        run: |
+          python scripts/release_artifacts.py verify-build dist
+          uv pip install --no-deps dist/*.whl
+          uv run --no-sync python -c "import cli_agent, pathlib, sys; assert pathlib.Path(cli_agent.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve()), cli_agent.__file__; print(cli_agent.__file__)"
+      - name: Record installed inventory and interpreter identity
+        shell: bash
+        run: |
+          uv pip freeze > wheel-dependency-inventory.txt
+          uv run --no-sync python -c "import platform, sys; print(platform.platform(), sys.version)" > wheel-runtime.txt
+      - name: Run trust-boundary contracts using installed wheel
+        run: >-
+          uv run --no-sync python -m pytest -q
+          tests/contracts
+          tests/test_native_provider_transport.py
+          tests/test_reusable_native_components.py
+          tests/test_secure_native_workspace.py
+          --junitxml=wheel-trust-contracts.xml
+      - name: Record successful contract identity and evidence hashes
+        env:
+          BUILD_ARTIFACT_ID: ${{ needs.build-distributions.outputs.artifact-id }}
+          CONTRACT_PLATFORM: ${{ matrix.os }}
+        shell: bash
+        run: python scripts/release_artifacts.py record-contract dist --platform "$CONTRACT_PLATFORM" --artifact-id "$BUILD_ARTIFACT_ID"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: wheel-trust-contracts-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            wheel-dependency-inventory.txt
+            wheel-runtime.txt
+            wheel-identity.json
+            wheel-trust-contracts.xml
+          if-no-files-found: error
+          retention-days: 30
+
+  optional-chroma-contracts:
+    name: Optional Chroma runtime contracts / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned uv
+        run: python -m pip install uv==0.12.13
+      - name: Sync locked optional profile
+        run: uv sync --frozen --extra dev --extra telemetry --extra rag
+      - name: Verify Chroma is installed (no optional skip in this job)
+        run: uv run --frozen --extra dev --extra telemetry --extra rag python -c "import chromadb"
+      - name: Run Chroma contracts
+        run: uv run --frozen --extra dev --extra telemetry --extra rag python -m pytest tests/contracts/test_optional_chroma.py tests/test_sdk_vector_rag.py tests/test_chroma_agent_knowledge.py -q
+      - name: Run optimized Chroma contracts
+        run: uv run --frozen --extra dev --extra telemetry --extra rag python -O -m pytest tests/contracts/test_optional_chroma.py -q
 
   branch-coverage:
     name: Audit coverage / ${{ matrix.os }}
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -151,18 +284,21 @@ jobs:
           retention-days: 30
 
   dependency-audit:
-    name: Dependency audit / ${{ matrix.os }} / ${{ matrix.profile }}
+    name: Dependency audit / ${{ matrix.os }} / Python ${{ matrix.python-version }} / ${{ matrix.profile }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         profile: [core, web, telemetry]
+        # Full evidence runs cover every supported Python minor; release sub-PRs
+        # retain the fast 3.11 reference matrix.
+        python-version: ${{ fromJSON((github.event_name != 'pull_request' || github.base_ref == 'main') && '["3.11","3.12","3.13","3.14"]' || '["3.11"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
       - name: Install pinned uv
         run: python -m pip install uv==0.12.13
       - name: Verify lockfile
@@ -171,31 +307,36 @@ jobs:
         shell: bash
         env:
           AUDIT_PROFILE: ${{ matrix.profile }}
+          AUDIT_PYTHON: ${{ matrix.python-version }}
         run: |
           if [[ "$AUDIT_PROFILE" == "core" ]]; then
-            uv sync --frozen --no-dev --no-install-project
+            uv sync --python "$AUDIT_PYTHON" --frozen --no-dev --no-install-project
           else
-            uv sync --frozen --no-dev --no-install-project --extra "$AUDIT_PROFILE"
+            uv sync --python "$AUDIT_PYTHON" --frozen --no-dev --no-install-project --extra "$AUDIT_PROFILE"
           fi
       - name: Audit installed profile using isolated scanner
         shell: bash
+        env:
+          AUDIT_PYTHON: ${{ matrix.python-version }}
         run: |
           mkdir -p audit
+          uv run --no-sync python -c 'import os, sys; actual = ".".join(map(str, sys.version_info[:2])); sys.exit(0 if actual == os.environ["AUDIT_PYTHON"] else f"Wrong audit interpreter: {actual}")'
           site_packages="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))' | tr -d '\r')"
           uv pip list --python .venv --format json > audit/dependencies.json
           uv tool run --from pip-audit==2.10.1 pip-audit --strict --path "$site_packages" --format json --output audit/pip-audit.json
+          python scripts/check_optional_dependency_audit.py audit/dependencies.json audit/pip-audit.json 0 --require-clean
       - name: Upload audit evidence (including findings)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: dependency-audit-${{ matrix.os }}-${{ matrix.profile }}-${{ github.sha }}
+          name: dependency-audit-${{ matrix.os }}-py${{ matrix.python-version }}-${{ matrix.profile }}-${{ github.sha }}
           path: audit/
           if-no-files-found: warn
           retention-days: 30
 
   compatibility-test:
     name: Compatibility / ${{ matrix.os }} / Python ${{ matrix.python-version }}
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -243,8 +384,11 @@ jobs:
 
   package:
     name: Build distributions and SBOM
-    needs: test
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
+    needs: [test, build-distributions]
     runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
 
     steps:
       - name: Check out repository
@@ -261,11 +405,27 @@ jobs:
       - name: Verify lockfile is current
         run: uv lock --check
 
-      - name: Sync locked runtime environment
-        run: uv sync --frozen
+      - name: Require immutable build artifact ID
+        env:
+          BUILD_ARTIFACT_ID: ${{ needs.build-distributions.outputs.artifact-id }}
+        run: python -c "import os; from scripts.release_artifacts import verify_artifact_id; verify_artifact_id(os.environ['BUILD_ARTIFACT_ID'])"
 
-      - name: Build wheel and source distribution
-        run: uv build --no-sources
+      - name: Download the single candidate build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build-distributions.outputs.artifact-id }}
+          merge-multiple: true
+          path: dist
+
+      - name: Verify candidate distribution identity
+        run: python scripts/release_artifacts.py verify-build dist
+
+      - name: Sync locked runtime dependencies and install the actual wheel
+        shell: pwsh
+        run: |
+          uv sync --frozen --no-install-project
+          $wheel = Get-ChildItem -Path dist -Filter *.whl | Select-Object -First 1
+          uv pip install --no-deps $wheel.FullName
 
       - name: Verify built wheel installs
         shell: pwsh
@@ -321,7 +481,7 @@ jobs:
       - name: Generate CycloneDX SBOM from locked runtime environment
         shell: pwsh
         run: |
-          $pythonPath = uv run --frozen python -c "import sys; print(sys.executable)"
+          $pythonPath = uv run --no-sync python -c "import sys; print(sys.executable)"
           uv tool run --from cyclonedx-bom==7.3.1 cyclonedx-py environment `
             --pyproject pyproject.toml `
             --output-format JSON `
@@ -329,21 +489,11 @@ jobs:
             --output-file dist/cli-agent-python311-windows.cdx.json `
             $pythonPath
 
-      - name: Generate SHA-256 checksums
-        shell: pwsh
-        run: |
-          $files = Get-ChildItem -Path dist -File | Sort-Object Name
-          $lines = foreach ($file in $files) {
-            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)"
-          }
-          [System.IO.File]::WriteAllLines(
-            (Join-Path (Resolve-Path dist) "SHA256SUMS.txt"),
-            $lines,
-            (New-Object System.Text.UTF8Encoding($false))
-          )
+      - name: Verify distributions again and generate SHA-256 checksums
+        run: python scripts/release_artifacts.py package-checksums dist
 
       - name: Upload package artifacts
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cli-agent-package-${{ github.sha }}
@@ -353,6 +503,7 @@ jobs:
 
   adversarial-security:
     name: Adversarial security regression / ${{ matrix.os }}
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -373,6 +524,7 @@ jobs:
           tests/test_network_policy.py tests/test_os_operations.py
           tests/test_agent_mcp.py tests/test_flow_external_root.py
           tests/test_sandbox_tools.py tests/test_skill_bindings.py
+          tests/test_reusable_native_components.py tests/test_secure_native_workspace.py tests/test_native_provider_transport.py
           tests/contracts
           --junitxml=adversarial.xml
       - name: Verify security boundaries with Python optimization enabled
@@ -384,6 +536,7 @@ jobs:
           tests/test_agent_tool_calls.py tests/test_network_policy.py
           tests/test_os_operations.py tests/test_agent_mcp.py
           tests/test_flow_external_root.py tests/test_sandbox_tools.py tests/test_skill_bindings.py
+          tests/test_reusable_native_components.py tests/test_secure_native_workspace.py tests/test_native_provider_transport.py
           tests/contracts
           --junitxml=optimized.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -433,23 +586,50 @@ jobs:
       - name: Scan reachable Git history
         run: '"$(go env GOPATH)/bin/gitleaks" git --redact=100 --no-banner --log-opts="--all" .'
 
+  sandbox-integration:
+    name: Sandbox integration
+    if: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
+    uses: ./.github/workflows/sandbox-integration.yml
+
   security-evidence:
     name: Consolidated security evidence
-    if: always()
-    needs: [test, compatibility-test, coverage-summary, dependency-audit, adversarial-security, static-security, secret-security, package]
+    if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
+    needs: [test, compatibility-test, coverage-summary, dependency-audit, adversarial-security, static-security, secret-security, build-distributions, wheel-trust-contracts, package, sandbox-integration]
     runs-on: ubuntu-latest
+    outputs:
+      package-artifact-id: ${{ steps.report.outputs.package-artifact-id }}
+      package-checksums-sha256: ${{ steps.report.outputs.package-checksums-sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Download audit reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: '{audit-coverage-*,adversarial-security-*,dependency-audit-*,static-security-*,wheel-trust-contracts-*,sandbox-integration-*}'
           path: evidence
+      - name: Download exact candidate build
+        if: ${{ always() && needs.build-distributions.result == 'success' && needs.build-distributions.outputs.artifact-id != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build-distributions.outputs.artifact-id }}
+          merge-multiple: true
+          path: evidence/cli-agent-distributions-${{ github.sha }}
+      - name: Download exact release package
+        if: ${{ always() && needs.package.result == 'success' && needs.package.outputs.artifact-id != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          merge-multiple: true
+          path: evidence/cli-agent-package-${{ github.sha }}
       - name: Generate evidence manifest and report
+        id: report
         if: always()
         env:
           AUDIT_JOB_RESULTS: ${{ toJSON(needs) }}
+          BUILD_ARTIFACT_ID: ${{ needs.build-distributions.outputs.artifact-id }}
+          PACKAGE_ARTIFACT_ID: ${{ needs.package.outputs.artifact-id }}
         run: python scripts/security_evidence_report.py evidence
       - name: Upload consolidated evidence
         if: always()
@@ -465,8 +645,8 @@ jobs:
 
   provenance:
     name: Attest approved package artifacts
-    if: ${{ always() && needs.package.result == 'success' && needs.security-evidence.result == 'success' && ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') || needs.release-check.result == 'success') }}
-    needs: [package, security-evidence, release-check]
+    if: ${{ always() && needs.build-distributions.result == 'success' && needs.wheel-trust-contracts.result == 'success' && needs.package.result == 'success' && needs.security-evidence.result == 'success' && needs.security-evidence.outputs.package-artifact-id != '' && needs.security-evidence.outputs.package-checksums-sha256 != '' && ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') || needs.release-check.result == 'success') }}
+    needs: [build-distributions, wheel-trust-contracts, package, security-evidence, release-check]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -475,8 +655,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: cli-agent-package-${{ github.sha }}
+          artifact-ids: ${{ needs.security-evidence.outputs.package-artifact-id }}
+          merge-multiple: true
           path: package
+      - name: Verify the exact approved package bytes
+        shell: bash
+        env:
+          APPROVED_CHECKSUMS_SHA256: ${{ needs.security-evidence.outputs.package-checksums-sha256 }}
+        run: |
+          cd package
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
+          test -z "$(find . -mindepth 1 -maxdepth 1 ! -type f -print -quit)"
+          printf '%s  SHA256SUMS.txt\n' "$APPROVED_CHECKSUMS_SHA256" | sha256sum --strict --check -
+          sha256sum --strict --check SHA256SUMS.txt
       - name: Generate signed build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
@@ -485,11 +676,12 @@ jobs:
             package/*.tar.gz
             package/*.cdx.json
             package/SHA256SUMS.txt
+            package/distribution-identity.json
 
   publish:
     name: Publish Python distributions to PyPI
-    if: github.event_name == 'push' && github.event.created && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
-    needs: [release-check, package, dependency-audit, security-evidence, provenance]
+    if: ${{ github.event_name == 'push' && github.event.created && !github.event.deleted && startsWith(github.ref, 'refs/tags/v') && needs.security-evidence.outputs.package-artifact-id != '' && needs.security-evidence.outputs.package-checksums-sha256 != '' }}
+    needs: [release-check, build-distributions, wheel-trust-contracts, package, dependency-audit, security-evidence, provenance]
     runs-on: ubuntu-latest
     environment: package-publish
     permissions:
@@ -511,8 +703,20 @@ jobs:
       - name: Download package artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: cli-agent-package-${{ github.sha }}
+          artifact-ids: ${{ needs.security-evidence.outputs.package-artifact-id }}
+          merge-multiple: true
           path: package
+
+      - name: Verify the exact approved package bytes
+        shell: bash
+        env:
+          APPROVED_CHECKSUMS_SHA256: ${{ needs.security-evidence.outputs.package-checksums-sha256 }}
+        run: |
+          cd package
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
+          test -z "$(find . -mindepth 1 -maxdepth 1 ! -type f -print -quit)"
+          printf '%s  SHA256SUMS.txt\n' "$APPROVED_CHECKSUMS_SHA256" | sha256sum --strict --check -
+          sha256sum --strict --check SHA256SUMS.txt
 
       - name: Publish wheel and source distribution with Trusted Publishing
         run: uv publish --trusted-publishing always --publish-url https://upload.pypi.org/legacy/ --check-url https://pypi.org/simple/ package/*.whl package/*.tar.gz

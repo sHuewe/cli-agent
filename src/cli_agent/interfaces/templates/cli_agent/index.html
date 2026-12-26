@@ -48,6 +48,7 @@
         {% block button_reset_history %}<button id="reset-history"{% if not ui.buttons.reset_history %} hidden{% endif %} class="secondary" type="button" {% if ui.buttons.labels.get("reset_history") is none %}data-i18n="history.reset"{% endif %}>{{ ui.buttons.labels.get("reset_history", "Reset history") }}</button>{% endblock button_reset_history %}
         {% block button_system_prompt %}{% if ui.allow_system_prompt_override %}<button id="edit-system-prompt" class="secondary" type="button" disabled data-i18n="systemPrompt.open">System prompt</button>{% endif %}{% endblock button_system_prompt %}
         {% block button_show_working_context %}<button id="show-working-context"{% if not ui.buttons.show_working_context %} hidden{% endif %} class="secondary" type="button" {% if ui.buttons.labels.get("show_working_context") is none %}data-i18n="context.open"{% endif %}>{{ ui.buttons.labels.get("show_working_context", "LLM Context") }}</button>{% endblock button_show_working_context %}
+        {% block button_show_evidences %}<button id="show-evidences" data-configured="{{ 'true' if ui.buttons.show_evidences else 'false' }}" hidden class="secondary" type="button" {% if ui.buttons.labels.get("show_evidences") is none %}data-i18n="evidence.open"{% endif %}>{{ ui.buttons.labels.get("show_evidences", "Evidences") }}</button>{% endblock button_show_evidences %}
         {% block button_end_session %}<button id="quit"{% if not ui.buttons.end_session %} hidden{% endif %} class="secondary" type="button" {% if ui.buttons.labels.get("end_session") is none %}data-i18n="session.end"{% endif %}>{{ ui.buttons.labels.get("end_session", "End session") }}</button>{% endblock button_end_session %}
       </div>
       {% endblock header_buttons %}
@@ -74,7 +75,7 @@
         <div id="image-previews" aria-live="polite"></div>
       </div>
       <button id="send" type="submit" data-i18n="composer.send">Send</button>
-      <button id="stop-run" class="secondary" type="button" hidden data-i18n="composer.stop">Stop</button>
+      <button id="stop-run" class="secondary" type="button" hidden data-i18n="composer.stop">Pause</button>
     </form>
     {% endblock composer %}
   </main>
@@ -134,6 +135,44 @@
     </div>
   </dialog>
   {% endblock working_context_dialog %}
+  {% block evidences_dialog %}
+  <dialog id="evidences-dialog" aria-labelledby="evidences-title">
+    <div class="dialog-header">
+      <h2 id="evidences-title" data-i18n="evidence.open">Evidences</h2>
+      <div class="dialog-actions">
+        <button id="evidence-refresh" type="button" class="secondary" data-i18n="actions.refresh">Refresh</button>
+        <button id="evidence-close" type="button" class="secondary" data-i18n="actions.close">Close</button>
+      </div>
+    </div>
+    <p id="evidence-status" class="meta" role="status"></p>
+    <p id="evidence-error" role="alert" hidden></p>
+    <button id="evidence-add" type="button" disabled data-i18n="evidence.add">New evidence</button>
+    <form id="evidence-editor" hidden>
+      <label for="evidence-id" data-i18n="evidence.id">ID</label>
+      <input id="evidence-id" required maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_.:\-]{0,79}">
+      <label for="evidence-type" data-i18n="evidence.type">Type</label>
+      <select id="evidence-type">
+        <option value="observation" data-i18n="evidence.observation">Observation</option>
+        <option value="calculation" data-i18n="evidence.calculation">Calculation</option>
+        <option value="hypothesis" data-i18n="evidence.hypothesis">Hypothesis</option>
+      </select>
+      <label for="evidence-statement" data-i18n="evidence.statement">Statement</label>
+      <textarea id="evidence-statement" required maxlength="1200" rows="4"></textarea>
+      <label for="evidence-refs" data-i18n="evidence.refs">Source references (comma separated, optional)</label>
+      <input id="evidence-refs" maxlength="1600" placeholder="S1, C2, E3">
+      <p class="meta" data-i18n="evidence.manualSource">Without selected sources, your statement becomes its own user source. User edits are not validated by the model.</p>
+      <details>
+        <summary data-i18n="evidence.availableSources">Available sources</summary>
+        <ul id="evidence-source-list"></ul>
+      </details>
+      <div class="dialog-actions">
+        <button id="evidence-cancel" class="secondary" type="button" data-i18n="commands.cancel">Cancel</button>
+        <button id="evidence-save" type="submit" data-i18n="evidence.save">Save</button>
+      </div>
+    </form>
+    <div id="evidence-list" class="state-list"></div>
+  </dialog>
+  {% endblock evidences_dialog %}
   {% block system_prompt_dialog %}
   {% if ui.allow_system_prompt_override %}
   <dialog id="system-prompt-dialog" class="working-context-dialog" aria-labelledby="system-prompt-title">

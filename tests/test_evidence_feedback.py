@@ -81,8 +81,8 @@ def test_plan_feedback_is_model_visible():
     agent = SimpleNamespace(
         _evidence_state=state, model_client=Model(),
         _agui_frontend_tools={}, logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **kw: None,
-        _dump_value=lambda *a, **kw: None,
+
+        _trace_diagnostic=lambda *a, **kw: None,
     )
     messages = [{"role": "system", "content": "rules"}]
     assert asyncio.run(run_model_loop(
@@ -220,7 +220,7 @@ def test_model_loop_compacts_only_same_id_semantic_rejections_after_revalidation
     agent = SimpleNamespace(
         _evidence_state=state, _evidence_validation_enabled=True, model_client=Model(),
         _agui_frontend_tools={}, logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **kw: None, _dump_value=lambda *a, **kw: None,
+        _trace_diagnostic=lambda *a, **kw: None,
     )
     messages = [{"role": "system", "content": "rules"}]
     assert asyncio.run(run_model_loop(

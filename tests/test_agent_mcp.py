@@ -5,18 +5,20 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
+from mcp.types import InitializeResult, Implementation, ServerCapabilities
+
 import pytest
 
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.context.agent_knowledge import _OkfOptions
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def _agent(tmp_path: Path, servers=()) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         tuple(servers),
     )
 
@@ -223,7 +225,8 @@ def test_exposed_tool_identity_allows_same_server_tool_reconnect(
     tmp_path: Path,
 ) -> None:
     agent = _agent(tmp_path)
-    server = McpServerConfig(name="a", command="unused", built_in=True)
+    server = McpServerConfig(name="a", transport="streamable_http", url="http://localhost/mcp")
+    discoveries = 0
 
     class Session:
         async def list_tools(self):
@@ -232,12 +235,14 @@ def test_exposed_tool_identity_allows_same_server_tool_reconnect(
                     SimpleNamespace(
                         name="b__c",
                         description="test",
-                        inputSchema={"type": "object"},
+                        inputSchema={"type": "object", "description": str(discoveries)},
                     )
                 ]
             )
 
     async def fake_connect(_stack, _server_config):
+        nonlocal discoveries
+        discoveries += 1
         return Session(), None
 
     agent._connect_server = fake_connect
@@ -249,8 +254,12 @@ def test_exposed_tool_identity_allows_same_server_tool_reconnect(
         try:
             await agent._start_server(server, parent)
             agent._active_servers.add(server.name)
+            agent._session_approved_tools.update({"a__b__c", "other__tool"})
+            assert not agent._requires_approval(server, "b__c", "a__b__c")
             await agent.disable_server(server.name)
             await agent.enable_server(server.name)
+            assert agent._requires_approval(server, "b__c", "a__b__c")
+            assert agent._session_approved_tools == {"other__tool"}
         finally:
             await parent.aclose()
 
@@ -364,13 +373,18 @@ def test_set_server_enabled_rejects_unknown_server(tmp_path: Path) -> None:
         asyncio.run(agent.enable_server("missing"))
 
 
-@pytest.mark.parametrize("tool_name", ["update_evidence", "remove_evidence", "update_plan", "add_evidence", "publish_artifact"])
-def test_start_server_rejects_collision_with_internal_evidence_tool(
-    tmp_path: Path, tool_name: str,
+@pytest.mark.parametrize("sub_run_enabled", [True, False])
+@pytest.mark.parametrize("tool_name", [
+    "update_evidence", "remove_evidence", "update_plan", "add_evidence",
+    "publish_artifact", "start_sub_run", "request_image_extraction", "future_internal_tool",
+])
+def test_start_server_rejects_collision_with_internal_tool(
+    tmp_path: Path, tool_name: str, sub_run_enabled: bool,
 ) -> None:
     exposed = f"agent__{tool_name}"
 
     agent = _agent(tmp_path)
+    agent._sub_run_enabled = sub_run_enabled
     resource = _Resource()
 
     class Session:
@@ -388,7 +402,7 @@ def test_start_server_rejects_collision_with_internal_evidence_tool(
         return Session(), None
 
     agent._connect_server = fake_connect
-    server = McpServerConfig(name="agent", command="unused", built_in=True)
+    server = McpServerConfig(name="agent", transport="streamable_http", url="http://localhost/mcp")
 
     async def exercise() -> None:
         parent = AsyncExitStack()
@@ -407,20 +421,27 @@ def test_start_server_rejects_collision_with_internal_evidence_tool(
     assert resource.closed is True
 
 
-def test_stdio_error_stream_reuses_valid_stderr(monkeypatch):
+def test_stdio_error_stream_discards_even_with_valid_stderr(monkeypatch, tmp_path):
+    import os
     import sys
     from cli_agent.runtime.agent_mcp import _stdio_error_stream
 
     async def scenario():
-        with open(__file__, encoding="utf-8") as real_stream:
+        output = tmp_path / "host-stderr.txt"
+        with output.open("w", encoding="utf-8") as real_stream:
             monkeypatch.setattr(sys, "stderr", real_stream)
             async with AsyncExitStack() as stack:
-                assert _stdio_error_stream(stack) is real_stream
+                stream = _stdio_error_stream(stack)
+                assert stream.name == os.devnull
+                assert stream is not real_stream
+                stream.write("synthetic MCP diagnostic")
+            assert stream.closed
+        assert output.read_text() == ""
 
     asyncio.run(scenario())
 
 
-def test_stdio_error_stream_falls_back_for_jupyter_and_closes(monkeypatch):
+def test_stdio_error_stream_works_for_jupyter_and_closes(monkeypatch):
     import io
     import sys
     from cli_agent.runtime.agent_mcp import _stdio_error_stream
@@ -473,7 +494,7 @@ def test_stdio_mcp_connector_passes_valid_errlog_in_notebook(monkeypatch, tmp_pa
             pass
 
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return InitializeResult(protocolVersion="2025-06-18", capabilities=ServerCapabilities(), serverInfo=Implementation(name="test", version="1"))
 
     monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
     monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
@@ -484,7 +505,8 @@ def test_stdio_mcp_connector_passes_valid_errlog_in_notebook(monkeypatch, tmp_pa
             result, instructions = await agent._connect_server(
                 stack, McpServerConfig(name="os", command="unused", built_in=True),
             )
-            assert isinstance(result, FakeSession)
+            from cli_agent.native.mcp import NativeMCPSession
+            assert isinstance(result, NativeMCPSession)
             assert instructions is None
             assert not seen[0].closed
         assert seen[0].closed
@@ -514,12 +536,15 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
             return False
 
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return InitializeResult(protocolVersion="2025-06-18", capabilities=ServerCapabilities(), serverInfo=Implementation(name="test", version="1"))
 
     monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
     monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
     monkeypatch.setenv("VISION_MODEL", "test")
+    monkeypatch.setenv("VISION_BASE_URL", "http://localhost:1234/v1")
     monkeypatch.setenv("VISION_TIMEOUT", "420")
+    monkeypatch.setenv("VISION_API_KEY_ENV", "LEGACY_TEST_KEY")
+    monkeypatch.delenv("LEGACY_TEST_KEY", raising=False)
 
     async def run():
         async with AsyncExitStack() as stack:
@@ -527,8 +552,12 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
             await agent._connect_server(
                 stack, McpServerConfig(name="os", command="unused", built_in=True),
             )
-            assert captured[-1]["VISION_TIMEOUT"] == "420"
-            assert captured[-1]["VISION_MODEL"] == "test"
+            import json
+            config = json.loads(captured[-1]["CLI_AGENT_VISION_CONFIG"])["model_config"]
+            assert config["timeout"] == 420
+            assert config["model"] == "test"
+            assert "VISION_MODEL" not in captured[-1]
+            assert "VISION_TIMEOUT" not in captured[-1]
             await agent._connect_server(
                 stack, McpServerConfig(name="other", command="unused", built_in=True),
             )
@@ -542,7 +571,6 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
             assert captured[-1]["CLI_AGENT_VISION_CONFIG"] == "null"
             assert "VISION_MODEL" not in captured[-1]
             from cli_agent.settings.config import ModelConfig
-            import json
             agent.vision_enabled = True
             agent._vision_model_config = ModelConfig(model="configured")
             await agent._connect_server(
@@ -553,3 +581,68 @@ def test_builtin_os_mcp_forwards_vision_timeout_only_when_enabled(monkeypatch, t
 
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("source_name", ["PYTHONPATH", "PYTHONSAFEPATH"])
+async def test_vision_credential_names_never_become_child_startup_settings(tmp_path, monkeypatch, legacy, source_name):
+    from contextlib import asynccontextmanager
+    import json
+    from cli_agent.runtime import agent_mcp
+    from cli_agent.settings.config import ModelConfig
+    from cli_agent.platform.vision_analysis import VISION_CONFIG_ENV, VISION_CREDENTIAL_ENV
+
+    captured = []
+    @asynccontextmanager
+    async def fake_stdio(parameters, *, errlog):
+        captured.append(parameters.env.copy())
+        yield object(), object()
+
+    class FakeSession:
+        def __init__(self, *_args): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): pass
+        async def initialize(self): return InitializeResult(protocolVersion="2025-06-18", capabilities=ServerCapabilities(), serverInfo=Implementation(name="test", version="1"))
+
+    monkeypatch.setattr(agent_mcp, "stdio_client", fake_stdio)
+    monkeypatch.setattr(agent_mcp, "CancellableClientSession", FakeSession)
+    marker = "synthetic-credential-marker"
+    monkeypatch.setenv(source_name, marker)
+    agent = _agent(tmp_path)
+    if legacy:
+        monkeypatch.setenv("VISION_MODEL", "vision")
+        monkeypatch.setenv("VISION_BASE_URL", "http://localhost:1234/v1")
+        monkeypatch.setenv("VISION_API_KEY_ENV", source_name)
+    else:
+        agent._vision_explicit = True
+        agent._vision_model_config = ModelConfig(
+            provider="openai", model="vision", base_url="http://localhost:1234/v1",
+            api_key_env=source_name,
+        )
+    async with AsyncExitStack() as stack:
+        await agent._connect_server(stack, McpServerConfig(name="os", command="unused", built_in=True))
+    environment = captured[0]
+    assert "PYTHONPATH" not in environment
+    assert environment["PYTHONSAFEPATH"] == "1"
+    assert environment[VISION_CREDENTIAL_ENV] == marker
+    assert all(value != marker for key, value in environment.items() if key != VISION_CREDENTIAL_ENV)
+    config = json.loads(environment[VISION_CONFIG_ENV])
+    assert config["model_config"]["api_key_env"] == VISION_CREDENTIAL_ENV
+    assert config["model_credentials"] == [{
+        "provider": "openai", "host": "localhost", "allowed_api_key_envs": [VISION_CREDENTIAL_ENV],
+    }]
+    assert marker not in environment[VISION_CONFIG_ENV]
+
+
+@pytest.mark.parametrize("config", [
+    McpServerConfig(name="data", transport="native"),
+    McpServerConfig(name="os", transport="native", built_in=True, config={"allow_write_files": False}),
+    McpServerConfig(name="data", transport="native", built_in=True, config={"allow_write_files": True}),
+    McpServerConfig(name="data", transport="native", built_in=True, config={"allow_write_files": False},
+                    command="untrusted"),
+])
+async def test_native_tool_route_cannot_be_chosen_by_external_config(tmp_path, config):
+    agent = _agent(tmp_path)
+    async with AsyncExitStack() as stack:
+        with pytest.raises(PermissionError):
+            await agent._connect_server(stack, config)

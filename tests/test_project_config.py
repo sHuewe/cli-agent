@@ -219,12 +219,12 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     import asyncio
     import json
     from cli_agent.runtime.agent import CliAgent
-    from cli_agent.models.ollama import OllamaClient
+    from cli_agent.native.provider import NativeOllamaClient
     from cli_agent.state.sub_runs import execute_sub_run
     import cli_agent.runtime.agent_loop as agent_loop
 
     agent = CliAgent(
-        tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"),
+        tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (), system_prompt="You are a project analyst.",
     )
     prompt = agent._build_system_prompt()
@@ -248,7 +248,9 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     assert len(seen) == 1
     assert "You are a project analyst." in seen[0]
     assert "You are a local CLI assistant." not in seen[0]
-    assert "Sub-runs have NO local plan." in seen[0]
+    assert "Sub-runs have no local plan." in seen[0]
+    assert "Evidence is independent of planning" in seen[0]
+    assert "save findings without a plan-step association." in seen[0]
 
 
 def test_os_mcp_subprocess_reads_effective_project_pdf_limit(tmp_path: Path, monkeypatch):
@@ -725,3 +727,114 @@ def test_system_prompt_override_defaults_off_and_project_enables(tmp_path):
     _project(tmp_path, '[ui]\nallow_system_prompt_override = "true"\n')
     with pytest.raises(ValueError, match="allow_system_prompt_override muss true oder false sein"):
         load_config(global_config, workspace=tmp_path)
+
+
+def test_private_project_read_rejects_identity_change(tmp_path, monkeypatch):
+    from cli_agent.settings import project_config
+
+    folder = tmp_path / ".cli-agent"
+    folder.mkdir()
+    target = folder / "prompt.txt"
+    target.write_text("original", encoding="utf-8")
+    replacement = folder / "replacement.txt"
+    replacement.write_text("different", encoding="utf-8")
+    real_read = project_config.read_bounded_regular_file
+
+    def swapped(root, relative, **kwargs):
+        assert root == tmp_path.resolve()
+        assert relative == ".cli-agent/prompt.txt"
+        replacement.replace(target)
+        return real_read(root, relative, **kwargs)
+
+    monkeypatch.setattr(project_config, "read_bounded_regular_file", swapped)
+    with pytest.raises(ValueError, match="replaced"):
+        project_config.read_project_system_prompt(tmp_path, "prompt.txt")
+
+
+def test_private_project_read_rejects_swapped_parent_symlink(tmp_path, monkeypatch):
+    from cli_agent.settings import project_config
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    folder = workspace / ".cli-agent"
+    folder.mkdir()
+    (folder / "prompt.txt").write_text("ordinary", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "prompt.txt").write_text("outside-only", encoding="utf-8")
+    probe = workspace / "probe"
+    try:
+        probe.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks are unavailable")
+    probe.unlink()
+    real_read = project_config.read_bounded_regular_file
+
+    def swapped(root, relative, **kwargs):
+        folder.rename(workspace / "original")
+        folder.symlink_to(outside, target_is_directory=True)
+        return real_read(root, relative, **kwargs)
+
+    monkeypatch.setattr(project_config, "read_bounded_regular_file", swapped)
+    with pytest.raises((OSError, ValueError)):
+        project_config.read_project_system_prompt(workspace, "prompt.txt")
+
+
+def test_project_tool_display_settings_override_user_and_merge_locales(tmp_path):
+    user = tmp_path / "global.toml"
+    user.write_text(
+        '[ui.tools]\n'
+        'agent__add_evidence = false\n'
+        'os__read_file = "User reads"\n'
+        'data__calculate = "User calculation"\n'
+        'external__other = "Always inherited"\n'
+        'final_result = true\n'
+        '[ui.tools.external__search]\nde = "Suche"\nen = "Search"\n',
+        encoding="utf-8",
+    )
+    _project(tmp_path,
+        '[ui.tools]\n'
+        'agent__add_evidence = true\n'
+        'os__read_file = "Project reads"\n'
+        'data__calculate = false\n'
+        'final_result = false\n'
+        '[ui.tools.external__search]\nde = "Recherche"\n'
+        '[ui.tools.external__new]\nen = "New tool"\n',
+    )
+    config = load_config(user, workspace=tmp_path)
+    assert config.ui.tools == {
+        "agent__add_evidence": True,
+        "os__read_file": "Project reads",
+        "data__calculate": False,
+        "external__other": "Always inherited",
+        "final_result": False,
+        "external__search": {"de": "Recherche", "en": "Search"},
+        "external__new": {"en": "New tool"},
+    }
+    assert load_config(user).ui.tools["agent__add_evidence"] is False
+    assert "vector__knowledge_search" not in config.ui.tools  # shipped default, not a config option
+
+
+@pytest.mark.parametrize("definition", [
+    '[ui]\ntools = false',
+    '[ui.tools]\n"" = true',
+    '[ui.tools]\n" name " = true',
+    '[ui.tools]\nread = 1',
+    '[ui.tools]\nread = ""',
+    '[ui.tools]\nread = " padded "',
+    '[ui.tools]\nread = "unsafe\\nlabel"',
+    '[ui.tools]\nread = [' + '"x"' + ']',
+    '[ui.tools]\nread = {}',
+    '[ui.tools.read]\nunknown = "Label"',
+    '[ui.tools.read]\nde = false',
+    '[ui.tools.read]\nen = ""',
+    '[ui.tools]\nread = "' + "x" * 121 + '"',
+])
+@pytest.mark.parametrize("project", [True, False])
+def test_invalid_tool_display_settings_rejected(tmp_path, definition, project):
+    user = tmp_path / "global.toml"
+    user.write_text("" if project else definition, encoding="utf-8")
+    if project:
+        _project(tmp_path, definition)
+    with pytest.raises(ValueError, match=r"ui\.tools"):
+        load_config(user, workspace=tmp_path)

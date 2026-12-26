@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import os
 from typing import Any
 
-from cli_agent.security.filesystem_security import read_bounded_regular_file
+from cli_agent.security.filesystem_security import read_bounded_regular_file, path_entry_is_symlink_or_reparse
 from .workspace import WorkspacePathError, WorkspaceRoot
 from .repository_support import OkfRepositoryError, RepositoryMetadataMixin
 
@@ -64,7 +65,13 @@ class OkfRepository(RepositoryMetadataMixin):
         unresolved_index_path = directory / "index.md"
         warnings: list[str] = []
 
-        if unresolved_index_path.exists():
+        if os.name == "nt":
+            # Never call exists()/is_file() on an unchecked reparse entry.
+            try:
+                index_path = self.workspace.resolve(self.workspace.relative(unresolved_index_path), must_exist=False)
+            except WorkspacePathError as exc:
+                raise OkfRepositoryError(str(exc)) from exc
+        elif unresolved_index_path.exists():
             index_path = self._resolve(self.workspace.relative(unresolved_index_path))
         else:
             index_path = unresolved_index_path
@@ -92,7 +99,12 @@ class OkfRepository(RepositoryMetadataMixin):
         inspected_candidates = 0
         visible_entries = sorted(
             (entry for entry in directory.iterdir() if not entry.name.startswith(".")),
-            key=lambda entry: (not entry.is_dir(), entry.name.casefold()),
+            # Avoid following an unvalidated Windows junction for sorting.
+            key=lambda entry: (
+                (os.name == "nt" and path_entry_is_symlink_or_reparse(entry))
+                or not entry.is_dir(),
+                entry.name.casefold(),
+            ),
         )
         for entry in visible_entries:
             relative_path = self.workspace.relative(entry)

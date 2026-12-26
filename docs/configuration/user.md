@@ -1,0 +1,202 @@
+# User configuration (`config.toml`)
+
+[Configuration index](README.md) · [Project overrides](project.md) · [Admin policy](admin.md)
+
+The default file is created from the packaged [template](../../src/cli_agent/settings/config.example.toml) on first run. State directory: `%LOCALAPPDATA%/cli-agent` if set, otherwise `$XDG_STATE_HOME/cli-agent` if set, otherwise `~/.cli-agent`. `--config` selects another user file. Defaults below describe the parser when a key is absent, not necessarily every value in the example. Unset means omit the key (TOML has no null). Admin policy remains independent.
+
+## Model
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `model.provider` | string; `ollama` | `ollama` or `openai` (OpenAI-compatible). |
+| `model.model` | string; `qwen3.5:9b` | Model identifier, nonempty. |
+| `model.base_url` | string; `http://localhost:11434/v1` | Chat endpoint; Ollama chat uses `/v1`. Admin host policy applies. |
+| `model.api_key_env` | string; unset | Environment variable name; remote credential grant must match provider and host. |
+| `model.timeout` | number; `120` | Model request timeout in seconds. |
+| `model.headers` | table; empty | Extra headers; static Authorization and routing/proxy-sensitive headers forbidden. |
+| `model.context_length` | positive integer; unset | Optional session context-window guard, not a server context-window setting. |
+
+## Agent
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `agent.timezone` | IANA zone; unset | Use process local timezone by default; prompt time only. |
+| `agent.system_prompt` | filename; unset | Direct child of workspace `.cli-agent/`; nonempty UTF-8, max 256 KiB. |
+| `agent.evidence_enabled` | boolean; `true` | Enable Evidence and plan tools; false also disables sub-runs. |
+| `agent.sub_runs_enabled` | boolean; `true` | Enable bounded delegation when Evidence is enabled. |
+| `agent.evidence_validation_enabled` | boolean; `false` | Enable optional evidence validation phase. |
+| `agent.mcp_tool_timeout` | positive finite number; `600` | Per-tool MCP timeout (seconds), not total run timeout. |
+| `agent.planning_enabled` | boolean; `false` | Replace broad initial Knowledge retrieval with adaptive preparation. |
+| `agent.max_planning_tool_calls` | nonnegative integer; `10` | Planning tool-attempt budget. |
+| `agent.max_additional_knowledge_calls` | nonnegative integer; `5` | Shared reentry budget; zero disables reentry. |
+
+## Vision
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `vision.enabled` | boolean; `false` | Enable image extraction/analysis; explicit false disables legacy VISION_* configuration. Omitting the entire table preserves legacy behavior. |
+| `vision.provider` | as model; inherited | Override the corresponding effective `model.provider` only for Vision; same validation and policy. |
+| `vision.model` | as model; inherited | Override the corresponding effective `model.model` only for Vision; same validation and policy. |
+| `vision.base_url` | as model; inherited | Override the corresponding effective `model.base_url` only for Vision; same validation and policy. |
+| `vision.api_key_env` | as model; inherited | Override the corresponding effective `model.api_key_env` only for Vision; same validation and policy. |
+| `vision.timeout` | as model; inherited | Override the corresponding effective `model.timeout` only for Vision; same validation and policy. |
+| `vision.headers` | as model; inherited | Override the corresponding effective `model.headers` only for Vision; same validation and policy. |
+| `vision.context_length` | as model; inherited | Override the corresponding effective `model.context_length` only for Vision; same validation and policy. |
+
+## Logging
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `logging.enabled` | boolean; `true` | Enable ordinary application logging. |
+| `logging.level` | string; `INFO` | Application log level. |
+| `logging.file` | filename; `cli-agent.log` | Filename under application state `logs/`; bare or `logs/` prefix, no arbitrary path. |
+| `logging.debug_trace` | boolean; `false` | Sensitive local content trace; requires admin `logging.allow_debug_trace`. |
+| `logging.max_bytes` | integer; `5000000` | Rotating log size. |
+| `logging.backup_count` | integer; `3` | Rotating log backup count. |
+
+## Telemetry
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `telemetry.enabled` | boolean; `false` | Local tracing opt-in; requires admin grant. |
+| `telemetry.service_name` | string; `cli-agent` | 1–64 ASCII letters, digits, dot, underscore or hyphen. |
+| `telemetry.otlp_endpoint` | URL; `http://127.0.0.1:4317` | Loopback HTTP(S) URL with explicit port, no path or credentials. |
+| `telemetry.sample_rate` | number; `1.0` | Sampling fraction 0–1. |
+
+## UI
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `ui.title` | string; `cli-agent` | Browser header title. |
+| `ui.show_metadata` | boolean; `true` | Show workspace/model/MCP metadata. |
+| `ui.icon` | string; unset | Symbol or project image (`ui/logo.png`); empty hides icon. |
+| `ui.default_language` | string; unset | Packaged language catalog, currently en/de. |
+| `ui.template` | string; unset | Project-relative `ui/name.html`; trusted local Jinja template. |
+| `ui.theme` | string; `bright` | `bright` or `dark`. |
+| `ui.stylesheets` | string array; empty | Ordered project-relative `ui/name.css` files. |
+| `ui.allow_system_prompt_override` | boolean; `false` | Not allowed in user config; project-only. |
+| `ui.buttons.new_session` | boolean or table; `true` | Visibility of new session; no permission change. |
+| `ui.buttons.list_sessions` | boolean or table; `true` | Visibility of list sessions; no permission change. |
+| `ui.buttons.reset_history` | boolean or table; `true` | Visibility of reset history; no permission change. |
+| `ui.buttons.show_working_context` | boolean or table; `true` | Visibility of show working context; no permission change. |
+| `ui.buttons.show_evidences` | boolean or table; `true` | Visibility of the Evidence dialog; no permission change. |
+| `ui.buttons.end_session` | boolean or table; `true` | Visibility of end session; no permission change. |
+| `ui.buttons.language_selector` | boolean or table; `true` | Visibility of language selector; no permission change. |
+| `ui.buttons.commands.tokens` | boolean or table; `true` | Visibility of tokens command; no permission change. |
+| `ui.buttons.commands.add_web_context` | boolean or table; `true` | Visibility of add web context command; no permission change. |
+| `ui.buttons.commands.clear_web_context` | boolean or table; `true` | Visibility of clear web context command; no permission change. |
+| `ui.buttons.commands.enable` | boolean or table; `true` | Visibility of enable command; no permission change. |
+| `ui.buttons.commands.disable` | boolean or table; `true` | Visibility of disable command; no permission change. |
+| `ui.buttons.<button>.visible` | boolean; `true` | Visibility when using table syntax (also commands). |
+| `ui.buttons.<button>.label` | string; unset | Custom label, max 120 characters, no controls (also commands). |
+| `ui.tools."<technical_tool_name>"` | boolean, string or locale-label table; unset | Main-chat display only. `false` hides, `true` restores default visible label; string sets a fixed label; locale table overrides translations. [Examples](../interfaces/web-ui/README.md#tool-call-display-in-the-chat). |
+
+## MCP servers
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `mcp_servers` | array of tables; empty | External server selections; unique names. |
+| `mcp_servers[].name` | string; required | For stdio use only the trusted profile name; no other keys. |
+| `mcp_servers[].transport` | string; `stdio` | For HTTP explicitly set `streamable_http`; omit for stdio. |
+| `mcp_servers[].url` | URL; required for HTTP | HTTP endpoint; admin host allowlist applies. |
+| `mcp_servers[].headers` | table; empty | HTTP headers, no static Authorization or routing overrides. |
+| `mcp_servers[].config` | table; empty | HTTP server configuration metadata. |
+| `mcp_servers[].compress_result` | boolean; `false` | Enable result compression for HTTP server. |
+| `mcp_servers[].compress_min_chars` | nonnegative integer; `8000` | Minimum result length for compression. |
+
+## A2A agents
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `a2a_agents` | array of tables; empty | Explicitly configured peer agents. |
+| `a2a_agents[].name` | string; required | Unique agent name. |
+| `a2a_agents[].card_url` | URL; required | Agent card discovery endpoint; admin allowlist and same-origin RPC validation. |
+| `a2a_agents[].enabled` | boolean; `true` | Enable this peer. |
+| `a2a_agents[].timeout_seconds` | number; `300` | Peer request timeout in seconds. |
+
+## OKF
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `okf.repository` | path; required if table present | Explicit read-only repository root containing index.md. |
+| `okf.max_tool_calls` | integer; `25` | Knowledge MCP tool-call limit. |
+| `okf.max_read_bytes` | integer; `2560000` | Maximum bytes read. |
+| `okf.compress_min_chars` | integer; `20000` | Compression threshold. |
+| `okf.required` | boolean; `true` | Whether Knowledge failures are required failures. |
+| `okf.best_effort` | boolean; `false` | Enable best-effort retrieval behavior. |
+| `okf.structured_selection` | boolean; `false` | Enable structured selection. |
+
+## Vector knowledge
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `knowledge.vector.backend` | string; `sqlite` | `sqlite` (OKF required) or optional `chroma`. |
+| `knowledge.vector.mode` | string; `okf` | SQLite only; omit for Chroma. |
+| `knowledge.vector.database` | string; `knowledge.sqlite` | Database path; for backend-specific semantics see vector guide. |
+| `knowledge.vector.collection` | string; `knowledge` | Chroma only. |
+| `knowledge.vector.provider` | string; `ollama` | Embedding provider: `ollama` or `openai`. |
+| `knowledge.vector.model` | string; `embeddinggemma` | Embedding model identifier. |
+| `knowledge.vector.base_url` | string; `http://localhost:11434` | Embedding endpoint (not the Ollama chat `/v1` default). |
+| `knowledge.vector.api_key_env` | string; unset | Embedding credential environment variable name. |
+| `knowledge.vector.search_limit` | integer; `5` | 1–20 search results. |
+| `knowledge.vector.max_files` | integer; `10000` | SQLite only; 1–100000. |
+| `knowledge.vector.required` | boolean; `true` | Require configured vector retrieval. |
+
+## Skills
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `skills.enabled` | boolean; `false` | Enable installed Skills. |
+| `skills.paths` | path array; application state `skills/` | User-managed roots; keep outside workspace. |
+| `skills.disabled` | string array; empty | Unique excluded skill names. |
+| `skills.config.<skill>` | table; empty | Named JSON-compatible context values, 8 KiB per skill, 64 KiB total. |
+| `skills.context_files.<skill>.<label>` | string or table; empty | Relative file reference (max 16 per skill). |
+| `skills.context_files.<skill>.<label>.path` | string; required in table | Relative slash-separated path; no traversal or wildcard. |
+| `skills.context_files.<skill>.<label>.description` | string; unset | Optional description up to 2 KiB. |
+| `skills.context_files.<skill>.<label>.mode` | string; `inline` | `inline` or `resource`. |
+| `skills.context_collections.<skill>.<label>.directory` | string; required | Explicit relative directory, nonrecursive. |
+| `skills.context_collections.<skill>.<label>.extensions` | string array; required | 1–8 distinct suffixes, e.g. `.csv`. |
+| `skills.context_collections.<skill>.<label>.description` | string; unset | Optional description. |
+| `skills.tools.<skill>.<tool>.description` | string; required | Nonempty description up to 2048 characters. |
+| `skills.tools.<skill>.<tool>.script` | string; required | Fixed installed `scripts/...` path; no execution grant. |
+| `skills.tools.<skill>.<tool>.args` | string array; empty | Up to 64 fixed argv entries; whole-value config references only after fixed option. |
+| `skills.tools.<skill>.<tool>.parameters` | table; empty | Up to 24 named typed parameter definitions; see next table. |
+| `skills.disabled_tools` | string array; empty | Disable named bindings/tools. |
+| `skills.script_execution.<skill>.mode` | string; `both` | `generic_only`, `both` or `bindings_only`. |
+
+## Skill binding parameters
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `type` | string; required | `string`, `integer`, `number`, `boolean`, `array`, `context_file`, `artifact`. |
+| `flag` | string; required | Fixed long CLI option, e.g. `--input`. |
+| `description` | string; unset | Bounded description, max 1024 characters. |
+| `required` | boolean; `false` | Include parameter in required schema. |
+| `default` | typed value; unset | Must satisfy parameter schema and argv contract. |
+| `items` | string; required for array | `string`, `integer` or `number`. |
+| `mode` | string; type-specific | Array: `extend` (default) or `repeat`; boolean: `switch` (default) or `value`. |
+| `filename` | string; required for file types | Fixed relative input path. |
+| `enum` | array; unset | 1–64 valid scalar values, scalar types only. |
+| `minimum / maximum` | finite number; unset | Numeric types only. |
+| `min_length / max_length` | integer; unset | Strings and file inputs; 0–4096. |
+| `min_items / max_items` | integer; unset | Arrays; 1–64. |
+
+## PDF and output
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `pdf.max_pdf_pages` | integer; `100` | Maximum PDF pages, 1–2000. |
+| `output.ai_label` | string; `none` | `none`, `sidecar`, `inline`; admin minimum can raise effective mode. |
+| `output.ai_label_position` | string; `end` | `start` or `end` for inline labels. |
+
+## Removed or disallowed options
+
+| Key | Behavior |
+| --- | --- |
+| `network` | Admin-only. |
+| `dump_llm_context` | Removed; true is rejected. |
+| `logging.log_prompts`, `logging.log_tool_calls`, `logging.log_model_messages`, `logging.log_tool_results` | Legacy false accepted; true rejected. Use explicitly admin-authorized debug trace. |
+| `knowledge.vector.source` | Not allowed. |
+| `mcp_servers[].command`, `args`, `env` | No user-controlled process launch; stdio is name-only and HTTP cannot supply nonempty launch fields. |
+
+See the [Skills guide](../skills.md), [vector guide](../knowledge/knowledge-vector.md), [debug trace](../security/debug-trace.md) and [UI customization](../interfaces/web-ui/web-ui-customization.md) for examples and runtime semantics. Binding parameter keys are relative to `skills.tools.<skill>.<tool>.parameters.<parameter>`.

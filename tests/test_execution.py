@@ -246,13 +246,13 @@ def test_build_preapproval_callback_matches_exact_tool_name() -> None:
         return False
 
     callback = build_preapproval_callback(
-        ["os__write_file"],
+        ["write_file"],
         fallback=fallback,
     )
 
-    assert asyncio.run(callback("os__write_file", {"path": "a.txt"})) is True
-    assert asyncio.run(callback("os__write_file_extra", {})) is False
-    assert fallback_calls == [("os__write_file_extra", {})]
+    assert asyncio.run(callback("write_file", {"path": "a.txt"})) is True
+    assert asyncio.run(callback("write_file_extra", {})) is False
+    assert fallback_calls == [("write_file_extra", {})]
 
 
 
@@ -705,7 +705,8 @@ def test_data_server_access_is_derived_from_workspace_access() -> None:
 
     assert none.mcp_servers[0].name == "data"
     assert none.mcp_servers[0].allow_write_files() is False
-    assert none.mcp_servers[0].args[-2:] == ("--access", "none")
+    assert none.mcp_servers[0].transport == "native"
+    assert none.mcp_servers[0].args == ()
 
     assert read.mcp_servers[0].name == "data"
     assert read.mcp_servers[0].allow_write_files() is False
@@ -766,7 +767,8 @@ def test_data_none_does_not_receive_workspace_protection_paths(
     )
 
     server = config.mcp_servers[0]
-    assert server.args[-2:] == ("--access", "none")
+    assert server.transport == "native"
+    assert server.args == ()
     assert server.literal_args == ()
 
 
@@ -810,7 +812,8 @@ def test_run_once_enables_payload_only_data_server_without_os_access(
     servers = captured["servers"]
     assert len(servers) == 1
     assert servers[0].name == "data"
-    assert servers[0].args[-2:] == ("--access", "none")
+    assert servers[0].transport == "native"
+    assert servers[0].args == ()
     assert servers[0].allow_write_files() is False
 
 

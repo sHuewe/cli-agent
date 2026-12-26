@@ -13,9 +13,13 @@ from typing import Any
 
 from cli_agent.sandbox.runtime import (
     MAX_FILE_BYTES, MAX_FILES, MAX_TRANSFER_BYTES,
-    SandboxError, safe_relative_path,
+    SandboxError, safe_relative_path, validate_file_mapping,
 )
 from cli_agent.sandbox.executor import SandboxExecutor, create_sandbox_executor
+from cli_agent.native.sandbox import (
+    MAX_ARGUMENTS, SandboxInputError, bounded_code_bytes,
+    interpreter_argv as _argv, generated_program,
+)
 from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse, read_bounded_regular_file,
 )
@@ -31,13 +35,7 @@ def is_sandbox_tool_name(name: str) -> bool:
     return name in SANDBOX_TOOL_NAMES or is_skill_binding_name(name)
 
 
-MAX_ARGUMENTS = 64
-MAX_CODE_BYTES = 64_000
 MAX_INPUTS = 64
-
-
-class SandboxInputError(SandboxError):
-    """Model-facing validation error; raise only with fixed, public guidance."""
 
 
 def _input_path(value: Any, message: str) -> str:
@@ -89,20 +87,6 @@ CODE_TOOL = _tool(
 CODE_TOOL["function"]["parameters"]["properties"].update({"skill": {"type": "string"}, "args": _ARGS})
 _SUFFIX_LANGUAGES = {".py": "python", ".js": "javascript", ".cjs": "javascript",
                      ".mjs": "javascript", ".sh": "bash", ".bash": "bash"}
-_LANGUAGE_SUFFIXES = {"python": ".py", "javascript": ".cjs", "bash": ".sh"}
-
-
-def _argv(config, language: str, script: str, args: Any) -> list[str]:
-    if not isinstance(language, str) or language not in config.language_interpreters():
-        raise SandboxError("Language is not authorized for this runtime.")
-    if not isinstance(args, list) or len(args) > MAX_ARGUMENTS or any(
-        not isinstance(arg, str) or len(arg) > 4096 or "\x00" in arg for arg in args
-    ):
-        raise SandboxInputError("args must be an array of at most 64 strings, each at most 4096 characters and without NUL.")
-    return [config.language_interpreters()[language],
-            *(["-B", "-u"] if language == "python" else []), script, *args]
-
-
 def _read_pinned(path: Path, limit: int) -> bytes:
     return read_bounded_regular_file(
         Path(path.anchor), str(Path(*path.parts[1:])), max_bytes=limit,
@@ -222,7 +206,7 @@ class SandboxTools:
                            for t in agent._server_tools.get("os", []))):
             raise SandboxError("Workspace imports require enabled OS read access.")
         safe_relative_path(source)
-        workspace = agent._result_artifacts.workspace
+        workspace = agent._result_artifacts.import_workspace
         path = workspace.resolve_readable_file(source, direct=True)
         config_file = getattr(agent, "config_file", None)
         if config_file is not None and Path(config_file).expanduser().resolve() == path:
@@ -337,11 +321,7 @@ class SandboxTools:
             if set(arguments) - {"code", "language", "skill", "args", "inputs"} or not {"code", "language"} <= set(arguments):
                 raise SandboxInputError("Provide code and language; optional fields are skill, args and inputs.")
             code, language = arguments["code"], arguments["language"]
-            if not isinstance(code, str) or len(code) > MAX_CODE_BYTES:
-                raise SandboxError("Code exceeds quota.")
-            payload = code.encode("utf-8")
-            if len(payload) > MAX_CODE_BYTES:
-                raise SandboxError("Code exceeds quota.")
+            bounded_code_bytes(code)
             skill = arguments.get("skill")
             if "skill" in arguments:
                 if not isinstance(skill, str) or skill not in agent._skills.active:
@@ -361,15 +341,13 @@ class SandboxTools:
                 if config.network_enabled:
                     raise SandboxError("Generated code requires an offline runtime.")
                 files = {}
-            if not isinstance(language, str):
-                raise SandboxInputError("language must be a string from the advertised execution environments.")
-            script = "main" + _LANGUAGE_SUFFIXES.get(language, ".code")
-            argv = _argv(config, language, "/work/" + script, arguments.get("args", []))
-            files[script] = payload
+            argv, generated = generated_program(config, language, code, arguments.get("args", []))
+            files.update(generated)
         else:
             raise SandboxError("Unknown sandbox tool.")
         self._inputs(agent, arguments.get("inputs", []), files,
                      context_skill=skill if name == EXECUTE_SKILL_SCRIPT else None)
+        validate_file_mapping(files)
         if config.network_enabled:
             # Authorization and all input checks precede approval; no network
             # action is taken until the exact visible tool is approved.
@@ -380,6 +358,7 @@ class SandboxTools:
                 if approve is None or not await approve(visible_name, approval_args):
                     raise SandboxInputError("Network-enabled skill execution was not approved. Do not retry without explicit user approval.")
         result = await self.runtime.execute(config, argv, files)
+        validate_file_mapping(result.files)
         identifiers = agent._result_artifacts.save_binary_batch(result.files)
         scope = getattr(agent, "_sub_run_artifact_refs", None)
         if scope is not None:

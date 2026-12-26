@@ -126,6 +126,15 @@
     void addImages(Array.from(event.dataTransfer.files));
   });
   const stopRun = document.getElementById("stop-run");
+  // Generate these optional controls for existing custom UI templates too.
+  const pausedActions = document.createElement("div");
+  pausedActions.className = "paused-run-actions";
+  pausedActions.hidden = true;
+  const resumeRun = document.createElement("button");
+  const endRun = document.createElement("button");
+  resumeRun.type = endRun.type = "button";
+  pausedActions.append(resumeRun, endRun);
+  stopRun.insertAdjacentElement("afterend", pausedActions);
   const quit = document.getElementById("quit");
   // The API-backed UI supports multiple sessions; this only closes this tab's agent.
   // Button labels are rendered by Jinja and localized by i18n.js when
@@ -283,6 +292,9 @@
   const approvalWarning = document.getElementById("approval-warning");
 
   let socket = null;
+  let pausedInterruptId = null;
+  let pauseRequestPending = false;
+  let pauseSubmitting = false;
   let pendingApprovalId = null;
   let pendingApprovalToolCallId = null;
   let approvalSubmitting = false;
@@ -348,8 +360,68 @@
     list.className = "tool-call-list";
     details.append(summary, list);
     chat.appendChild(details);
-    activeToolGroup = {summary, list, calls: new Map()};
+    activeToolGroup = {details, summary, list, calls: new Map(), rows: new Map(), visibleCount: 0};
     return activeToolGroup;
+  }
+
+  // Presentation settings only: never replace canonical event names or IDs.
+  // An exact configured entry wins over the shipped labels/default visibility.
+  let toolDisplaySettings = {};
+
+  function setToolDisplaySettings(settings) {
+    toolDisplaySettings = settings && typeof settings === "object" && !Array.isArray(settings)
+      ? settings : {};
+  }
+  const defaultHiddenTools = new Set(["final_result"]);
+
+  function toolDisplayRule(name) {
+    return Object.hasOwn(toolDisplaySettings, name) ? toolDisplaySettings[name] : undefined;
+  }
+
+  function toolDisplayName(name) {
+    const rule = toolDisplayRule(name);
+    if (typeof rule === "string") return rule;
+    const locale = document.documentElement?.lang || "en";
+    if (rule && typeof rule === "object" && Object.hasOwn(rule, locale)) {
+      return rule[locale];
+    }
+    const key = "toolNames." + name;
+    const label = t(key);
+    if (label !== key) return label;
+    const a2a = /^a2a__([a-z][a-z0-9_-]{0,39})__ask$/.exec(name);
+    if (a2a) return t("tools.a2aAsk", {agent: a2a[1]});
+    const skill = /^skill__([a-z0-9_]+?)__(.+)$/.exec(name);
+    if (skill) {
+      return t("tools.skillTool", {skill: skill[1], tool: skill[2]});
+    }
+    return name || t("tools.unknown");
+  }
+
+  function refreshToolNames(group) {
+    for (const name of group.querySelectorAll(".tool-call-name")) {
+      name.textContent = toolDisplayName(name.dataset.toolName || "");
+    }
+  }
+
+  function toolDisplayHidden(name) {
+    const rule = toolDisplayRule(name);
+    return rule === false || (rule === undefined && defaultHiddenTools.has(name));
+  }
+
+  function refreshToolGroup(group) {
+    group.details.hidden = group.visibleCount === 0;
+    group.summary.textContent = t("tools.group", {count: group.visibleCount});
+  }
+
+  // Keep hidden rows tracked by ID so later results cannot lose an artifact.
+  // Valid publication buttons are always visible, even for a hidden tool.
+  function showToolRowForArtifact(group, id) {
+    const row = group.rows.get(String(id || ""));
+    if (row?.hidden) {
+      row.hidden = false;
+      group.visibleCount++;
+      refreshToolGroup(group);
+    }
   }
 
   function toolStarted(event) {
@@ -360,18 +432,25 @@
     if (group.calls.has(id)) return;
     const row = document.createElement("div");
     row.className = "tool-call-row";
-    const name = document.createElement("code");
+    const name = document.createElement("span");
     name.className = "tool-call-name";
-    name.textContent = String(event.toolCallName || "Tool");
+    const technicalName = String(event.toolCallName || "");
+    name.dataset.toolName = technicalName;
+    name.textContent = toolDisplayName(technicalName);
+    // Keep the genuine name available without changing the LLM Context.
+    name.title = technicalName;
+    row.hidden = toolDisplayHidden(technicalName);
     const status = document.createElement("span");
     status.className = "tool-call-status";
     status.dataset.state = "running";
-    status.dataset.toolName = String(event.toolCallName || "");
+    status.dataset.toolName = technicalName;
     status.textContent = t("tools.running");
     row.append(name, status);
     group.list.appendChild(row);
     group.calls.set(id, status);
-    group.summary.textContent = t("tools.group", {count: group.calls.size});
+    group.rows.set(id, row);
+    if (!row.hidden) group.visibleCount++;
+    refreshToolGroup(group);
   }
 
   function setToolStatus(id, state) {
@@ -476,7 +555,10 @@
       });
       row.appendChild(button);
     }
-    if (published) setToolStatus(event.toolCallId, "success");
+    if (published) {
+      showToolRowForArtifact(activeToolGroup, event.toolCallId);
+      setToolStatus(event.toolCallId, "success");
+    }
     return published;
   }
 
@@ -489,16 +571,24 @@
 
   function setBusy(value) {
     busy = Boolean(value);
+    if (!busy) {
+      pausedInterruptId = null;
+      pauseRequestPending = false;
+    }
     const disconnected = !sessionId;
     prompt.disabled = busy;
     if (attachImages) attachImages.disabled = busy || disconnected || Boolean(pendingCommand);
     send.disabled = busy || disconnected;
-    // Only a running AG-UI request can be cancelled. For local commands
-    // or initial connection the disabled Send button remains visible.
-    const canStopRun = busy && Boolean(runId);
-    send.hidden = canStopRun;
+    const paused = Boolean(pausedInterruptId);
+    const canStopRun = busy && Boolean(runId) && !paused;
+    send.hidden = canStopRun || paused;
     stopRun.hidden = !canStopRun;
-    stopRun.disabled = disconnected || !runId;
+    stopRun.disabled = disconnected || !runId || pauseRequestPending;
+    stopRun.textContent = t(pauseRequestPending ? "composer.pausing" : "composer.stop");
+    pausedActions.hidden = !paused;
+    resumeRun.textContent = t("composer.resume");
+    endRun.textContent = t("composer.endRun");
+    resumeRun.disabled = endRun.disabled = disconnected || pauseSubmitting;
     showWorkingContext.disabled = disconnected;
     resetHistory.disabled = busy || disconnected;
     if (editSystemPrompt) editSystemPrompt.disabled = busy || disconnected || !systemPromptDialog;
@@ -874,7 +964,9 @@
             if (event.outcome?.type === "interrupt") {
               interrupted = true;
               const item = event.outcome.interrupts?.[0];
-              if (item) {
+              if (item?.reason === "user_pause") {
+                emit({type: "run_paused", id: item.id});
+              } else if (item) {
                 setToolStatus(item.toolCallId, "approval");
                 const extra = item.metadata?.["cli-agent"] || {};
                 emit({
@@ -993,14 +1085,50 @@
   async function dispatchAction(msg) {
     if (!sessionId) return;
     const base = "/sessions/" + sessionId;
-    if (msg.type === "cancel_run") {
-      if (!runId) return;
-      stopRun.disabled = true;
+    if (msg.type === "pause_run") {
+      if (!runId || pauseRequestPending) return;
+      const activeRun = runId;
+      pauseRequestPending = true;
+      setBusy(true);
       try {
-        await api("/ag-ui", "POST", {action: "cancel", threadId: sessionId, runId});
+        await api("/ag-ui", "POST", {action: "pause", threadId: sessionId, runId: activeRun});
       } catch (error) {
-        stopRun.disabled = false;
+        if (runId === activeRun) {
+          pauseRequestPending = false;
+          addMessage("error", String(error?.message || error));
+          setBusy(true);
+        }
+      }
+      return;
+    }
+    if (msg.type === "pause_response") {
+      if (!pausedInterruptId || pauseSubmitting) return;
+      const id = pausedInterruptId;
+      pauseSubmitting = true;
+      setBusy(true);
+      try {
+        const input = aguiInput([msg.resume
+          ? {interruptId: id, status: "resolved", payload: {}}
+          : {interruptId: id, status: "cancelled"}]);
+        const response = await api("/ag-ui", "POST", input);
+        aguiMessages = input.messages;
+        pausedInterruptId = null;
+        runId = input.runId;
+        setBusy(true);
+        // The next interruption can occur while this stream is open.
+        pauseSubmitting = false;
+        await watchRun(runId, response);
+      } catch (error) {
+        if (pausedInterruptId === id) {
+          addMessage("error", String(error?.message || error));
+          return;
+        }
         throw error;
+      } finally {
+        if (pausedInterruptId === id) {
+          pauseSubmitting = false;
+          setBusy(true);
+        }
       }
       return;
     }
@@ -1206,6 +1334,12 @@
       chat.replaceChildren();
       activeToolGroup = null;
       addMessage("system", t("history.wasReset"));
+      return;
+    }
+    if (payload.type === "run_paused") {
+      pausedInterruptId = String(payload.id);
+      pauseRequestPending = false;
+      setBusy(true);
       return;
     }
     if (payload.type === "approval_required") {
@@ -1469,7 +1603,11 @@
       catch (_error) {}
       if (tokenDialog.open) tokenDialog.close();
       sessionId = response.session_id;
+      setToolDisplaySettings(response.tool_display);
       visionEnabled = response.vision_enabled === true;
+      const evidenceButton = document.querySelector("#show-evidences");
+      if (evidenceButton) evidenceButton.hidden =
+        response.evidence_enabled !== true || evidenceButton.dataset.configured !== "true";
       clearImages();
       leaseToken = response.lease;
       aguiMessages = Array.isArray(response.agui_messages)
@@ -1490,14 +1628,22 @@
       }
       if (response.pending_interrupt) {
         const item = response.pending_interrupt;
-        toolStarted({toolCallId: item.toolCallId, toolCallName: item.message});
-        setToolStatus(item.toolCallId, "approval");
-        emit({
-          type: "approval_required", id: item.id,
-          tool: item.message || t("approval.fallback"),
-          ...(item.metadata?.["cli-agent"] || {}),
-          toolCallId: item.toolCallId
-        });
+        if (item.reason === "user_pause") {
+          emit({type: "run_paused", id: item.id});
+        } else {
+          // Built-in approval interrupts carry the exact technical name
+          // within their existing human-readable message. Do not relabel
+          // the approval dialog itself or change the AG-UI wire format.
+          const approvedTool = /^Approval required for (.+)\.$/.exec(item.message || "");
+          toolStarted({toolCallId: item.toolCallId, toolCallName: approvedTool?.[1] || item.message});
+          setToolStatus(item.toolCallId, "approval");
+          emit({
+            type: "approval_required", id: item.id,
+            tool: item.message || t("approval.fallback"),
+            ...(item.metadata?.["cli-agent"] || {}),
+            toolCallId: item.toolCallId
+          });
+        }
         emit({type: "busy", value: true});
       } else if (response.active_run) {
         runId = response.active_run;
@@ -1521,7 +1667,8 @@
       prompt.placeholder = spec.placeholder === "https://…" ? spec.placeholder : t(spec.placeholder);
     }
     for (const group of chat.querySelectorAll(".tool-call-group")) {
-      const count = group.querySelectorAll(".tool-call-row").length;
+      const count = group.querySelectorAll(".tool-call-row:not([hidden])").length;
+      refreshToolNames(group);
       const summary = group.querySelector("summary");
       if (summary) summary.textContent = t("tools.group", {count});
       for (const status of group.querySelectorAll(".tool-call-status")) {
@@ -1593,6 +1740,189 @@
   contextTabMessages.addEventListener("click", () => setContextTab("messages"));
   contextTabTools.addEventListener("click", () => setContextTab("tools"));
   contextTabContexts.addEventListener("click", () => setContextTab("contexts"));
+
+  // Optional elements keep older custom templates compatible. Evidence is
+  // fetched separately from historical LLM context, even while SSE is active.
+  function initializeEvidenceDialog() {
+    const open = document.querySelector("#show-evidences");
+    const dialog = document.querySelector("#evidences-dialog");
+    if (!open || !dialog) return;
+    const element = id => dialog.querySelector("#" + id);
+    const list = element("evidence-list");
+    const status = element("evidence-status");
+    const error = element("evidence-error");
+    const add = element("evidence-add");
+    const editor = element("evidence-editor");
+    const id = element("evidence-id");
+    const type = element("evidence-type");
+    const statement = element("evidence-statement");
+    const refs = element("evidence-refs");
+    const sourceList = element("evidence-source-list");
+    const save = element("evidence-save");
+    const refresh = element("evidence-refresh");
+    const close = element("evidence-close");
+    const cancel = element("evidence-cancel");
+    if ([list, status, error, add, editor, id, type, statement, refs, sourceList, save,
+         refresh, close, cancel].some(item => !item)) return;
+    let snapshot = null;
+    let pending = false;
+    let editingId = null;
+    let timer = null;
+    let readError = false;
+    const writable = () => Boolean(snapshot?.editable && sessionId && (!busy || Boolean(pausedInterruptId)) && !pending);
+    const endpoint = () => "/ui/sessions/" + encodeURIComponent(sessionId) + "/evidences";
+    const sourceLabel = source => [source.ref, source.type, source.label].filter(Boolean).join(" · ");
+
+    function controls() {
+      const editable = writable();
+      add.disabled = !editable || !editor.hidden;
+      save.disabled = !editable;
+      id.disabled = !editable || editingId !== null;
+      type.disabled = statement.disabled = refs.disabled = !editable;
+      refresh.disabled = pending;
+      for (const button of list.querySelectorAll("button")) button.disabled = !editable || !editor.hidden;
+      status.textContent = t(!snapshot ? "loading" : !snapshot.enabled ? "evidence.disabled" :
+        snapshot.editable && (!busy || Boolean(pausedInterruptId)) ? "evidence.editable" : "evidence.readOnly");
+    }
+
+    function startEditor(record = null) {
+      if (!writable()) return;
+      editingId = record ? record.id : null;
+      id.value = record?.id || "";
+      type.value = record?.type || "observation";
+      statement.value = record?.statement || "";
+      // A replacement statement gets a fresh user source if no other
+      // sources were selected; do not silently keep its own old snapshot.
+      refs.value = (record?.sources || []).filter(source =>
+        !(source.type === "user_evidence" && source.label === record.id))
+        .map(source => source.ref).filter(Boolean).join(", ");
+      editor.hidden = false;
+      controls();
+      (record ? statement : id).focus();
+    }
+
+    function render() {
+      list.replaceChildren();
+      sourceList.replaceChildren();
+      if (snapshot) {
+        for (const source of snapshot.sources) {
+          const item = document.createElement("li");
+          item.textContent = sourceLabel(source);
+          sourceList.append(item);
+        }
+        if (!snapshot.evidences.length) list.textContent = t("evidence.empty");
+        for (const record of snapshot.evidences) {
+          const item = document.createElement("article");
+          item.className = "evidence-item";
+          const heading = document.createElement("strong");
+          heading.textContent = record.id;
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = t("evidence." + record.type) + " · " +
+            t("evidence." + record.validation_status);
+          const content = document.createElement("p");
+          content.textContent = record.statement;
+          const sources = document.createElement("div");
+          sources.className = "state-source";
+          sources.textContent = record.sources.map(sourceLabel).join(" | ");
+          const actions = document.createElement("div");
+          actions.className = "dialog-actions";
+          const edit = document.createElement("button");
+          const remove = document.createElement("button");
+          for (const button of [edit, remove]) {
+            button.type = "button";
+            button.className = "secondary";
+          }
+          edit.textContent = t("evidence.edit");
+          remove.textContent = t("evidence.delete");
+          edit.addEventListener("click", () => startEditor(record));
+          remove.addEventListener("click", () => {
+            if (writable() && window.confirm(t("evidence.confirmDelete", {id: record.id}))) {
+              void request("DELETE", {evidence_ids: [record.id]});
+            }
+          });
+          actions.append(edit, remove);
+          item.append(heading, meta, content, sources, actions);
+          list.append(item);
+        }
+      }
+      controls();
+    }
+
+    async function request(method = "GET", body = undefined) {
+      if (!dialog.open || pending || (method !== "GET" && !writable())) return;
+      if (!sessionId) {
+        snapshot = null;
+        render();
+        return;
+      }
+      const sid = sessionId;
+      pending = true;
+      controls();
+      try {
+        const response = await api(endpoint(), method, body);
+        const next = await response.json();
+        if (sid !== sessionId || !dialog.open) return;
+        const changed = JSON.stringify(snapshot) !== JSON.stringify(next);
+        snapshot = next;
+        if (method !== "GET") {
+          editor.hidden = true;
+          editingId = null;
+        }
+        // Avoid losing focus/scroll in the list on unchanged polls.
+        if (changed || method !== "GET") render();
+        if (method !== "GET" || readError) error.hidden = true;
+        readError = false;
+      } catch (failure) {
+        if (sid !== sessionId || !dialog.open) return;
+        // Never call showApiError: a failed read must not clear global busy.
+        error.textContent = String(failure?.message || failure);
+        error.hidden = false;
+        readError = method === "GET";
+        if (readError || failure.status === 409 || failure.status === 403) {
+          snapshot = null;
+          render();
+        }
+      } finally {
+        pending = false;
+        controls();
+      }
+    }
+
+    open.addEventListener("click", () => {
+      if (!sessionId) return;
+      snapshot = null;
+      editingId = null;
+      editor.hidden = true;
+      error.hidden = true;
+      readError = false;
+      render();
+      dialog.showModal();
+      void request();
+      timer = window.setInterval(() => { if (editor.hidden) void request(); }, 2000);
+    });
+    dialog.addEventListener("close", () => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
+    });
+    refresh.addEventListener("click", () => { error.hidden = true; void request(); });
+    close.addEventListener("click", () => dialog.close());
+    cancel.addEventListener("click", () => {
+      editor.hidden = true;
+      editingId = null;
+      controls();
+    });
+    editor.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!writable()) return;
+      void request(editingId === null ? "POST" : "PATCH", {
+        id: id.value, type: type.value, statement: statement.value,
+        source_refs: refs.value.split(",").map(value => value.trim()).filter(Boolean)
+      });
+    });
+    window.addEventListener("cli-agent-language-change", render);
+  }
+  initializeEvidenceDialog();
 
   if (editSystemPrompt && systemPromptDialog) {
     const field = systemPromptDialog.querySelector("#system-prompt-value");
@@ -1727,7 +2057,14 @@
   }
 
   stopRun.addEventListener("click", () => {
-    void dispatchAction({type: "cancel_run"}).catch(showApiError);
+    void dispatchAction({type: "pause_run"}).catch(showApiError);
+  });
+
+  resumeRun.addEventListener("click", () => {
+    void dispatchAction({type: "pause_response", resume: true}).catch(showApiError);
+  });
+  endRun.addEventListener("click", () => {
+    void dispatchAction({type: "pause_response", resume: false}).catch(showApiError);
   });
 
   cancelCommand.addEventListener("click", () => {

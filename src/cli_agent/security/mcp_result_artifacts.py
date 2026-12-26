@@ -7,17 +7,19 @@ eligible for cleanup.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import stat as stat_module
 import uuid
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceError
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
+from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceError, WorkspaceOptions
+from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, read_bounded_regular_file
 
 logger = logging.getLogger("cli_agent.security.mcp_result_artifacts")
 
@@ -30,6 +32,13 @@ MAX_MODEL_METADATA_CHARS = 100_000
 
 class ArtifactError(RuntimeError):
     """An opted-in tool result cannot safely be represented as an artifact."""
+
+
+@dataclass(frozen=True)
+class _ArtifactRegistration:
+    identity: tuple[int, int]
+    size: int
+    sha256: bytes
 
 
 def _protected_paths(servers: tuple[McpServerConfig, ...]) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -64,9 +73,12 @@ class McpResultArtifacts:
                 else (AllowedPath(self.session_directory, "write"),)
             ),
         )
+        # Workspace imports must never inherit the private registry grant.
+        # Preserve the same validated root and protected-path policy.
+        self.import_workspace = replace(self.workspace, allowed_paths=())
         self._directory: Path | None = None
         self._directory_identity: tuple[int, int] | None = None
-        self._files: dict[Path, tuple[int, int]] = {}
+        self._files: dict[Path, _ArtifactRegistration] = {}
         self._bytes_written = 0
         self._memory_files: dict[str, bytes] = {}
 
@@ -82,6 +94,22 @@ class McpResultArtifacts:
         self._bytes_written += sum(map(len, files.values()))
         return identifiers
 
+    def _artifact_writer(self, path: Path, *, directory: bool = False) -> Workspace:
+        """Grant exactly one host-selected artifact target; never expose global write."""
+        if (directory and path != self.session_directory) or (
+            not directory and path.parent != self.session_directory
+        ):
+            raise ArtifactError("Artifact write target is outside the session directory.")
+        # Keep the original read-only workspace for readers/sandbox imports.
+        # All existing protected paths and the fixed allowed-path exception
+        # are retained; only this explicit target can be mutated.
+        return replace(
+            self.workspace,
+            config=WorkspaceOptions(writable=True),
+            scoped_write_files=() if directory else (path,),
+            scoped_mkdir_dirs=(path,) if directory else (),
+        )
+
     def _ensure_directory(self) -> Path:
         if self._directory is not None:
             relative = self._directory.relative_to(self.workspace.directory).as_posix()
@@ -91,7 +119,9 @@ class McpResultArtifacts:
                 raise ArtifactError("Storage directory was replaced during the session.")
             return self._directory
         relative = self.session_directory.relative_to(self.workspace.directory).as_posix()
-        self.workspace._reject_protected_mutation(self.session_directory)
+        self._artifact_writer(
+            self.session_directory, directory=True
+        )._reject_protected_mutation(self.session_directory, directory=True)
         parent = self.workspace.directory / ".cli-agent"
         if parent.exists():
             # Refuse symlinks/junctions or an ordinary file at the parent.
@@ -102,7 +132,9 @@ class McpResultArtifacts:
             self.workspace.resolve_direct_path(".cli-agent", must_exist=False)
             parent.mkdir(mode=0o700)
         path = self.workspace.resolve_direct_path(relative, must_exist=False)
-        self.workspace._reject_protected_mutation(path)
+        self._artifact_writer(path, directory=True)._reject_protected_mutation(
+            path, directory=True,
+        )
         try:
             path.mkdir(mode=0o700)
         except FileExistsError as exc:
@@ -134,14 +166,9 @@ class McpResultArtifacts:
         suffix = ".json" if structured else ".md" if text_format == "markdown" else ".txt"
         relative = (directory / f"r-{uuid.uuid4().hex[:16]}{suffix}")
         relative_name = relative.relative_to(self.workspace.directory).as_posix()
-        path = self.workspace.resolve_writable_file(relative_name)
+        path = self._artifact_writer(relative).resolve_writable_file(relative_name)
         try:
-            # Exclusive creation prevents overwriting an existing user file.
-            with path.open("xb") as stream:
-                stat = os.fstat(stream.fileno())
-                self._files[path] = (stat.st_dev, stat.st_ino)
-                stream.write(encoded)
-            self._bytes_written += len(encoded)
+            self._write_registered(path, encoded)
         except OSError as exc:
             raise ArtifactError("MCP-Datensatz konnte nicht im Workspace gespeichert werden.") from exc
         logger.info("mcp_result_artifact_created path=%s bytes=%d", relative_name, len(encoded))
@@ -191,16 +218,48 @@ class McpResultArtifacts:
         directory = self._ensure_directory()
         extension = "md" if suffix == "markdown" else suffix
         relative = (directory / f"export-{uuid.uuid4().hex[:16]}.{extension}").relative_to(self.workspace.directory).as_posix()
-        path = self.workspace.resolve_writable_file(relative)
-        with path.open("xb") as handle:
-            identity = os.fstat(handle.fileno())
-            self._files[path] = (identity.st_dev, identity.st_ino)
-            handle.write(raw)
-        self._bytes_written += len(raw)
+        path = self._artifact_writer(self.workspace.directory / relative).resolve_writable_file(relative)
+        self._write_registered(path, raw)
         return relative
 
+    def _write_registered(self, path: Path, payload: bytes) -> None:
+        # Exclusive creation prevents overwriting an existing user file. Charge
+        # the attempted bytes even on I/O failure; do not register partial files
+        # or retry without counting them against the session quota.
+        with path.open("xb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat_module.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+                raise ArtifactError("Invalid artifact file.")
+            self._bytes_written += len(payload)
+            if handle.write(payload) != len(payload):
+                raise ArtifactError("Incomplete artifact write.")
+            registration = _ArtifactRegistration(
+                (opened.st_dev, opened.st_ino), len(payload),
+                hashlib.sha256(payload).digest(),
+            )
+        # Only commit a registration after a successful write and close.
+        self._files[path] = registration
+
+    def _read_verified(self, path: Path, registration: _ArtifactRegistration) -> bytes:
+        relative = path.relative_to(self.workspace.directory).as_posix()
+        self.workspace._reject_protected_read(path)
+        # Reuse the pinned bounded descriptor reader: identity, regular type,
+        # link count and maximum size are checked on the actual opened object.
+        # The digest authenticates the bytes we return, not just its pathname.
+        try:
+            payload = read_bounded_regular_file(
+                self.workspace.directory, relative,
+                max_bytes=max(1, registration.size),
+                expected_identity=registration.identity,
+            )
+        except (OSError, ValueError) as exc:
+            raise ArtifactError("Session artifact was modified or is unavailable.") from exc
+        if len(payload) != registration.size or hashlib.sha256(payload).digest() != registration.sha256:
+            raise ArtifactError("Session artifact was modified.")
+        return payload
+
     def read_registered(self, relative: str) -> bytes:
-        """Read an unchanged artifact owned by this session; reject arbitrary paths."""
+        """Read the exact registered bytes, or fail closed."""
         if not isinstance(relative, str):
             raise ArtifactError("Invalid artifact path.")
         if relative in self._memory_files:
@@ -208,31 +267,34 @@ class McpResultArtifacts:
         if relative.startswith("sandbox-artifact/"):
             raise ArtifactError("Unknown sandbox artifact.")
         path = self.workspace.resolve_direct_path(relative)
-        identity = self._files.get(path)
-        if identity is None:
+        registration = self._files.get(path)
+        if registration is None:
             raise ArtifactError("Datei ist kein registriertes Session-Artefakt.")
-        with path.open("rb") as handle:
-            stat = os.fstat(handle.fileno())
-            if (stat.st_dev, stat.st_ino) != identity or not stat_module.S_ISREG(stat.st_mode):
-                raise ArtifactError("Session artifact was modified.")
-            payload = handle.read(MAX_ARTIFACT_BYTES + 1)
-        if len(payload) > MAX_ARTIFACT_BYTES:
-            raise ArtifactError("Artifact exceeds the download limit.")
-        return payload
+        return self._read_verified(path, registration)
 
     def cleanup(self) -> None:
         """Remove only unchanged files created by this session (no recursive delete)."""
-        for path, identity in tuple(self._files.items()):
+        for path, registration in tuple(self._files.items()):
             try:
                 relative = path.relative_to(self.workspace.directory).as_posix()
                 safe_path = self.workspace.resolve_direct_path(relative)
+                # Even an in-place mutation of the original inode invalidates
+                # ownership for cleanup. Never delete bytes that we did not save.
+                before = safe_path.stat(follow_symlinks=False)
+                self._read_verified(safe_path, registration)
                 stat = safe_path.stat(follow_symlinks=False)
-                if (stat.st_dev, stat.st_ino) != identity:
+                if ((stat.st_dev, stat.st_ino) != registration.identity
+                        or not stat_module.S_ISREG(stat.st_mode) or stat.st_nlink != 1
+                        or stat.st_size != registration.size
+                        or stat.st_mtime_ns != before.st_mtime_ns
+                        or stat.st_ctime_ns != before.st_ctime_ns):
                     logger.warning("mcp_result_artifact_replaced path=%s", relative)
                     continue
-                self.workspace.delete_file(relative)
+                self._artifact_writer(safe_path).delete_file(relative)
             except FileNotFoundError:
                 pass
+            except ArtifactError:
+                logger.warning("mcp_result_artifact_modified_or_unavailable path=%s", path.name)
             except (OSError, RuntimeError, ValueError):
                 logger.exception("mcp_result_artifact_cleanup_failed path=%s", path.name)
         self._files.clear()
@@ -245,6 +307,9 @@ class McpResultArtifacts:
                 safe_path = self.workspace.resolve_direct_path(relative)
                 stat = safe_path.stat(follow_symlinks=False)
                 if (stat.st_dev, stat.st_ino) == self._directory_identity:
+                    self._artifact_writer(safe_path, directory=True)._reject_protected_mutation(
+                        safe_path, directory=True,
+                    )
                     safe_path.rmdir()  # Only remove the empty directory we created.
             except FileNotFoundError:
                 pass

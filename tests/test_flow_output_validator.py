@@ -14,7 +14,7 @@ from cli_agent.workflows.flow_output_validator import (
 def make_flow(root, *, script=None):
     (root / "prompt.md").write_text("Produce JSON.", encoding="utf-8")
     (root / "config.toml").write_text(
-        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434"\n',
+        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434/v1"\n',
         encoding="utf-8",
     )
     (root / "validator.py").write_text(
@@ -175,3 +175,60 @@ def test_validator_source_is_reserved(tmp_path):
     flow = make_flow(tmp_path)
     reserved = runner._reserved_flow_input_paths(flow, workspace=tmp_path)
     assert runner._filesystem_path_key(tmp_path / "validator.py") in reserved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reject", [False, True])
+async def test_native_flow_validation_retries_inside_main_graph(tmp_path, monkeypatch, reject):
+    from test_agent import RecordingModel
+    from cli_agent.runtime.agent import CliAgent
+
+    exact = '[0.12345678901234567890123456789]'
+    model = RecordingModel([{"role": "assistant", "content": value} for value in [
+        "not JSON", '{"wrong": 1}', '[0]', ' ```json\n' + exact + '\n``` ',
+    ]])
+    class Agent(CliAgent):
+        async def __aenter__(self):
+            self._exit_stack = SimpleNamespace()
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def ask(self, prompt, **kwargs):
+            if prompt == "tokens":
+                return "usage"
+            return await super().ask(prompt, **kwargs)
+
+        async def _run_preparation_phases(self, *args, **kwargs):
+            preparations.append(True)
+            return await super()._run_preparation_phases(*args, **kwargs)
+
+    preparations, writes, candidates = [], [], []
+    schema = {"type": "array", "items": {"type": "number"}}
+    agent = Agent(tmp_path, model, (), response_format="json", output_schema=schema)
+    async def validator(answer):
+        assert not writes
+        candidates.append(answer)
+        return "Invalid value" if reject or answer == "[0]" else None
+
+    monkeypatch.setattr(execution, "prepare_agent", lambda *a, **k: SimpleNamespace(
+        agent=agent, config=None, file_contexts=(),
+        output_target=SimpleNamespace(write_text=writes.append),
+    ))
+    call = execution.run_once(execution.OneShotRunOptions(
+        workspace=tmp_path, prompt="task", response_format="json",
+        output_schema=schema, answer_validator=validator, validation_retries=1,
+    ))
+    if reject:
+        with pytest.raises(ValueError, match="Invalid value"):
+            await call
+        assert writes == []
+    else:
+        result = await call
+        assert result.answer == exact
+        assert writes == [exact]
+    assert candidates == ["[0]", exact]
+    assert len(preparations) == 1
+    assert len(model.calls) == 4
+    assert "Invalid value" in model.calls[-1][0][-1]["content"]

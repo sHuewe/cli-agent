@@ -9,6 +9,7 @@ worker is killed and replaced on the next request.
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import hashlib
 import json
@@ -21,7 +22,9 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from typing import Any, Callable, TypeVar
 
 MCP_SCHEMA_WORKER_START_TIMEOUT_SECONDS = 10.0
 MCP_SCHEMA_METADATA_TIMEOUT_SECONDS = 5.0
@@ -576,6 +579,92 @@ def validate_mcp_tool_arguments(
     return validation_error
 
 
+# Exactly one admitted async validation per process. Do not enqueue an
+# unbounded number of requests (or threads waiting on the worker mutex).
+# A cancelled awaiter never releases admission while its validation runs.
+_T = TypeVar("_T")
+_ASYNC_ADMISSION = threading.BoundedSemaphore(1)
+_ASYNC_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cli-agent-schema")
+
+
+def _reset_async_worker_after_fork() -> None:
+    global _ASYNC_ADMISSION, _ASYNC_EXECUTOR
+    _ASYNC_ADMISSION = threading.BoundedSemaphore(1)
+    _ASYNC_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cli-agent-schema")
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_async_worker_after_fork)
+
+
+async def _validate_async(
+    validate: Callable[[], _T], *, timeout_seconds: float, operation: str,
+) -> _T:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    admission = _ASYNC_ADMISSION
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise _timeout_error(operation, timeout_seconds)
+        if admission.acquire(blocking=False):
+            break
+        # Admission wait is cancellable and bounded; no executor job yet.
+        await asyncio.sleep(min(0.02, remaining))
+    try:
+        # The synchronous guard retains its own startup/validation deadlines.
+        # Release only when the underlying concurrent future actually finishes.
+        future = _ASYNC_EXECUTOR.submit(validate)
+    except BaseException:
+        admission.release()
+        raise
+    future.add_done_callback(lambda _: admission.release())
+    # asyncio cancellation cancels an unstarted future, but cannot interrupt a
+    # running validation. Its result is discarded and no tool is dispatched.
+    return await asyncio.wrap_future(future)
+
+
+async def validate_mcp_server_metadata_async(
+    *, server_name: str, instructions: str | None, tools: list[Any],
+) -> None:
+    await _validate_async(
+        partial(validate_mcp_server_metadata, server_name=server_name,
+                instructions=instructions, tools=tools),
+        timeout_seconds=MCP_SCHEMA_METADATA_TIMEOUT_SECONDS,
+        operation="MCP metadata validation admission",
+    )
+
+
+async def validate_mcp_tool_arguments_async(
+    *, tool_name: str, schema: dict[str, Any], arguments: dict[str, Any],
+) -> str | None:
+    return await _validate_async(
+        partial(validate_mcp_tool_arguments, tool_name=tool_name,
+                schema=schema, arguments=arguments),
+        timeout_seconds=MCP_SCHEMA_ARGUMENT_TIMEOUT_SECONDS,
+        operation="MCP argument validation admission",
+    )
+
+
+def check_draft202012_schemas(schemas: list[dict[str, Any]]) -> None:
+    """Check generic frontend schemas with the existing isolated worker."""
+    if schemas:
+        _run_worker(
+            {"operation": "check_draft202012_schemas", "schemas": schemas},
+            timeout_seconds=MCP_SCHEMA_METADATA_TIMEOUT_SECONDS,
+            operation="Frontend tool JSON Schema validation",
+        )
+
+
+async def check_draft202012_schemas_async(schemas: list[dict[str, Any]]) -> None:
+    if schemas:
+        await _validate_async(
+            partial(check_draft202012_schemas, schemas),
+            timeout_seconds=MCP_SCHEMA_METADATA_TIMEOUT_SECONDS,
+            operation="Frontend tool schema validation admission",
+        )
+
+
 def _canonical_schema_text(schema: dict[str, Any]) -> str:
     return json.dumps(
         schema,
@@ -628,6 +717,15 @@ def _handle_request(request: Any) -> dict[str, Any]:
             if not isinstance(tool_name, str) or not isinstance(schema, dict):
                 raise RuntimeError("Invalid JSON Schema worker request.")
             _worker_schema_validator(schema, tool_name=tool_name)
+        return {"ok": True}
+
+    if operation == "check_draft202012_schemas":
+        from jsonschema import Draft202012Validator
+        schemas = request.get("schemas")
+        if not isinstance(schemas, list) or any(not isinstance(schema, dict) for schema in schemas):
+            raise RuntimeError("Invalid frontend schema request.")
+        for schema in schemas:
+            Draft202012Validator.check_schema(schema)
         return {"ok": True}
 
     if operation == "validate_arguments":

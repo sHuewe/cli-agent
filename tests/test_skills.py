@@ -150,13 +150,20 @@ async def test_no_mcp_dynamic_skill_tools(tmp_path):
         assert {ACTIVATE_SKILL, "agent__start_sub_run", "agent__add_evidence"} <= names(model.seen[0][1])
         assert READ_SKILL_RESOURCE not in names(model.seen[0][1])
         assert {ACTIVATE_SKILL, READ_SKILL_RESOURCE} <= names(model.seen[1][1])
-        assert "before coding" not in model.seen[0][0][0]["content"]
-        assert "fixture-config" not in model.seen[0][0][0]["content"]
-        assert "fixture-config" in model.seen[1][0][0]["content"]
-        assert "before coding" in model.seen[1][0][0]["content"]
+        # Pydantic AI may prepend a standing system message explaining its
+        # framing of mid-conversation instructions. Check the trusted system
+        # channel, not the position of the product prompt within it.
+        def system_prompt(index):
+            return "\n".join(m["content"] for m in model.seen[index][0] if m["role"] == "system")
+
+        assert "before coding" not in system_prompt(0)
+        assert "fixture-config" not in system_prompt(0)
+        assert "fixture-config" in system_prompt(1)
+        assert "before coding" in system_prompt(1)
         assert any(m.get("content", "").endswith("Use tests.") for m in model.seen[2][0])
         assert await agent.ask("Continue") == "Finished"
-        assert "before coding" in model.seen[3][0][0]["content"]
+        assert "before coding" in system_prompt(3)
+        assert "fixture-config" in system_prompt(3)
 
 
 def test_project_restrictions_are_monotonic(tmp_path):
@@ -750,7 +757,7 @@ def test_flow_preloaded_resource_selection_forwarded(tmp_path, monkeypatch, conv
     (workspace / "prompt.md").write_text("Summarize.", encoding="utf-8")
     config_path = workspace / "config.toml"
     config_path.write_text(
-        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434"\n'
+        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434/v1"\n'
         '[skills]\nenabled = true\npaths = ' + json.dumps([str(root)]) + '\n',
         encoding="utf-8",
     )

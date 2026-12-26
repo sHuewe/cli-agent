@@ -51,7 +51,7 @@ enabled = false
 # Authorization headers in [model.headers] are rejected, so secrets should be
 # supplied through api_key_env instead of being stored in TOML.
 # [[model.credentials]]
-# provider = "openai"
+# provider = "openai" # or "ollama"; grant must match model provider
 # host = "llm.intern.firma.de"
 # allowed_api_key_envs = ["LLM_API_KEY"]
 
@@ -59,6 +59,8 @@ enabled = false
 # config may only reference such a server by name; command, args and env come
 # exclusively from this machine-wide policy. The agent resolves managed
 # placeholders such as {workspace_directory} itself at launch time.
+# Unknown fields in trusted server and pinned approval entries are rejected
+# when loading administrative policy, including misspelled optional fields.
 # required_workspace_access declares the minimum workspace capability needed to
 # start the server: "none", "read" or "write". If the current run grants less,
 # the process is not started and its tools are not exposed. External stdio
@@ -120,10 +122,16 @@ enabled = false
 # contract_sha256 = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 # Optional sandbox (offline by default). Only machine-wide policy can authorize execution.
-# Runtime images must already be installed and referenced by complete local IDs.
-# No host mounts or automatic runtime downloads. Network is disabled by default.
-# Once authorized, internal sandbox calls do not ask for interactive approval.
-# Network-enabled skills cannot use agent__execute_code; general code is offline.
+# Local runtime images must already be installed and referenced by complete local IDs.
+# No host mounts or automatic runtime downloads. Guest networking is disabled by default.
+# Offline sandbox calls need no separate interactive sandbox approval.
+# Network-enabled installed Skill scripts use normal tool approvals.
+# Generated code cannot use network-enabled skills and always runs offline.
+# An optional remote backend transfers code, explicit inputs (including MCP
+# artifacts) and selected Skill snapshots to its admin-selected HTTPS endpoint
+# even with guest networking disabled. This is a separate administrative
+# data-disclosure grant; verify the remote executor before enabling it.
+# See docs/security/sandbox.md for remote profiles and CA/token configuration.
 # The general interpreter is not offered to Flow steps or sub-runs.
 # [sandbox]
 # enabled = true
@@ -154,7 +162,7 @@ enabled = false
 # bash = "/bin/bash"
 
 # Privileged diagnostic recording to workspace/.cli-agent/traces/.
-# Also gates legacy dump_llm_context. Never grants automatic trace activation.
+# Never grants automatic trace activation.
 [logging]
 allow_debug_trace = false
 

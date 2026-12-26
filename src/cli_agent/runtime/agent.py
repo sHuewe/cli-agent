@@ -19,8 +19,6 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from mcp import ClientSession
-
 from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer, _normalize_mcp_url
 from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.runtime.skills import SkillManager, ACTIVATE_SKILL, SKILL_TOOL_NAMES
@@ -31,7 +29,6 @@ from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_C
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, validate_mcp_tool_timeout
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS, validate_planning_options
 from cli_agent.runtime.knowledge_trace import trace_observe
-from cli_agent.runtime.context_dumps import ContextDumpMixin, MAX_DUMP_FILENAME_BYTES, MAX_LEGACY_WINDOWS_DUMP_PATH_CHARS, DUMP_PREFIX_HASH_HEX_CHARS
 from cli_agent.context.agent_knowledge import (
     DEFAULT_OKF_MAX_CONCEPT_READS,
     DEFAULT_OKF_MAX_TOOL_CALLS,
@@ -46,13 +43,13 @@ from cli_agent.runtime.agent_prompts import (
     KNOWLEDGE_COVERAGE_PROMPT,
 )
 from cli_agent.context.knowledge_vector import VectorKnowledgeSession, source_root, db_path
-from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, ToolRoute, UserMessageCallback
+from cli_agent.state.agent_types import ApprovalCallback, EffectToolSession, ServerConfig, ToolRoute, UserMessageCallback
 from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig
 from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
 from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL
@@ -100,9 +97,8 @@ qualifications together. Each finding must cite its own supporting sources.
 Use agent__remove_evidence to remove outdated or duplicate evidence in batches.
 Use agent__update_evidence when new data refute, constrain, or clarify a prior
 finding. For follow-up questions, treat earlier evidence as verifiable prior
-findings, not incontrovertible facts. When a plan is active, attach new
-evidence using plan_step_id. Evidence persists throughout the session;
-the plan does not.
+findings, not incontrovertible facts. Evidence persists throughout the session;
+the plan does not. Evidence is independent of planning.
 
 Saved evidence is your source-linked working memory of findings already made.
 Use these results for later plan steps without repeating completed analysis
@@ -163,8 +159,8 @@ A project workspace is configured. All file paths for workspace tools
 must be relative to this workspace; never use absolute file paths.
 """
 
-class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, dump_llm_context: bool = False, dump_file_prefix: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = (), vision_enabled: bool | None = None, vision_model_config: ModelConfig | None = None) -> None:
+class CliAgent(McpLifecycleMixin, ConversationMixin):
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, trace_step: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = (), vision_enabled: bool | None = None, vision_model_config: ModelConfig | None = None) -> None:
         self.mcp_tool_timeout = validate_mcp_tool_timeout(mcp_tool_timeout)
         self.planning_enabled, self.max_planning_tool_calls = validate_planning_options(
             planning_enabled, max_planning_tool_calls,
@@ -190,7 +186,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 raise ValueError(f"{name} must be a boolean.")
         self._evidence_enabled = evidence_enabled
         self._evidence_validation_enabled = evidence_validation_enabled
-        self._evidence_state = EvidenceState() if evidence_enabled else None
+        self._evidence_state = ProductEvidenceSession() if evidence_enabled else None
         self._sub_runs = []
         # Delegation requires the existing source-backed evidence handoff.
         self._sub_run_enabled = evidence_enabled and sub_runs_enabled
@@ -225,18 +221,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._sdk_configless = sdk_configless
         self.agent_timezone = agent_timezone
         self._timezone = ZoneInfo(agent_timezone) if agent_timezone is not None else None
-        self.dump_llm_context = dump_llm_context
-        if self._evidence_state is not None:
-            self._evidence_state.debug_enabled = bool(dump_llm_context)
-        if dump_file_prefix is not None:
-            if (
-                not dump_file_prefix
-                or "/" in dump_file_prefix
-                or "\\" in dump_file_prefix
-                or dump_file_prefix in {".", ".."}
-            ):
-                raise ValueError("dump_file_prefix must be a simple file prefix.")
-        self.dump_file_prefix = dump_file_prefix
+        self.trace_step = trace_step
         self.network = network or NetworkConfig()
         self.mcp_policy = mcp_policy or McpPolicy()
         self._a2a_clients = {selection.tool_name: A2AClient(selection, identity, self.network)
@@ -267,9 +252,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._knowledge_reentry_calls = 0
         self._knowledge_reentry_seen: set[str] = set()
         self.history: list[dict[str, Any]] = []
-        self._dumped_history_json: str | None = None
         self._exit_stack: AsyncExitStack | None = None
-        self._sessions: dict[str, ClientSession] = {}
+        self._sessions: dict[str, EffectToolSession] = {}
         self._server_stacks: dict[str, AsyncExitStack] = {}
         self._server_configs: dict[str, ServerConfig] = {}
         self._tool_routes: dict[str, ToolRoute] = {}
@@ -278,7 +262,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self._server_instructions: dict[str, str] = {}
         self._server_untrusted_instructions: dict[str, str] = {}
         self._active_servers: set[str] = set()
-        self._knowledge_session: ClientSession | None = None
+        self._knowledge_session: EffectToolSession | None = None
         self._knowledge_tools: list[dict[str, Any]] = []
         self._knowledge_routes: dict[str, ToolRoute] = {}
         self._knowledge_instructions: str | None = None
@@ -333,6 +317,9 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             trace_observe(self, "finish", error=True)
             raise
 
+    def _trace_diagnostic(self, name: str, value: Any) -> None:
+        trace_event(self, "diagnostic.snapshot", name=name, value=value)
+
     def _normalize_okf_config(self, config: OkfConfigLike | str | Path | None) -> _OkfOptions | None:
         if config is None:
             return None
@@ -351,11 +338,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                 "best_effort": getattr(config, "best_effort", False),
                 "structured_selection": getattr(config, "structured_selection", False),
             }
-        repository = Path(repository_value).expanduser()
-        if not repository.is_absolute():
-            base_directory = self.config_file.expanduser().resolve().parent if self.config_file is not None else self.workspace_directory
-            repository = base_directory / repository
-        repository = repository.resolve()
+        from cli_agent.security.local_sources import resolve_knowledge_path
+        repository = resolve_knowledge_path(
+            repository_value, config_file=self.config_file, workspace=self.workspace_directory,
+        )
         options = _OkfOptions(
             repository=repository,
             max_tool_calls=int(values.get("max_tool_calls", DEFAULT_OKF_MAX_TOOL_CALLS)),
@@ -436,7 +422,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
         self,
         available_tool_names: list[str],
     ) -> bool:
-        if any(name.startswith("os__") for name in available_tool_names):
+        if any(name in available_tool_names for name in (
+                t["function"]["name"] for t in self._server_tools.get("os", ()))):
             return True
 
         servers_with_active_tools = {
@@ -643,6 +630,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             for tools in self._server_tools.values()
             for tool in tools
         )
+        from cli_agent.evidence.capability import EVIDENCE_TOOL_NAMES
+        known = known or (self._evidence_state is not None and tool_name in EVIDENCE_TOOL_NAMES)
         if not known and tool_name not in getattr(self, "_a2a_clients", {}):
             raise ValueError(f"Unbekanntes MCP-Tool oder A2A-Tool: {tool_name}")
 
@@ -707,13 +696,13 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
                                        code_skills=manager.generated_code_skills()))
         return [t for t in tools if self._tool_is_enabled(t["function"]["name"])]
 
-    def _skill_prompt_section(self) -> str:
+    def _skill_prompt_section(self, *, rendered_skills=None) -> str:
         manager = getattr(self, "_skills", None)
         offered = {t["function"]["name"] for t in self._skill_tools()}
         section = manager.prompt_section(
             can_activate=self._tool_is_enabled(ACTIVATE_SKILL),
             can_execute_scripts=any(is_skill_binding_name(n) for n in offered),
-            source_state=getattr(self, "_evidence_state", None),
+            source_state=getattr(self, "_evidence_state", None), rendered_skills=rendered_skills,
         ) if manager else ""
         if manager:
             guidance = manager.execution_prompt(offered)
@@ -768,12 +757,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, ContextDumpMixin):
             tools.extend(self._evidence_state.tool_definitions())
         tools.extend(dynamic)
         tools.extend(a2a_tools)
-        if getattr(self, "_flow_tool_allowlist", None) is not None:
-            tools = [
-                tool for tool in tools
-                if self._tool_is_enabled(str(tool["function"]["name"]))
-            ]
-        return tools
+        return [tool for tool in tools if self._tool_is_enabled(str(tool["function"]["name"]))]
 
     def _tool_input_schema(self, exposed_name: str, *, phase: str) -> dict[str, Any] | None:
         tools = self._knowledge_tools if phase == "knowledge" else self._model_tools()

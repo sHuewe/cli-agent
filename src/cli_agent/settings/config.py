@@ -98,7 +98,7 @@ def ensure_default_config_file() -> Path:
 class ModelConfig:
     provider: str = "ollama"
     model: str = "qwen3.5:9b"
-    base_url: str = "http://localhost:11434"
+    base_url: str = "http://localhost:11434/v1"
     api_key_env: str | None = None
     timeout: float = 120.0
     headers: dict[str, str] = field(default_factory=dict)
@@ -157,6 +157,7 @@ class UiButtonsConfig:
     list_sessions: bool = True
     reset_history: bool = True
     show_working_context: bool = True
+    show_evidences: bool = True
     end_session: bool = True
     language_selector: bool = True
     commands: UiCommandButtonsConfig = field(default_factory=UiCommandButtonsConfig)
@@ -174,6 +175,7 @@ class UiConfig:
     stylesheets: tuple[str, ...] = ()
     buttons: UiButtonsConfig = field(default_factory=UiButtonsConfig)
     allow_system_prompt_override: bool = False
+    tools: dict[str, bool | str | dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -188,7 +190,7 @@ class TelemetryConfig:
 class LoggingConfig:
     enabled: bool = True
     level: str = "INFO"
-    file: Path = application_directory() / "cli-agent.log"
+    file: Path = field(default_factory=lambda: application_directory().expanduser().resolve() / "logs" / "cli-agent.log")
     debug_trace: bool = False
     max_bytes: int = 5_000_000
     backup_count: int = 3
@@ -399,11 +401,10 @@ def _skills_config(values: Any) -> SkillsConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
-    dump_llm_context: bool = False
     agent: AgentConfig = AgentConfig()
     ui: UiConfig = field(default_factory=UiConfig)
     model: ModelConfig = ModelConfig()
-    logging: LoggingConfig = LoggingConfig()
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
     telemetry: TelemetryConfig = TelemetryConfig()
     mcp_servers: tuple[McpServerConfig, ...] = ()
     okf: OkfConfig | None = None
@@ -465,29 +466,31 @@ def _agent_config(values: Any) -> AgentConfig:
     )
 
 
+def _logging_filename(name: str) -> str:
+    """Portable basename, without device names, ADS or path syntax."""
+    reserved = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+    if (
+        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.log", name)
+        or name.split(".", 1)[0].casefold() in reserved
+    ):
+        raise ValueError("[logging].file requires a safe .log filename in the logs directory.")
+    return name
+
+
 def _logging_file(values: dict[str, Any], defaults: LoggingConfig) -> Path:
-    if "file" not in values:
-        return defaults.file
+    from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
 
-    raw = str(values["file"]).strip()
-    if not raw:
-        raise ValueError("[logging].file darf nicht leer sein.")
-    relative = Path(raw)
-    if relative.is_absolute() or PureWindowsPath(raw).is_absolute():
-        raise ValueError(
-            "[logging].file muss ein relativer Pfad innerhalb des cli-agent-State-Verzeichnisses sein."
-        )
-    if any(part == ".." for part in relative.parts):
-        raise ValueError("[logging].file darf das cli-agent-State-Verzeichnis nicht mit '..' verlassen.")
-
-    base = application_directory().expanduser().resolve()
-    target = (base / relative).resolve()
-    try:
-        target.relative_to(base)
-    except ValueError as exc:
-        raise ValueError(
-            "[logging].file muss innerhalb des cli-agent-State-Verzeichnisses liegen."
-        ) from exc
+    raw = str(values.get("file", defaults.file.name)).strip()
+    # Accept legacy bare filenames and the documented logs/<filename> spelling.
+    if raw.startswith(("logs/", "logs\\")):
+        raw = raw[5:]
+    name = _logging_filename(raw)
+    directory = application_directory().expanduser().resolve() / "logs"
+    target = directory / name
+    if path_entry_is_symlink_or_reparse(directory) or path_entry_is_symlink_or_reparse(target):
+        raise ValueError("[logging].file must not refer to a symlink or reparse point.")
+    if (directory.exists() and not directory.is_dir()) or (target.exists() and not target.is_file()):
+        raise ValueError("[logging].file requires a regular log file in the logs directory.")
     return target
 
 
@@ -766,11 +769,41 @@ def _ui_button_group(
     )
 
 
+def _ui_tool_display_settings(values: Any) -> dict[str, bool | str | dict[str, str]]:
+    """Exact-name presentation overrides, independent of tool authorization."""
+    from cli_agent.interfaces.web_ui_locales import available_locales
+
+    if not isinstance(values, dict) or len(values) > 512:
+        raise ValueError("[ui.tools] must be a table of at most 512 tool display settings.")
+
+    def valid_text(value: Any, limit: int) -> bool:
+        return (isinstance(value, str) and 0 < len(value) <= limit
+                and value == value.strip()
+                and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+    result = {}
+    locales = set(available_locales()) if values else set()
+    for name, value in values.items():
+        if not valid_text(name, 256):
+            raise ValueError("ui.tools keys must be nonempty technical names of at most 256 characters without controls.")
+        if isinstance(value, bool) or valid_text(value, 120):
+            result[name] = value
+        elif (isinstance(value, dict) and value and set(value) <= locales
+              and all(valid_text(label, 120) for label in value.values())):
+            result[name] = dict(value)
+        else:
+            raise ValueError(
+                f"ui.tools.{name} must be a boolean, a nonempty label (max 120 characters, no controls), "
+                "or a table of such labels keyed by available UI locales."
+            )
+    return result
+
+
 def _ui_config(values: Any) -> UiConfig:
     """Parse presentation-only browser settings, with strict field validation."""
     if not isinstance(values, dict):
         raise ValueError("[ui] must be a table.")
-    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override"}:
+    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override", "tools"}:
         raise ValueError("[ui] contains unknown options.")
 
     title = values.get("title", "cli-agent")
@@ -830,7 +863,7 @@ def _ui_config(values: Any) -> UiConfig:
         raise ValueError("[ui.buttons] must be a table.")
     button_fields = (
         "new_session", "list_sessions", "reset_history",
-        "show_working_context", "end_session", "language_selector",
+        "show_working_context", "show_evidences", "end_session", "language_selector",
     )
     if set(buttons) - {*button_fields, "commands"}:
         raise ValueError("[ui.buttons] contains unknown options.")
@@ -861,10 +894,13 @@ def _ui_config(values: Any) -> UiConfig:
         icon=icon, default_language=default_language, template=template,
         theme=theme, stylesheets=tuple(stylesheets), buttons=button_config,
         allow_system_prompt_override=_bool_value(values, "allow_system_prompt_override", False, section="ui"),
+        tools=_ui_tool_display_settings(values.get("tools", {})),
     )
 
 
 def _parse_config_values(values: dict[str, Any]) -> AppConfig:
+    if _bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"):
+        raise ValueError("dump_llm_context was removed; explicitly request logging.debug_trace instead.")
     """Validate the effective configuration after field-level overrides."""
     if "network" in values:
         raise ValueError(
@@ -914,7 +950,6 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
         output_ai_label=parse_output_policy(values.get("output", {}), "ai_label"),
         output_ai_label_position=parse_output_position(values.get("output", {})),
         knowledge_vector=knowledge_vector,
-        dump_llm_context=_bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"),
         agent=_agent_config(values.get("agent", {})),
         ui=_ui_config(values.get("ui", {})),
         model=_model_config(model_values),
@@ -949,6 +984,11 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
             merge_project_overrides, read_project_overrides,
         )
         overrides = read_project_overrides(workspace)
+        project_logging = overrides.get("logging", {})
+        if not isinstance(project_logging, dict):
+            raise ValueError("Project [logging] must be a table.")
+        if {"file", "max_bytes", "backup_count"} & project_logging.keys():
+            raise ValueError("Project [logging] may not override file, max_bytes or backup_count.")
         if "skills" in overrides:
             project_skills = overrides["skills"]
             if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:

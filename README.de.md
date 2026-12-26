@@ -8,7 +8,9 @@
 
 **Ergänzende Tools und Flows:** Im separaten Repository [cli-agent-utils](https://github.com/sHuewe/cli-agent-utils) werden optionale Werkzeuge und wiederverwendbare Flows gesammelt. Sie gehören bewusst nicht zum offiziellen `cli-agent`-Paket und können unabhängig vom Kernprojekt verwendet, geprüft und weiterentwickelt werden.
 
-**Einsatzzweck und Abgrenzung:** [docs/einsatzprofil-und-abgrenzung.md](docs/einsatzprofil-und-abgrenzung.md) beschreibt das bewusst begrenzte Capability-Modell von `cli-agent` und ordnet es gegenüber bekannten Open-Source-Agenten ein.
+**Einsatzzweck und Abgrenzung:** [docs/security/einsatzprofil-und-abgrenzung.md](docs/security/einsatzprofil-und-abgrenzung.md) beschreibt das bewusst begrenzte Capability-Modell von `cli-agent` und ordnet es gegenüber bekannten Open-Source-Agenten ein.
+
+**Architektur ab v1.2.0:** Die [Pydantic-AI-Komponentenübersicht mit detaillierten Datenflussdiagrammen](docs/architecture/pydantic-ai-integration.md) zeigt, welche nativen Komponenten eingesetzt und welche Sicherheitsprüfungen durch cli-agent selbst durchgesetzt werden. Sie ergänzt die [Datenfluss- und Trust-Boundary-Dokumentation](docs/architecture/data-flow.md).
 
 ```text
 User -> CLI Agent -> [optional: OKF Retrieval] -> LLM <-> MCP Tools -> Antwort
@@ -43,7 +45,7 @@ Für die lokale Open-Source-Nutzung ist keine Admin-Datei zwingend erforderlich.
 
 Die normale `config.toml` bestimmt, **was der Benutzer verwenden möchte**. Die maschinenweite `admin_config.toml` bestimmt unabhängig davon, **was für die administrativ kontrollierten Netzwerk-, MCP- und Credential-Grenzen verwendet werden darf**. Diese Freigaben können deshalb nicht über die normale Benutzerkonfiguration gelockert werden.
 
-Eine bewusste Ausnahme von diesem Policy-Modell ist der optionale OKF-Knowledge-Root: `[okf].repository` ist eine vom Benutzer explizit ausgewählte **lokale read-only Datenquelle** und keine administrative Freigabe. Der Root darf außerhalb des Projekt-Workspaces liegen. Damit erweitert eine aktivierte OKF-Konfiguration die Menge lokaler Markdown-/Knowledge-Inhalte, die der Knowledge-Lauf lesen und bei Relevanz an das konfigurierte LLM weitergeben kann. Die Auswahl des Roots ist bewusst Teil der Benutzerkonfiguration: Wer einen OKF-Root konfiguriert, wählt damit eine lokale Kontextquelle für das freigegebene LLM aus. Die technische Grenze besteht im Containment innerhalb dieses gewählten Roots, nicht in einer administrativen Allowlist möglicher Roots. Details stehen unter [OKF MCP](docs/mcp-okf.md).
+Eine bewusste Ausnahme von diesem Policy-Modell ist der optionale OKF-Knowledge-Root: `[okf].repository` ist eine vom Benutzer explizit ausgewählte **lokale read-only Datenquelle** und keine administrative Freigabe. Der Root darf außerhalb des Projekt-Workspaces liegen. Damit erweitert eine aktivierte OKF-Konfiguration die Menge lokaler Markdown-/Knowledge-Inhalte, die der Knowledge-Lauf lesen und bei Relevanz an das konfigurierte LLM weitergeben kann. Die Auswahl des Roots ist bewusst Teil der Benutzerkonfiguration: Wer einen OKF-Root konfiguriert, wählt damit eine lokale Kontextquelle für das freigegebene LLM aus. Die technische Grenze besteht im Containment innerhalb dieses gewählten Roots, nicht in einer administrativen Allowlist möglicher Roots. Details stehen unter [OKF MCP](docs/mcp/mcp-okf.md).
 
 Unter Windows wird die Admin-Policy ausschließlich von folgendem festen Pfad geladen:
 
@@ -398,8 +400,8 @@ Auswertungen von CSV/TSV/JSON/JSONL/NDJSON und Markdown. Große lokale
 Rohdatensätze müssen bei Dateizugriff dadurch nicht vollständig in den
 LLM-Kontext geladen werden.
 
-Details: [Workspace OS MCP](docs/mcp-os.md) und
-[Workspace Data MCP](docs/mcp-data.md).
+Details: [Workspace OS MCP](docs/mcp/mcp-os.md) und
+[Workspace Data MCP](docs/mcp/mcp-data.md).
 
 ### Große MCP-Toolantworten als temporäre Session-Dateien
 
@@ -417,8 +419,8 @@ unterdrücken. Dazu liefert es in der MCP-`_meta` der **Toolantwort** beide Feld
 }
 ```
 
-Dies ist bei vorhandenem Workspace-Lesezugriff (`--with-os-read` oder `--with-os-write`)
-freigegeben wurde. Der Data-MCP ist dafür nicht erforderlich. Dann speichert
+Dies setzt vorhandenen Workspace-Lesezugriff (`--with-os-read` oder `--with-os-write`)
+voraus. Der Data-MCP ist dafür nicht erforderlich. Dann speichert
 `cli-agent` das normalerweise modell-sichtbare MCP-Toolergebnis in einer
 **selbst benannten, workspace-relativen Datei** (`.json` bei strukturierten
 Ergebnissen, andernfalls `.txt`). An das LLM geht ausschließlich das vom MCP
@@ -426,10 +428,12 @@ gelieferte Metadatenobjekt, ergänzt um `workspace_path` mit dem relativen
 Dateipfad. Ein etwaiges `workspace_path` des MCP-Servers wird dabei ersetzt;
 Dateinamen und Zielverzeichnisse können MCP-Server nicht vorgeben.
 
-Fehlt eine Voraussetzung oder ist das Opt-in nicht exakt `true`, bleibt das
-bisherige Verhalten unverändert. Bei ungültigen Metadaten oder gescheitertem
-Dateischreiben erhält das Modell eine Fehlermeldung **ohne den Rohdatensatz**.
-Es gelten Größenlimits für Dateien und Metadaten.
+Ist das Opt-in nicht exakt `true`, bleibt das bisherige Verhalten unverändert.
+Ist es exakt `true`, erhält das Modell auch bei fehlendem Workspacezugriff,
+nicht verfügbarer Ablage, ungültigen Metadaten oder gescheitertem Dateischreiben
+nur eine feste Fehlermeldung **ohne den Rohdatensatz**. Eine Kompression durch
+ein LLM oder Registrierung der Rohdaten als Evidence findet dann ebenfalls nicht
+statt. Es gelten Größenlimits für Dateien und Metadaten.
 
 Die so erzeugten Dateien liegen in einem separaten, zufällig benannten Ordner
 `mcp-data-...` im Workspace. Sie bleiben **nach der Agentenantwort lesbar**
@@ -494,7 +498,7 @@ Tunnel oder den Zugriff von anderen Rechnern vorgesehen. Die vorhandenen MCP-
 und Workspace-Berechtigungen werden durch die Web-UI weder erweitert noch
 reduziert; sie entsprechen den Rechten, mit denen derselbe Agent im
 Terminalmodus gestartet würde.
-Details zum Threat Model stehen in [Security](docs/security.md#optionale-lokale-web-ui).
+Details zum Threat Model stehen in [Security](docs/security/security.de.md#optionale-lokale-web-ui).
 
 ## Prompt-Dateien und Templates
 
@@ -638,7 +642,7 @@ JSON-Antwort ersetzt ihn. Existierte die Output-Datei beim Run-Start nicht, ist
 der vollständige Platzhalter `${previous_output}` gleich `null`. Bei
 `foreach` gilt der Initialzustand entsprechend pro Iterations-Output-Datei.
 Details zu Run-Start-Snapshot, Sicherheit und den Voraussetzungen für
-`foreach` stehen unter [Multi-Step-Flows](docs/flow.md#initialzustand-laden-und-weiterbearbeiten).
+`foreach` stehen unter [Multi-Step-Flows](docs/flow/flow.de.md#initialzustand-laden-und-weiterbearbeiten).
 
 Flows können außerdem statisch komponiert werden. Ein Subflow-Step verwendet
 `flow = "pfad/zum/child.toml"` und übergibt ausschließlich explizite Werte aus
@@ -669,7 +673,7 @@ reguläre Assistant-Antwort das Step-Ergebnis. `response_format` gilt für
 jeden einzelnen Turn.
 
 Weitere Details und die aktuellen Einschränkungen stehen unter
-[Multi-Step-Flows](docs/flow.md).
+[Multi-Step-Flows](docs/flow/flow.md).
 
 ## OKF
 
@@ -688,7 +692,7 @@ Der konfigurierte Ordner wird dabei **nicht als generischer Markdown-Root behand
 
 Die Root-Auswahl ist dabei bewusst eine Benutzerentscheidung und keine maschinenweite Policy. Das Sicherheitsmodell setzt voraus, dass ein Benutzer Inhalte, auf die er lokal zugreifen darf, dem konfigurierten LLM auch explizit als Kontext bereitstellen darf. OKF ändert diese Datenfreigabeentscheidung nicht, sondern begrenzt den anschließenden Knowledge-Zugriff deterministisch auf das ausgewählte Repository.
 
-Details: [OKF MCP](docs/mcp-okf.md).
+Details: [OKF MCP](docs/mcp/mcp-okf.md).
 
 ## Web-Kontext
 
@@ -740,7 +744,7 @@ add_web_context https://confluence.intern.firma.de/wiki/spaces/ABC/pages/12345/S
 
 geladen, verwendet `cli-agent` automatisch die Confluence REST API und den PAT. Der Token wird weder an das LLM übergeben noch im Web-Kontext gespeichert. Für URLs, die einem konfigurierten Provider entsprechen, gibt es bei fehlendem Credential oder fehlgeschlagenem Provider-Abruf keinen stillen Fallback auf normalen unauthentifizierten HTML-Abruf.
 
-Die Provider-Konfiguration gehört ausschließlich zur Admin-Policy; eine normale Projektkonfiguration kann weder einen Provider noch dessen Credential-Quelle definieren oder überschreiben. Details zur Provider-Auswahl, unterstützten Confluence-URL-Formen und den Credential-/Redirect-Sicherheitsregeln stehen unter [Web-Kontext und authentifizierte Provider](docs/web-context.md).
+Die Provider-Konfiguration gehört ausschließlich zur Admin-Policy; eine normale Projektkonfiguration kann weder einen Provider noch dessen Credential-Quelle definieren oder überschreiben. Details zur Provider-Auswahl, unterstützten Confluence-URL-Formen und den Credential-/Redirect-Sicherheitsregeln stehen unter [Web-Kontext und authentifizierte Provider](docs/knowledge/web-context.md).
 
 ## Logging und Context Dumps
 
@@ -761,11 +765,12 @@ alternativ über `--debug-trace`. Pro Agent-Session entsteht eine private
 JSONL-Datei in `<workspace>/.cli-agent/traces/`. Die Aufzeichnung bleibt
 vom Application Log und Security Audit getrennt.
 
-Die bisherige Option `dump_llm_context = true` benötigt nun dieselbe
-Admin-Freigabe. Sie schreibt weiterhin die bisherigen Diagnose-Dateien
-unter `<workspace>/.cli-agent/` (CLI/Flow). Die vier alten
-`log_*`-Inhaltslogger wurden entfernt; auf `false` gesetzte Alteinträge
-können stehen bleiben. Details: [Debug Trace](docs/debug-trace.md).
+Die bisherige Option `dump_llm_context` und das separate JSON-Dump-Format
+wurden entfernt. Auf `false` gesetzte Alteinträge können stehen bleiben;
+`true` wird mit einem Migrationshinweis abgelehnt. Aktiviere den Debug Trace
+bei Bedarf explizit mit administrativer Freigabe. Vorhandene alte Dump-Dateien
+werden nicht automatisch gelesen, geändert oder gelöscht. Die vier alten
+`log_*`-Inhaltslogger wurden ebenfalls entfernt. Details: [Debug Trace](docs/security/debug-trace.md).
 
 ## Technischer Ablauf
 
@@ -781,8 +786,8 @@ Mit `tokens` kann die Usage des letzten Agentenlaufs angezeigt werden.
 
 ## Agent2Agent (A2A)
 
-Der cli-agent kann als [A2A-Server](docs/a2a-server.md) bereitgestellt werden und als [A2A-Client](docs/a2a-client.md) Textfragen über native, freigabepflichtige Tools an konfigurierte externe Agenten delegieren.
+Der cli-agent kann als [A2A-Server](docs/interfaces/a2a/a2a-server.md) bereitgestellt werden und als [A2A-Client](docs/interfaces/a2a/a2a-client.md) Textfragen über native, freigabepflichtige Tools an konfigurierte externe Agenten delegieren.
 
 ## Security
 
-Die Security-Baseline steht in [docs/security.md](docs/security.md), Paketbau und SBOM sind in [docs/ci-release.md](docs/ci-release.md) beschrieben, die vorgesehene Deploymentstrategie in [docs/deployment.md](docs/deployment.md) und die Firmen-Rollout-Checkliste in [docs/company-deployment-checklist.md](docs/company-deployment-checklist.md). Die maschinenweite `admin_config.toml` ist die autoritative Policy für Netzwerkziele, **jeden einzelnen externen stdio-MCP-Launch** und identitäts- sowie contractgebundene administrative Tool-Auto-Approvals; die normale Benutzerkonfiguration kann diese Policy nicht lockern. HTTP-MCPs benötigen dagegen normalerweise nur einen administrativ erlaubten Host. Session- und CLI-Vorabfreigaben sind bewusste, nicht persistente Benutzerentscheidungen für genau benannte Tools innerhalb des laufenden Prozesses.
+Die Security-Baseline steht in [docs/security/security.md](docs/security/security.md), Paketbau und SBOM sind in [docs/architecture/ci-release.md](docs/architecture/ci-release.md) beschrieben, die vorgesehene Deploymentstrategie in [docs/security/deployment.md](docs/security/deployment.md) und die Firmen-Rollout-Checkliste in [docs/security/company-deployment-checklist.md](docs/security/company-deployment-checklist.md). Die maschinenweite `admin_config.toml` ist die autoritative Policy für Netzwerkziele, **jeden einzelnen externen stdio-MCP-Launch** und identitäts- sowie contractgebundene administrative Tool-Auto-Approvals; die normale Benutzerkonfiguration kann diese Policy nicht lockern. HTTP-MCPs benötigen dagegen normalerweise nur einen administrativ erlaubten Host. Session- und CLI-Vorabfreigaben sind bewusste, nicht persistente Benutzerentscheidungen für genau benannte Tools innerhalb des laufenden Prozesses.

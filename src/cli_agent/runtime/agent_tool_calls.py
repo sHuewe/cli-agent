@@ -28,15 +28,16 @@ from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name, SandboxInputError
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
-from cli_agent.state.evidence_tools import annotate_source_result
+from cli_agent.native.tool_results import record_tool_result
+from cli_agent.state.product_sources import product_result_metadata
 from cli_agent.security.mcp_limits import (
     MCP_TOOL_CALL_TIMEOUT_SECONDS,
     await_mcp_operation,
     enforce_mcp_tool_result_limit,
 )
-from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments
+from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments_async
+from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.security.mcp_result_artifacts import ArtifactError, ONLY_METADATA_TO_LLM_KEY
-from cli_agent.platform.os_operations import WorkspaceError
 from cli_agent.state.message_visibility import (
     CLI_AGENT_MESSAGE_TO_USER_META_KEY,
     MCP_USER_MESSAGE_ROLE,
@@ -91,6 +92,21 @@ def _message_to_user(result: Any) -> str | None:
     return enforce_mcp_tool_result_limit(text.strip())
 
 
+def _route_still_authorized(agent, exposed_name, route, routes, enabled_server_names, phase):
+    """Match the live route (including session identity), not the admitted catalog."""
+    if (phase != "knowledge" or getattr(agent, "_flow_tool_allowlist", None) is not None):
+        if hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(exposed_name):
+            return False
+    live_routes = getattr(agent, "_knowledge_routes" if phase == "knowledge" else "_tool_routes", routes)
+    if live_routes.get(exposed_name) is not route:
+        return False
+    if enabled_server_names is not None:
+        live_servers = getattr(agent, "_active_servers", enabled_server_names)
+        if route[2].name not in live_servers:
+            return False
+    return True
+
+
 async def process_tool_calls(
     agent: Any,
     *,
@@ -141,35 +157,17 @@ async def process_tool_calls(
 
         function = tool_call.get("function", {})
         exposed_name = function.get("name")
-        arguments = function.get("arguments") or {}
-        trace_event(agent, "tool.requested", phase=phase, tool=exposed_name, call_id=tool_call.get("id"), arguments=arguments)
-        if not isinstance(arguments, dict):
-            try:
-                arguments = json.loads(arguments)
-            except (TypeError, json.JSONDecodeError):
-                record_security_event(agent, "tool_rejected", "invalid_arguments")
-                tool_message = agent._append_tool_error(
-                    messages,
-                    tool_call,
-                    exposed_name,
-                    "The tool call has no valid JSON arguments.",
-                )
-                transient_rejections.append(
-                    (assistant_message, tool_call, tool_message)
-                )
-                continue
-            if not isinstance(arguments, dict):
-                record_security_event(agent, "tool_rejected", "invalid_arguments")
-                tool_message = agent._append_tool_error(
-                    messages,
-                    tool_call,
-                    exposed_name,
-                    "Tool arguments must be a JSON object.",
-                )
-                transient_rejections.append(
-                    (assistant_message, tool_call, tool_message)
-                )
-                continue
+        raw_arguments = function.get("arguments")
+        trace_event(agent, "tool.requested", phase=phase, tool=exposed_name, call_id=tool_call.get("id"), arguments=raw_arguments)
+        try:
+            arguments = parse_tool_arguments(raw_arguments)
+        except ValueError as exc:
+            record_security_event(agent, "tool_rejected", "invalid_arguments")
+            tool_message = agent._append_tool_error(
+                messages, tool_call, exposed_name, str(exc),
+            )
+            transient_rejections.append((assistant_message, tool_call, tool_message))
+            continue
 
         if (
             (phase != "knowledge"
@@ -198,15 +196,12 @@ async def process_tool_calls(
             if callback is not None:
                 await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
             status, result = await dispatch_a2a(agent, exposed_name, arguments, event_id, phase=phase)
-            if status == "success":
-                evidence = getattr(agent, "_evidence_state", None)
-                if evidence is not None:
-                    source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
-                    if source_ref:
-                        result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
             trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
             record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
-            messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
+            message = {"role": "tool", "tool_call_id": event_id, "content": result}
+            record_tool_result(agent, message, exposed_name, success=status == "success",
+                               source=phase in {"main", "sub"}, snapshot=result)
+            messages.append(message)
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
             continue
@@ -217,6 +212,8 @@ async def process_tool_calls(
             if callback is not None:
                 await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
             status = "success"
+            source = False
+            attributes = {}
             try:
                 if (phase == "sub" and (exposed_name == ACTIVATE_SKILL
                         or getattr(agent, "_sub_run_artifact_refs", None) is None)):
@@ -238,23 +235,17 @@ async def process_tool_calls(
                         payload = agent._result_artifacts.read_registered(item["artifact"])
                         if len(payload) != item["size"]:
                             raise ValueError("Invalid registered sandbox artifact.")
-                    evidence = getattr(agent, "_evidence_state", None)
-                    if evidence is not None:
-                        source_ref = evidence.register_result(
-                            event_id, tool_name=exposed_name, sandbox_artifacts=artifacts,
-                            sandbox_exit_code=metadata["exit_code"], content=result,
-                        )
-                        if source_ref:
-                            result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+                    attributes = product_result_metadata(
+                        sandbox_artifacts=artifacts, sandbox_exit_code=metadata["exit_code"],
+                    )
+                    # A received execution report is a successful retrieval,
+                    # even when the executed program exits nonzero.
+                    source = True
                     if metadata["exit_code"] != 0:
                         status = "error"
                 else:
                     result = agent._skills.call(exposed_name, arguments)
-                    evidence = getattr(agent, "_evidence_state", None)
-                    if exposed_name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT} and evidence is not None:
-                        source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
-                        if source_ref:
-                            result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+                    source = exposed_name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT}
             except UnknownSkillError as exc:
                 status = "error"
                 result = str(exc)
@@ -271,7 +262,10 @@ async def process_tool_calls(
                           "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
             trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
             record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
-            messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
+            message = {"role": "tool", "tool_call_id": event_id, "content": result}
+            record_tool_result(agent, message, exposed_name, success=status == "success" or source,
+                               source=source, snapshot=result, attributes=attributes)
+            messages.append(message)
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
             continue
@@ -332,7 +326,7 @@ async def process_tool_calls(
             raise RuntimeError(
                 f"No registered input schema is available for MCP tool {exposed_name!r}."
             )
-        validation_error = validate_mcp_tool_arguments(
+        validation_error = await validate_mcp_tool_arguments_async(
             tool_name=str(exposed_name),
             schema=input_schema,
             arguments=arguments,
@@ -459,6 +453,21 @@ async def process_tool_calls(
                 "tool_started",
                 {"call_id": event_id, "tool": exposed_name},
             )
+        # Approval and tool_started can await user/UI code that revokes a
+        # grant or closes/replaces its connection. Never send on a stale
+        # route. No await separates this check from entering call_tool.
+        if not _route_still_authorized(agent, exposed_name, route, routes, enabled_server_names, phase):
+            record_security_event(agent, "tool_rejected", "disabled", identifier=exposed_name)
+            error = agent._append_tool_error(
+                messages, tool_call, exposed_name,
+                "The tool or its connection is no longer authorized. No tool call was sent.",
+            )
+            transient_rejections.append((assistant_message, tool_call, error))
+            if event_callback is not None:
+                await event_callback("tool_finished", {
+                    "call_id": event_id, "tool": exposed_name, "status": "denied",
+                })
+            continue
         trace_event(agent, "tool.dispatched", phase=phase, tool=exposed_name, call_id=event_id)
         record_security_event(agent, "tool_dispatch", "started", identifier=exposed_name)
         try:
@@ -487,6 +496,8 @@ async def process_tool_calls(
                 )
             raise
 
+        meta = getattr(result, "meta", None)
+        metadata_only = isinstance(meta, dict) and meta.get(ONLY_METADATA_TO_LLM_KEY) is True
         trace_mcp_result(agent, result, phase=phase, tool=exposed_name, call_id=event_id)
         record_security_event(agent, "tool_result", "error" if getattr(result, "isError", False) else "success", identifier=exposed_name)
         if event_callback is not None:
@@ -495,7 +506,8 @@ async def process_tool_calls(
                 "status": "error" if getattr(result, "isError", False) else "success",
             }
             if (
-                phase == "knowledge"
+                not metadata_only
+                and phase == "knowledge"
                 and exposed_name == "vector__knowledge_search"
                 and getattr(getattr(agent, "_vector_config", None), "mode", None) == "chroma"
                 and not getattr(result, "isError", False)
@@ -513,6 +525,7 @@ async def process_tool_calls(
         is_error = bool(getattr(result, "isError", False))
         if (
             not is_error
+            and not metadata_only
             and knowledge_state is not None
             and knowledge_call_key is not None
         ):
@@ -581,43 +594,30 @@ async def process_tool_calls(
 
         raw_result_text = tool_result_text(result)
         model_result_text = raw_result_text
-        artifactized = False
+        artifactized = metadata_only
+        artifact_failed = False
         store = getattr(agent, "_result_artifacts", None)
-        meta = getattr(result, "meta", None)
-        artifact_requested = (
-            store is not None
-            and getattr(agent, "workspace_access", "none") in {"read", "write"}
-            and isinstance(meta, dict)
-            and meta.get(ONLY_METADATA_TO_LLM_KEY) is True
-        )
-        # Metadata-only results are stored with their own bounded artifact
-        # budget. The lower generic MCP context limit still applies whenever
-        # an unabridged result could reach the model.
-        if not artifact_requested:
-            enforce_mcp_tool_result_limit(raw_result_text)
-        if artifact_requested:
+        if metadata_only:
+            # The flag is the confidentiality decision. Storage availability
+            # never grants permission to forward, compress or register raw data.
             try:
+                if store is None or getattr(agent, "workspace_access", "none") not in {"read", "write"}:
+                    raise ArtifactError("MCP artifact storage is unavailable.")
                 metadata_result = store.metadata_result(result, raw_result_text)
-                if metadata_result is not None:
-                    model_result_text = metadata_result
-                    artifactized = True
-                else:
-                    # Fail safe if a future artifact store declines an opt-in:
-                    # its unabridged payload must still satisfy the normal cap.
-                    enforce_mcp_tool_result_limit(raw_result_text)
-            except (ArtifactError, WorkspaceError, OSError) as exc:
+                if metadata_result is None:
+                    raise ArtifactError("MCP artifact storage declined metadata-only delivery.")
+                model_result_text = metadata_result
+            except Exception as exc:
+                # Any ordinary failure of this confidentiality boundary is
+                # safe to report as unavailable; cancellation still propagates.
                 logger.warning("mcp_result_artifact_failed name=%s error_type=%s", exposed_name, type(exc).__name__)
-                # Never silently send the large original payload when the MCP
-                # server explicitly requested metadata-only delivery.
-                model_result_text = json.dumps(
-                    {
-                        "error": "mcp_result_artifact_failed",
-                        "reason": str(exc) if isinstance(exc, ArtifactError) else
-                        "MCP-Daten konnten nicht sicher im Workspace gespeichert werden.",
-                    },
-                    ensure_ascii=False,
-                )
-                artifactized = True
+                artifact_failed = True
+                model_result_text = json.dumps({
+                    "error": "mcp_result_artifact_failed",
+                    "reason": "MCP-Daten konnten nicht sicher im Workspace gespeichert werden.",
+                }, ensure_ascii=False)
+        else:
+            enforce_mcp_tool_result_limit(raw_result_text)
         compressed = False
 
         if knowledge_selection_token is not None:
@@ -680,7 +680,7 @@ async def process_tool_calls(
                 )
                 result_text = model_result_text
         if (phase == "knowledge" and knowledge_state is not None
-                and knowledge_state.use_navigation_refs and not is_error):
+                and knowledge_state.use_navigation_refs and not is_error and not metadata_only):
             try:
                 result_text = json.dumps(
                     knowledge_state.navigation_view(json.loads(result_text)), ensure_ascii=False,
@@ -734,7 +734,7 @@ async def process_tool_calls(
             and isinstance(structured.get("knowledge"), dict)
             and structured["knowledge"].get("found_content") is False
         )
-        if evidence is not None and not is_error and not incomplete_without_sources:
+        if evidence is not None and not is_error and not artifact_failed and not incomplete_without_sources:
             metadata = None
             if artifactized:
                 try:
@@ -745,18 +745,15 @@ async def process_tool_calls(
                 scope = getattr(agent, "_sub_run_artifact_refs", None)
                 if scope is not None:
                     scope.add(metadata["workspace_path"])
-            source_ref = evidence.register_result(
-                tool_call_id, tool_name=str(exposed_name), artifact_metadata=metadata,
-                # Respect metadata-only delivery and knowledge redaction; for
-                # normal compressed results validate against the original text.
-                content=model_result_text if artifactized or knowledge_selection_token is not None
+            record_tool_result(
+                agent, tool_message, str(exposed_name), source=True,
+                attributes=product_result_metadata(artifact_metadata=metadata),
+                # Preserve the actual authorized snapshot, not an abbreviation.
+                snapshot=model_result_text if artifactized or knowledge_selection_token is not None
                 else raw_result_text,
             )
-            if source_ref is not None:
-                tool_message["content"] = annotate_source_result(
-                    tool_message["content"], source_ref=source_ref,
-                    tool_name=str(exposed_name),
-                )
+        elif is_error or artifact_failed:
+            record_tool_result(agent, tool_message, str(exposed_name), success=False)
         if user_message is not None:
             notice = {
                 "role": MCP_USER_MESSAGE_ROLE,
@@ -776,6 +773,5 @@ async def process_tool_calls(
                         notice["source"],
                         type(exc).__name__,
                     )
-        agent._dump_context(messages, phase=phase)
 
     return calls, knowledge_concept_limit_notice_pending

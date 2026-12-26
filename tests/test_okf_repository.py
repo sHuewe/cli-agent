@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+import os
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,8 @@ def test_workspace_rejects_unsafe_paths(tmp_path: Path) -> None:
             workspace.resolve(path)
 
 
-def test_workspace_rejects_symlink_escape(tmp_path: Path) -> None:
+@pytest.mark.parametrize("must_exist", [True, False])
+def test_workspace_rejects_symlink_escape(tmp_path: Path, must_exist: bool) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-outside"
     outside.mkdir()
     (outside / "secret.md").write_text("secret", encoding="utf-8")
@@ -42,8 +44,16 @@ def test_workspace_rejects_symlink_escape(tmp_path: Path) -> None:
         pytest.skip("symlinks are not available in this test environment")
 
     workspace = WorkspaceRoot.from_directory(tmp_path)
-    with pytest.raises(WorkspacePathError, match="outside the"):
-        workspace.resolve("escape/secret.md")
+    if os.name == "nt":
+        # Windows must reject the link itself before resolving its target;
+        # following the link to determine containment could trigger remote I/O.
+        with pytest.raises(WorkspacePathError, match="Path could not be resolved") as error:
+            workspace.resolve("escape/secret.md", must_exist=must_exist)
+        assert isinstance(error.value.__cause__, ValueError)
+        assert "reparse points" in str(error.value.__cause__)
+    else:
+        with pytest.raises(WorkspacePathError, match="outside the"):
+            workspace.resolve("escape/secret.md", must_exist=must_exist)
 
 
 def test_repository_validates_limits_and_directory(tmp_path: Path) -> None:

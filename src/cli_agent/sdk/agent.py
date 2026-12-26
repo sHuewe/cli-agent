@@ -11,7 +11,12 @@ import uuid
 from time import monotonic
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from pydantic_ai import Agent as NativeAgent
+    from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, RunContext
+    from .phases import (PlanningDependencies, PlanningOutput, KnowledgeDependencies, KnowledgeOutput, MainDependencies, ImageExtractionDependencies, EvidenceValidationDependencies, EvidenceValidationOutput, SubAgentDependencies, SubAgentOutput)
 
 from cli_agent.platform.execution import OneShotRunOptions, prepare_agent
 from cli_agent.platform.local_commands import classify_local_command
@@ -27,6 +32,9 @@ from .python_tools import register_python_tools
 from .context import add_reference_context
 from .state import SessionState, session_state
 from .artifacts import AgentArtifact, MAX_SDK_ARTIFACTS_PER_RUN, MAX_SDK_ARTIFACT_BYTES_PER_RUN
+
+
+DeferredHandler = Callable[["RunContext", "DeferredToolRequests"], "DeferredToolResults | None"]
 
 
 @dataclass(frozen=True)
@@ -50,6 +58,7 @@ class Agent:
         system_prompt_override: str | None = None,
         tool_trace_include_arguments: bool = False,
         tool_trace_redact_keys: tuple[str, ...] = (),
+        phase_agents: dict[str, Any] | None = None,
     ) -> None:
         self._config = project_config
         self._policy = admin_config
@@ -57,6 +66,7 @@ class Agent:
         self._options = dict(run_options)
         self._event_callback = event_callback
         self._python_tools = python_tools
+        self._phase_agents = dict(phase_agents or {})
         self._knowledge_trace_include_content = knowledge_trace_include_content
         self._system_prompt_override = system_prompt_override
         self._tool_trace_include_arguments = tool_trace_include_arguments
@@ -114,9 +124,9 @@ class Agent:
             call_id = str(payload.get("call_id") or "") or None
             duration_ms = None
             if call_id is not None:
-                if kind in {"tool_started", "model_started", "sub_run_started"}:
+                if kind in {"tool_started", "model_started", "sub_run_started", "phase_agent_started"}:
                     starts[call_id] = monotonic()
-                if kind in {"tool_finished", "model_finished", "sub_run_finished"}:
+                if kind in {"tool_finished", "model_finished", "sub_run_finished", "phase_agent_finished"}:
                     started = starts.pop(call_id, None)
                     if started is not None:
                         duration_ms = (monotonic() - started) * 1000
@@ -237,6 +247,42 @@ class Agent:
             knowledge_trace=collector.snapshot() if collector is not None else None,
         )
 
+    def _get_phase_agent(self, phase: str, *, detached: bool = False, deferred_handler: DeferredHandler | None = None):
+        from .phases import configured_phase_agent
+        if phase in self._phase_agents:
+            return self._phase_agents[phase]
+        return configured_phase_agent(
+            phase, self._config, self._policy,
+            workspace=Path(self._options.get("workspace", Path.cwd())),
+            system_prompt_override=self._system_prompt_override,
+            sdk=None if detached else self,
+            deferred_handler=deferred_handler,
+        )
+
+    def get_planning_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[PlanningDependencies, PlanningOutput]:
+        """Create a native planning agent; detached=True omits session tools."""
+        return self._get_phase_agent("planning", detached=detached, deferred_handler=deferred_handler)
+
+    def get_knowledge_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[KnowledgeDependencies, KnowledgeOutput]:
+        """Create a native knowledge agent; detached=True omits session tools."""
+        return self._get_phase_agent("knowledge", detached=detached, deferred_handler=deferred_handler)
+
+    def get_main_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[MainDependencies, str]:
+        """Create a native main agent; detached=True omits session tools."""
+        return self._get_phase_agent("main", detached=detached, deferred_handler=deferred_handler)
+
+    def get_image_extraction_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[ImageExtractionDependencies, str]:
+        """Create a native image_extraction agent; detached=True omits session tools."""
+        return self._get_phase_agent("image_extraction", detached=detached, deferred_handler=deferred_handler)
+
+    def get_evidence_validation_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]:
+        """Create a native evidence_validation agent; detached=True omits session tools."""
+        return self._get_phase_agent("evidence_validation", detached=detached, deferred_handler=deferred_handler)
+
+    def get_sub_agent(self, *, detached: bool = False, deferred_handler: DeferredHandler | None = None) -> NativeAgent[SubAgentDependencies, SubAgentOutput]:
+        """Create a native sub agent; detached=True omits session tools."""
+        return self._get_phase_agent("sub", detached=detached, deferred_handler=deferred_handler)
+
     async def start(self) -> None:
         if self._closed:
             raise RuntimeError("Agent wurde bereits geschlossen.")
@@ -278,6 +324,8 @@ class Agent:
                 system_prompt_override=self._system_prompt_override,
             )
             async with prepared.agent as runtime:
+                if self._phase_agents:
+                    runtime._sdk_phase_agents = dict(self._phase_agents)
                 register_python_tools(runtime, self._python_tools)
                 for url in opts.add_web_context:
                     await runtime.ask(f"add_web_context {url}")
@@ -296,11 +344,16 @@ class Agent:
                             future.set_exception(RuntimeError("Agent beendet."))
                         continue
                     self._active_future = future
+                    from .session_phases import active_sdk_phases
+                    worker_token = active_sdk_phases.set((*active_sdk_phases.get(), self))
                     try:
                         # The worker owns the MCP AnyIO scopes, so the running
                         # ask must execute and be cancelled on this same task.
                         if action == "ask":
                             result = await self._run_with_events(runtime, *payload) if isinstance(payload, tuple) else await self._run_with_events(runtime, payload)
+                        elif action == "native_phase":
+                            from .session_phases import run_session_phase
+                            result = await run_session_phase(runtime, payload)
                         elif action == "reset_history":
                             runtime.reset_history()
                             result = None
@@ -359,6 +412,7 @@ class Agent:
                         if not future.done():
                             future.set_result(result)
                     finally:
+                        active_sdk_phases.reset(worker_token)
                         self._active_future = None
         except asyncio.CancelledError:
             if not self._ready.done():
@@ -389,6 +443,9 @@ class Agent:
         return await self._request("ask", (prompt, images) if images else prompt)
 
     async def _request(self, action: str, payload: Any = None) -> Any:
+        from .session_phases import active_sdk_phases
+        if self in active_sdk_phases.get() or asyncio.current_task() is self._worker_task:
+            raise RuntimeError("Cannot reenter the SDK session during its native phase run.")
         if self._closed or self._worker_task is None or self._queue is None or self._worker_task.done():
             raise RuntimeError("Agent ist nicht gestartet.")
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()

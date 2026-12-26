@@ -12,7 +12,7 @@ from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.context.agent_knowledge import _OkfOptions
 from cli_agent.settings.config import McpServerConfig
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 def make_agent(
@@ -23,7 +23,7 @@ def make_agent(
 ) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         tuple(servers),
         mcp_policy=mcp_policy,
     )
@@ -40,8 +40,14 @@ def test_start_is_idempotent(tmp_path: Path) -> None:
         agent = make_agent(tmp_path)
         await agent.start()
         first = agent._exit_stack
+        agent._session_approved_tools.add("external__search")
         await agent.start()
         assert agent._exit_stack is first
+        assert agent._session_approved_tools == {"external__search"}
+        await agent.close()
+        assert not agent._session_approved_tools
+        await agent.start()
+        assert not agent._session_approved_tools
         await agent.close()
     asyncio.run(exercise())
 
@@ -66,6 +72,7 @@ def test_start_cleans_state_when_server_start_fails(tmp_path: Path) -> None:
         async def fail(_config, _stack):
             agent._sessions["partial"] = object()
             agent._active_servers.add("partial")
+            agent._session_approved_tools.add("partial__tool")
             raise RuntimeError("boom")
 
         agent._start_server = fail
@@ -74,6 +81,7 @@ def test_start_cleans_state_when_server_start_fails(tmp_path: Path) -> None:
         assert agent._exit_stack is None
         assert agent._sessions == {}
         assert agent._active_servers == set()
+        assert not agent._session_approved_tools
         assert agent.history == []
     asyncio.run(exercise())
 
@@ -143,6 +151,13 @@ def test_start_server_rejects_duplicate_connection(tmp_path: Path) -> None:
     asyncio.run(exercise())
 
 
+
+def _initialized_mcp():
+    from mcp.types import InitializeResult, ServerCapabilities, Implementation
+    return InitializeResult(protocolVersion="2024-11-05", capabilities=ServerCapabilities(),
+                            serverInfo=Implementation(name="test", version="1"))
+
+
 def test_connect_server_times_out_during_initialize(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -150,7 +165,7 @@ def test_connect_server_times_out_during_initialize(
     class SlowSession:
         async def initialize(self):
             await asyncio.sleep(1)
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(_parameters, *, errlog):
@@ -425,7 +440,7 @@ def test_external_stdio_requiring_read_is_not_started_without_workspace_access(
         server = McpServerConfig(name="validator")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (server,),
             mcp_policy=McpPolicy(
                 trusted_servers=(
@@ -470,7 +485,7 @@ def test_external_stdio_requiring_read_starts_with_write_workspace_access(
         server = McpServerConfig(name="validator")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (server,),
             mcp_policy=McpPolicy(
                 trusted_servers=(
@@ -508,7 +523,7 @@ def test_external_stdio_receives_core_owned_workspace_access_environment(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -523,7 +538,7 @@ def test_external_stdio_receives_core_owned_workspace_access_environment(
     async def exercise() -> None:
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             workspace_access="read",
         )
@@ -537,7 +552,7 @@ def test_external_stdio_receives_core_owned_workspace_access_environment(
                 McpServerConfig(
                     name="external",
                     transport="stdio",
-                    command="unused",
+                    command="{python}",
                     env={"CLI_AGENT_WORKSPACE_ACCESS": "write"},
                 ),
             )
@@ -554,7 +569,7 @@ def test_enable_cannot_bypass_workspace_access_requirement(tmp_path: Path) -> No
         server = McpServerConfig(name="validator")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (server,),
             mcp_policy=McpPolicy(
                 trusted_servers=(
@@ -590,7 +605,7 @@ def test_external_stdio_receives_core_owned_workspace_directory_environment(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -606,7 +621,7 @@ def test_external_stdio_receives_core_owned_workspace_directory_environment(
         monkeypatch.setenv("CLI_AGENT_WORKSPACE_DIRECTORY", "/host/attacker")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             workspace_access=workspace_access,
         )
@@ -620,7 +635,7 @@ def test_external_stdio_receives_core_owned_workspace_directory_environment(
                 McpServerConfig(
                     name="external",
                     transport="stdio",
-                    command="unused",
+                    command="{python}",
                     env={
                         "CLI_AGENT_WORKSPACE_DIRECTORY": "/configured/attacker",
                         "CLI_AGENT_WORKSPACE_ACCESS": "none",
@@ -646,7 +661,7 @@ def test_external_stdio_omits_workspace_directory_without_workspace_access(
 
     class Session:
         async def initialize(self):
-            return SimpleNamespace(instructions=None)
+            return _initialized_mcp()
 
     @asynccontextmanager
     async def fake_stdio_client(parameters, *, errlog):
@@ -662,7 +677,7 @@ def test_external_stdio_omits_workspace_directory_without_workspace_access(
         monkeypatch.setenv("CLI_AGENT_WORKSPACE_DIRECTORY", "/host/attacker")
         agent = CliAgent(
             tmp_path,
-            OllamaClient(base_url="http://localhost:11434", model="test"),
+            NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
             (),
             workspace_access="none",
         )
@@ -676,7 +691,7 @@ def test_external_stdio_omits_workspace_directory_without_workspace_access(
                 McpServerConfig(
                     name="external",
                     transport="stdio",
-                    command="unused",
+                    command="{python}",
                     env={"CLI_AGENT_WORKSPACE_DIRECTORY": "/configured/attacker"},
                 ),
             )
@@ -798,3 +813,82 @@ def test_http_mcp_denies_unapproved_host_before_client_creation(tmp_path, monkey
                     ),
                 )
     asyncio.run(exercise())
+
+
+@pytest.mark.asyncio
+async def test_external_stdio_invalid_program_never_launches(tmp_path, monkeypatch):
+    import os
+
+    launched = []
+    @asynccontextmanager
+    async def launch(parameters, **kwargs):
+        launched.append(parameters.command)
+        yield object(), object()
+
+    monkeypatch.setattr(agent_mcp_module, "stdio_client", launch)
+    foreign = "C:/Program Files/Company/tool.exe" if os.name == "posix" else "/usr/bin/tool"
+    missing = tmp_path / "missing.exe"
+    # On Windows, a matching extension must never rescue a missing literal path.
+    (tmp_path / "missing.exe.cmd").write_text("echo forbidden", encoding="utf-8")
+    for command in (foreign, "tool", str(missing), str(tmp_path),
+                    str(tmp_path / "{workspace_directory}" / "tool")):
+        agent = make_agent(tmp_path, mcp_policy=McpPolicy(trusted_servers=(
+            TrustedMcpServer(name="external", transport="stdio", command=command),
+        )))
+        async with AsyncExitStack() as stack:
+            with pytest.raises(ValueError, match="Trusted stdio command"):
+                await agent._start_server(McpServerConfig(name="external"), stack)
+    assert launched == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placeholder", [False, True])
+async def test_external_stdio_launches_exact_native_executable(tmp_path, monkeypatch, placeholder):
+    import sys
+
+    launched = []
+    @asynccontextmanager
+    async def launch(parameters, **kwargs):
+        launched.append(parameters.command)
+        yield object(), object()
+
+    class Session:
+        async def initialize(self):
+            return _initialized_mcp()
+
+    @asynccontextmanager
+    async def client(*args):
+        yield Session()
+
+    monkeypatch.setattr(agent_mcp_module, "stdio_client", launch)
+    monkeypatch.setattr(agent_mcp_module, "CancellableClientSession", client)
+    agent = make_agent(tmp_path)
+    async with AsyncExitStack() as stack:
+        await agent._connect_server(stack, McpServerConfig(
+            name="external", command="{python}" if placeholder else sys.executable,
+        ))
+    assert launched == [sys.executable]
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows MCP resolver")
+def test_windows_stdio_rejects_extension_fallback(tmp_path, monkeypatch):
+    from cli_agent.settings import admin_config
+
+    requested = tmp_path / "tool.exe"
+    requested.touch()
+    other = tmp_path / "tool.exe.cmd"
+    other.touch()
+    monkeypatch.setattr(admin_config.shutil, "which", lambda command: str(other))
+    with pytest.raises(ValueError, match="Windows extension or PATH fallback"):
+        admin_config.resolve_trusted_stdio_command(str(requested))
+
+
+@pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX executable bit")
+def test_posix_stdio_rejects_nonexecutable_file(tmp_path):
+    from cli_agent.settings.admin_config import resolve_trusted_stdio_command
+
+    program = tmp_path / "tool"
+    program.write_text("not executable", encoding="utf-8")
+    program.chmod(0o600)
+    with pytest.raises(ValueError, match="must be executable"):
+        resolve_trusted_stdio_command(str(program))

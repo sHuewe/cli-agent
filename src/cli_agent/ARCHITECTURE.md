@@ -9,7 +9,7 @@ interfaces/cli.py, interfaces/agent_api.py
              |
         runtime/agent.py
              |
-    runtime/agent_loop.py ----- models/ (OpenAI/Ollama)
+    runtime/product_phase.py ----- models/ (OpenAI/Ollama)
           |        |
        context/    state/ (evidence, plan, sub-runs)
           |
@@ -23,7 +23,7 @@ interfaces/cli.py, interfaces/agent_api.py
 
 ## Source packages
 
-- [`runtime/`](runtime/README.md): agent execution, conversations, tool dispatch and model loop
+- [`runtime/`](runtime/README.md): agent execution, conversations, preparation phases, product phase dispatch and model loop
 - [`models/`](models/README.md): LLM clients, HTTP transport and templates
 - [`context/`](context/README.md): lower-trust file/web/PDF content, vector knowledge and knowledge CLIs
 - [`state/`](state/README.md): session evidence, task plans, sub-runs and related types
@@ -39,7 +39,7 @@ interfaces/cli.py, interfaces/agent_api.py
 
 `pyproject.toml` maps the console scripts to `cli_agent.interfaces.cli:main`, `cli_agent.interfaces.agent_api:main`, `cli_agent.workflows.flow:main`, `cli_agent.context.knowledge_cli:main` and `cli_agent.context.rag_cli:main`.
 
-The two isolated parser/validator workers are called via `python -m cli_agent.context.pdf_text` and `python -m cli_agent.security.mcp_schema_guard`. Existing Data/OS/OKF MCP launchers must use their canonical modules too: `cli_agent.data.data_mcp_server`, `cli_agent.platform.os_mcp_server` and `cli_agent.okf_mcp_server.server`.
+The two isolated parser/validator workers are called via `python -m cli_agent.context.pdf_text` and `python -m cli_agent.security.mcp_schema_guard`. File-processing Data/OS/OKF MCP workers must use their canonical modules too: `cli_agent.data.data_mcp_server`, `cli_agent.platform.os_mcp_server` and `cli_agent.okf_mcp_server.server`. Their functions are registered as native FunctionToolsets and exported through MCP; the pure no-workspace calculator uses the same native registration directly in-process. See [native built-in toolsets](../../docs/mcp/native-builtin-toolsets.md).
 
 ## Trust boundaries
 

@@ -210,8 +210,8 @@ def test_internal_evidence_tool_call_is_transient_in_main_loop():
         model_client=model,
         logging_config=LoggingConfig(),
         _agui_frontend_tools={},
-        _dump_context=lambda *a, **k: None,
-        _dump_value=lambda *a, **k: None,
+
+        _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [
         {"role": "system", "content": "Rules"},
@@ -250,7 +250,8 @@ def test_evidence_is_available_by_default_with_tools(tmp_path):
     from cli_agent.runtime.agent import CliAgent
 
     agent = CliAgent(tmp_path, object(), ())
-    assert isinstance(agent._evidence_state, EvidenceState)
+    from cli_agent.evidence.capability import EvidenceSession
+    assert isinstance(agent._evidence_state, EvidenceSession)
     assert agent._model_tools() == []  # No tool results to summarize.
     agent._server_tools = {
         "sensor": [
@@ -263,7 +264,6 @@ def test_evidence_is_available_by_default_with_tools(tmp_path):
     agent._active_servers = {"sensor"}
     names = {tool["function"]["name"] for tool in agent._model_tools()}
     assert names == {"sensor__get_value", "agent__update_plan", "agent__add_evidence", "agent__update_evidence", "agent__remove_evidence", "agent__publish_artifact", "agent__start_sub_run"}
-
 
 
 def test_idless_ollama_tool_calls_support_evidence_compaction():
@@ -324,8 +324,8 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
         _agui_frontend_tools={},
         _result_artifacts=None,
         workspace_access="none",
-        _dump_context=lambda *a, **k: None,
-        _dump_value=lambda *a, **k: None,
+
+        _trace_diagnostic=lambda *a, **k: None,
         _tool_is_enabled=lambda name: True,
         _tool_input_schema=lambda name, phase: {"type": "object"},
         _requires_approval=lambda *a, **kw: False,
@@ -401,8 +401,8 @@ def test_evidence_updates_use_regular_tool_activity_events():
         _agui_frontend_tools={},
         logging_config=LoggingConfig(),
         event_callback=event_callback,
-        _dump_context=lambda *a, **k: None,
-        _dump_value=lambda *a, **k: None,
+
+        _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
     result = asyncio.run(run_model_loop(
@@ -462,7 +462,6 @@ def test_evidence_requires_at_least_one_verified_source():
     assert state.snapshot()["evidences"] == []
 
 
-
 def test_evidence_projection_keeps_sanitized_tool_completion():
     state = EvidenceState()
     state.register_result("source", tool_name="sensor")
@@ -483,7 +482,6 @@ def test_evidence_projection_keeps_sanitized_tool_completion():
     assert "successfully" in visible[-2]["content"]
     assert visible[-1]["role"] == "user"
     assert "[cli-agent evidence state:" in visible[-1]["content"]
-
 
 
 def _plan():
@@ -622,18 +620,6 @@ def test_tool_definition_enumerates_only_completed_sources():
     assert "call-109" in offered
     assert "call-1" not in offered
     assert len(offered) <= 97
-
-
-def test_bounded_diagnostic_arguments_are_not_part_of_state_projection():
-    state = EvidenceState()
-    state.record_debug_update(
-        call_id="ev-1", arguments={"plan": _plan()},
-        status="error", error="Invalid update",
-    )
-    assert state.debug_updates[0]["call_id"] == "ev-1"
-    assert "identify" in state.debug_updates[0]["arguments"]
-    assert "debug_updates" not in state.snapshot()
-    assert "Invalid update" not in str(state.project(_history()))
 
 
 def test_evidence_update_reports_unknown_fields_and_empty_arguments():

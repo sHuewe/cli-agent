@@ -10,12 +10,36 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PureWindowsPath
 
-from cli_agent.settings.config import McpServerConfig
+from typing import Mapping, Protocol, Any
 from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse,
     regular_file_has_multiple_links,
 )
 from cli_agent.context.pdf_text import PdfTextError, read_pdf_text
+
+class WorkspaceConfiguration(Protocol):
+    """Only the file policy settings, independent of transport configuration."""
+
+    @property
+    def config(self) -> Mapping[str, Any]: ...
+
+    def allow_write_files(self) -> bool: ...
+
+
+@dataclass(frozen=True)
+class WorkspaceOptions:
+    """Standalone workspace configuration (no MCP server or agent required)."""
+
+    writable: bool = False
+    max_pdf_pages: int = 100
+
+    @property
+    def config(self) -> Mapping[str, Any]:
+        return {"max_pdf_pages": self.max_pdf_pages}
+
+    def allow_write_files(self) -> bool:
+        return self.writable is True
+
 
 TEXT_SUFFIXES = frozenset(
     {
@@ -193,6 +217,7 @@ SENSITIVE_DIRECTORY_NAMES = frozenset(
 )
 SENSITIVE_SUFFIXES = frozenset({".key", ".pem", ".p12", ".pfx"})
 MAX_READ_FILE_BYTES = 1_000_000
+MAX_WORKSPACE_WRITE_BYTES = MAX_READ_FILE_BYTES
 MAX_READ_RANGE_SCAN_BYTES = 64_000_000
 READ_RANGE_CHUNK_BYTES = 64_000
 MAX_SEARCH_RESULTS = 200

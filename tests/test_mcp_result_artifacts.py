@@ -16,7 +16,7 @@ from cli_agent.security.mcp_result_artifacts import (
     ONLY_METADATA_TO_LLM_KEY,
     McpResultArtifacts,
 )
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 from cli_agent.platform.os_operations import WorkspaceError
 
 
@@ -75,7 +75,7 @@ def _agent(
     data_config = McpServerConfig(name="data", command="unused", built_in=True)
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (os_config, data_config) if with_data else (os_config,),
         workspace_access=access,
     )
@@ -125,7 +125,7 @@ def test_tool_result_exposes_only_metadata_and_session_path(tmp_path: Path, acce
 @pytest.mark.parametrize(
     ("access", "flag"),
     [
-        ("none", True),
+        ("none", False),
         ("read", False),
         ("read", 1),
         ("write", False),
@@ -264,7 +264,7 @@ def test_artifact_write_failure_does_not_fall_back_to_raw_data(tmp_path: Path) -
     )
     agent = CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (os_config,), workspace_access="write",
     )
     agent._server_configs["os"] = os_config
@@ -341,3 +341,42 @@ def test_session_artifact_store_rejects_forbidden_directories(tmp_path: Path) ->
     with pytest.raises((RuntimeError, ArtifactError, WorkspaceError)):
         store.save("cannot write", structured=False)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("mode", ["no-access", "no-store", "declined", "exception", "unexpected-exception"])
+def test_metadata_only_is_never_forwarded_to_model_or_evidence(tmp_path, monkeypatch, mode):
+    from cli_agent.state.evidence_state import EvidenceState
+    agent = _agent(tmp_path, access="none" if mode == "no-access" else "read")
+    agent._evidence_state = EvidenceState()
+    if mode == "no-store":
+        agent._result_artifacts = None
+    elif mode == "declined":
+        monkeypatch.setattr(agent._result_artifacts, "metadata_result", lambda *args: None)
+    elif mode in {"exception", "unexpected-exception"}:
+        def fail(*args):
+            error = ArtifactError if mode == "exception" else RuntimeError
+            raise error("SYNTHETIC_RAW_RESULT_MARKER")
+        monkeypatch.setattr(agent._result_artifacts, "metadata_result", fail)
+    response = _response()
+    response.structuredContent = {"points": "SYNTHETIC_RAW_RESULT_MARKER"}
+    text = asyncio.run(_execute(agent, response))
+    assert json.loads(text)["error"] == "mcp_result_artifact_failed"
+    assert "SYNTHETIC_RAW_RESULT_MARKER" not in text
+    assert not agent._evidence_state.tool_results
+
+def test_artifact_writes_are_host_scoped_not_workspace_write_access(tmp_path):
+    store = McpResultArtifacts(tmp_path, ())
+    assert not store.workspace.writable
+    with pytest.raises(WorkspaceError, match="read-only"):
+        store.workspace.write_file("foreign.txt", "bad")
+    with pytest.raises(ArtifactError, match="outside"):
+        store._artifact_writer(tmp_path / "foreign.txt")
+    artifact = store.save("hello", structured=False)
+    export = store.save_export("exported", "csv")
+    assert (tmp_path / artifact).read_text() == "hello"
+    assert (tmp_path / export).read_text() == "exported"
+    writer = store._artifact_writer(tmp_path / artifact)
+    with pytest.raises(WorkspaceError, match="scope"):
+        writer.write_file(export, "modified")
+    store.cleanup()
+    assert not store.session_directory.exists()

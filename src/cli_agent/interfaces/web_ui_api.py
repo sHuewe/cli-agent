@@ -71,7 +71,7 @@ async def run_web_ui_via_api(
         workspace, getattr(getattr(config, "ui", None), "template", None),
     )
     # Validate custom layouts before entering the API server.
-    render_index_html(getattr(config, "ui", None), project_template=project_template)
+    rendered_ui = render_index_html(getattr(config, "ui", None), project_template=project_template)
     from cli_agent.settings.project_config import read_project_ui_stylesheets
     project_stylesheets = read_project_ui_stylesheets(
         workspace, getattr(getattr(config, "ui", None), "stylesheets", ()),
@@ -80,7 +80,7 @@ async def run_web_ui_via_api(
     project_icon = read_project_ui_icon(
         workspace, getattr(getattr(config, "ui", None), "icon", None),
     )
-    config_file = args.config or default_config_file()
+    config_file = (args.config or default_config_file()).expanduser().resolve()
     exclusions = tuple(excluded_paths)
     preview_workspace = (
         Workspace.from_directory(
@@ -117,7 +117,6 @@ async def run_web_ui_via_api(
             evidence_validation_enabled=config.agent.evidence_validation_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,
             config_file=config_file,
-            dump_llm_context=False,
             network=admin_config.network,
             web_providers=admin_config.web.providers,
             mcp_policy=admin_config.mcp,
@@ -175,7 +174,7 @@ async def run_web_ui_via_api(
             "origin": origin,
             "session_id": session.id,
             "ui_config": getattr(config, "ui", None),
-            "ui_template": project_template,
+            "rendered_ui": rendered_ui,
             "ui_stylesheets": project_stylesheets,
             "ui_icon_asset": project_icon,
             "info": {

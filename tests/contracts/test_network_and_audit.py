@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from cli_agent.settings.config import LoggingConfig
+
 from .harness import call, calls, offered, serve_provider
 
 
@@ -91,7 +93,7 @@ revision = "contract-regression"
         calls(call("os__write_file", {"path": "denied.txt", "content": body})),
         secret_answer,
     )
-    async with contract.builder(workspace_access="write", dump_llm_context=True).build() as agent:
+    async with contract.builder(workspace_access="write", logging=LoggingConfig(debug_trace=True)).build() as agent:
         result = await agent.ask(prompt)
         assert result.answer == secret_answer
         assert any(e.type == "approval_decided" and e.status == "denied" for e in result.events)
@@ -145,3 +147,83 @@ async def test_debug_trace_requires_admin_and_user_opt_in(contract, grant, reque
         assert "PRIVATE-TRACE-PROMPT" in text
         assert "PRIVATE-TRACE-ANSWER" in text
         assert "synthetic-contract-key" not in text
+
+
+@pytest.mark.parametrize("case", ["unknown", "flow-denied", "budget", "malformed"])
+async def test_native_admission_rejections_are_audited_and_recoverable(contract, capsys, case):
+    contract.policy('[security_audit]\nenabled = true\nrevision = "admission-test"\n')
+    opts = {"workspace_access": "write"}
+    approvals = []
+    async def approve(name, args):
+        approvals.append((name, args))
+        return True
+
+    args = {"path": "blocked.txt", "content": "synthetic"}
+    if case == "unknown":
+        batch = calls(call("unknown__tool", args))
+    elif case == "flow-denied":
+        opts["tool_allowlist"] = ("os__read_text_file",)
+        batch = calls(call("os__write_file", args))
+    elif case == "budget":
+        opts["max_tool_calls"] = 1
+        batch = calls(call("os__write_file", {"path": "allowed.txt", "content": "allowed"}), call("os__write_file", args))
+    else:
+        batch = calls(call("os__write_file", "{"))
+    contract.provider.script(batch, "recovered")
+    async with contract.builder(**opts).with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Attempt the request")).answer == "recovered"
+    assert not (contract.workspace / "blocked.txt").exists()
+    assert len(approvals) == (1 if case == "budget" else 0)
+    records = [json.loads(line) for line in capsys.readouterr().err.splitlines()
+               if line.startswith("{") and '"cli-agent.security-audit.v1"' in line]
+    assert any(r["event"] == "tool_rejected" and r["outcome"] ==
+               ("invalid_arguments" if case == "malformed" else "blocked") for r in records)
+
+
+async def test_admin_enabled_real_otlp_collector_receives_metadata_not_tool_payloads(contract):
+    """Positive collector control: absence of markers must not mean no export."""
+    from concurrent.futures import ThreadPoolExecutor
+    import asyncio
+    grpc = pytest.importorskip("grpc")
+    pytest.importorskip("opentelemetry.sdk")
+    from opentelemetry.proto.collector.trace.v1 import trace_service_pb2, trace_service_pb2_grpc
+    from cli_agent.platform import telemetry
+
+    exports = []
+
+    class Collector(trace_service_pb2_grpc.TraceServiceServicer):
+        def Export(self, request, context):
+            exports.append(request.SerializeToString())
+            return trace_service_pb2.ExportTraceServiceResponse()
+
+    server = grpc.server(ThreadPoolExecutor(max_workers=2))
+    trace_service_pb2_grpc.add_TraceServiceServicer_to_server(Collector(), server)
+    port = server.add_insecure_port("127.0.0.1:0")
+    assert port
+    server.start()
+    endpoint = f"http://127.0.0.1:{port}"
+    contract.policy("[telemetry]\nenabled = true\n")
+    contract.project(extra=f'[telemetry]\nenabled = true\notlp_endpoint = "{endpoint}"\n')
+    prompt, content, answer = "OTLP-PRIVATE-PROMPT", "OTLP-PRIVATE-ARGUMENT", "OTLP-PRIVATE-ANSWER"
+    contract.provider.script(calls(call("os__write_file", {"path": "denied.txt", "content": content})), answer)
+    try:
+        async with contract.builder(workspace_access="write").build() as agent:
+            assert (await agent.ask(prompt)).answer == answer
+        configured = [(config, provider) for config, provider in telemetry._providers.items()
+                      if config.otlp_endpoint == endpoint]
+        assert len(configured) == 1
+        config, provider = configured[0]
+        assert await asyncio.to_thread(provider.force_flush, 10_000)
+        assert exports
+        decoded = [trace_service_pb2.ExportTraceServiceRequest.FromString(body) for body in exports]
+        spans = [span for batch in decoded for resource in batch.resource_spans
+                 for scope in resource.scope_spans for span in scope.spans]
+        assert spans
+        assert any("tool" in span.name or "model" in span.name for span in spans)
+        assert all(marker.encode() not in body for marker in (prompt, content, answer) for body in exports)
+        assert not (contract.workspace / "denied.txt").exists()
+    finally:
+        for config in list(telemetry._providers):
+            if config.otlp_endpoint == endpoint:
+                telemetry._providers.pop(config).shutdown()
+        server.stop(0).wait(timeout=5)

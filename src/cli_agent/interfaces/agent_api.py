@@ -175,6 +175,7 @@ def create_app(service: AgentApiService, *, ui: dict[str, Any] | None = None) ->
             Route("/ui/reconnect/{session_id}/{run_id}", api["ui_reconnect_run"], methods=["GET"]),
             Route("/ui/render", browser["ui_render"], methods=["POST"]),
             Route("/ui/command", browser["ui_command"], methods=["POST"]),
+            Route("/ui/sessions/{session_id}/evidences", browser["ui_evidences"], methods=["GET", "POST", "PATCH", "DELETE"]),
             Route("/ui/sessions/{session_id}/system-prompt", browser["ui_system_prompt"], methods=["GET", "PATCH"]),
         ] if ui is not None else [])),
         lifespan=lifespan,
@@ -221,7 +222,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
     if args.exclude_path and args.os_access not in {"read", "write"}:
         raise ValueError("--exclude-path requires OS access.")
 
-    config_file = args.config or default_config_file()
+    config_file = (args.config or default_config_file()).expanduser().resolve()
     from cli_agent.settings.project_config import read_project_system_prompt
     project_file = workspace / ".cli-agent" / "project.toml"
     config = (
@@ -278,10 +279,8 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
             system_prompt=project_system_prompt,
             evidence_enabled=config.agent.evidence_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,
+            evidence_validation_enabled=config.agent.evidence_validation_enabled,
             config_file=config_file,
-            # API sessions never write LLM context dumps, even when enabled
-            # in config.toml for CLI or flow execution.
-            dump_llm_context=False,
             network=admin.network,
             web_providers=admin.web.providers,
             mcp_policy=admin.mcp,
