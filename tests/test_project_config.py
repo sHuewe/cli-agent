@@ -248,7 +248,9 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     assert len(seen) == 1
     assert "You are a project analyst." in seen[0]
     assert "You are a local CLI assistant." not in seen[0]
-    assert "Sub-runs have NO local plan." in seen[0]
+    assert "Sub-runs have no local plan." in seen[0]
+    assert "Evidence is independent of planning" in seen[0]
+    assert "save findings without a plan-step association." in seen[0]
 
 
 def test_os_mcp_subprocess_reads_effective_project_pdf_limit(tmp_path: Path, monkeypatch):
