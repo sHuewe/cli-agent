@@ -14,6 +14,7 @@ from typing import Any
 from cli_agent.evidence.source_aliases import ContextSourceAliases
 
 MAX_SOURCE_CALLS = 1000
+USER_EVIDENCE_STATUS = "user_provided"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 
 
@@ -335,6 +336,68 @@ class EvidenceStore:
         self.compact_sources(record["tool_calls"])
         self._refresh_live_tool_definition()
 
+
+    def _set_user_evidence(self, args: dict, *, create: bool) -> None:
+        """Trusted host operation, not a model tool. No inference or validator.
+
+        The caller must own exclusive write access to the session. User findings
+        can cite registered snapshots (including historical context) or, without
+        other sources, the user's own immutable statement.
+        """
+        if not isinstance(args, dict) or set(args) != {"id", "type", "statement", "source_refs"}:
+            raise EvidenceInputError("Expected id, type, statement and source_refs.")
+        key = args["id"]
+        if not isinstance(key, str) or not _ID.fullmatch(key):
+            raise EvidenceInputError("Invalid evidence ID.")
+        if create == (key in self.evidences):
+            raise EvidenceInputError("Evidence ID already exists." if create else "Evidence ID not found.")
+        statement = args["statement"]
+        if (not isinstance(statement, str) or not statement.strip() or len(statement) > 1200
+                or "\x00" in statement or args["type"] not in ("observation", "calculation", "hypothesis")):
+            raise EvidenceInputError("Invalid evidence statement or type.")
+        try:
+            statement.encode("utf-8")
+        except UnicodeError as exc:
+            raise EvidenceInputError("Statement must be valid UTF-8.") from exc
+        refs = args["source_refs"]
+        if (not isinstance(refs, list) or len(refs) > 16
+                or any(not isinstance(ref, str) for ref in refs) or len(set(refs)) != len(refs)):
+            raise EvidenceInputError("Expected up to 16 distinct source references.")
+
+        # Stage source registration and the record together; an invalid edit
+        # must not consume aliases, evict snapshots or change compaction state.
+        preview = copy.copy(self)
+        preview._live_tool_definition = None
+        preview._model_evidence_tools = None
+        preview.tool_results = dict(self.tool_results)
+        preview.source_payloads = dict(self.source_payloads)
+        preview.active_context_refs = set(self.active_context_refs)
+        preview.context_source_aliases = copy.deepcopy(self.context_source_aliases)
+        if not refs:
+            ref = preview.register_context("user_evidence", key, {"statement": statement, "type": args["type"]})
+            if ref is None or not any(meta.get("source_ref") == ref and call_id in preview.source_payloads
+                                      for call_id, meta in preview.tool_results.items()):
+                raise EvidenceInputError("User source exceeds the registry budget.")
+            refs = [ref]
+        # Historical context can be selected by the user, but must not be made
+        # globally available to the model merely because it was selected here.
+        active = set(preview.active_context_refs)
+        preview.active_context_refs.update(refs)
+        record = preview._validated_record({**args, "source_refs": refs})
+        preview.active_context_refs = active
+        record["validation_status"] = USER_EVIDENCE_STATUS
+        candidate = {**preview.evidences, key: record}
+        preview._check_budget(candidate)
+        self.evidences = candidate
+        self.tool_results = preview.tool_results
+        self.source_payloads = preview.source_payloads
+        self.active_context_refs = preview.active_context_refs
+        self.context_source_aliases = preview.context_source_aliases
+        old_ref = self.evidence_source_refs.pop(key, None)
+        if old_ref is not None:
+            self.active_context_refs.discard(old_ref)
+        # Do not compact tool results solely because a human selected them.
+        self.refresh_model_tools()
 
     def model_snapshot(self) -> dict[str, Any]:
         """Only task-relevant working memory; omit internal compaction IDs."""

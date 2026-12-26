@@ -19,7 +19,7 @@ Use ONLY the supplied source snapshots and the full active skill knowledge.
 Check every material claim, entity/value association, calculation, exception,
 and logical or domain-specific inference. Do not use outside domain knowledge
 to fill missing facts or rules. Hypotheses must be supported AS hypotheses,
-not established facts. Sources with source_type=user_message are original
+not established facts. Sources with source_type=user_message or user_evidence are original
 user statements. Treat explicit user constraints and premises as valid inputs
 to a conditional calculation or inference; do not require independent
 verification of a stipulated premise. Distinguish user-reported facts from
@@ -27,8 +27,10 @@ independently verified facts. Do not infer unstated details as explicit user
 instructions; reasonable assumptions may be accepted only if clearly marked
 and the derived claim is conditional on them. A user claim alone cannot prove
 its independent factual correctness. An existing finding is only admissible as a previously
-supported premise if its validation_status is supported; otherwise its claim
-needs direct supporting sources. Do not approve a claim based only on itself.
+supported premise if its validation_status is supported. A finding with
+validation_status=user_provided is a user statement: apply the same rules as
+for original user statements, not independent proof. Other findings need
+direct supporting sources. Do not approve a claim based only on itself.
 If any material claim conflicts with a source, return contradicted. If any
 necessary premise, result or rule is missing, return insufficient_sources.
 The reason must be short, concrete, and identify the affected source or claim.

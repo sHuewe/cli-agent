@@ -79,6 +79,7 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 | `ui.buttons.list_sessions` | boolean or table; `true` | Visibility of list sessions; no permission change. |
 | `ui.buttons.reset_history` | boolean or table; `true` | Visibility of reset history; no permission change. |
 | `ui.buttons.show_working_context` | boolean or table; `true` | Visibility of show working context; no permission change. |
+| `ui.buttons.show_evidences` | boolean or table; `true` | Visibility of the Evidence dialog; no permission change. |
 | `ui.buttons.end_session` | boolean or table; `true` | Visibility of end session; no permission change. |
 | `ui.buttons.language_selector` | boolean or table; `true` | Visibility of language selector; no permission change. |
 | `ui.buttons.commands.tokens` | boolean or table; `true` | Visibility of tokens command; no permission change. |

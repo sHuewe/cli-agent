@@ -1373,3 +1373,174 @@ async def test_browser_index_renders_only_once(monkeypatch):
         assert len(calls) == 1
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ui_evidence_crud_live_reads_busy_write_guard_and_lease(tmp_path):
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    from cli_agent.interfaces.session_persistence import SessionPersistence
+
+    def factory(session):
+        agent = BrowserAgent(session)
+        agent.history = []
+        agent._evidence_state = ProductEvidenceSession()
+        return agent
+
+    service = AgentApiService(factory, session_storage=SessionPersistence(tmp_path))
+    first = await service.create()
+    second = await service.create()
+    state = first.agent._evidence_state
+    state.register_result("private", tool_name="sensor", content="RAW-PRIVATE-RESULT")
+    state.add_evidence({"id": "validated", "type": "observation", "statement": "Original",
+                        "source_refs": ["S1"]})
+    state.evidences["validated"]["validation_status"] = "supported"
+    registry = BrowserSessionRegistry(service, first.id)
+    registry.register(second.id)
+    ui = {"token": "browser-secret", "origin": "http://127.0.0.1:9191",
+          "registry": registry, "session_id": first.id, "info": {}}
+    headers = {**browser_headers(), "Origin": ui["origin"], "X-Cli-Agent-Lease": registry.claim(first.id)}
+    other = {**headers, "X-Cli-Agent-Lease": registry.claim(second.id)}
+    url = f"/ui/sessions/{first.id}/evidences"
+    edit = {"id": "validated", "type": "calculation", "statement": "<script>corrected</script>", "source_refs": ["S1"]}
+    new = {"id": "human", "type": "hypothesis", "statement": "User premise", "source_refs": []}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service, ui=ui)),
+                                     base_url=ui["origin"]) as client:
+            assert (await client.get(url, headers=other)).status_code == 403
+            assert (await client.get(url, headers={"Authorization": "Bearer " + service.token})).status_code == 403
+            assert (await client.patch(url, headers=other, json=edit)).status_code == 403
+            data = (await client.get(url, headers=headers)).json()
+            assert data["editable"] and data["evidences"][0]["validation_status"] == "supported"
+            assert "RAW-PRIVATE-RESULT" not in str(data)
+            # A committed finding appears even while a run is in progress.
+            first._busy = True
+            try:
+                state.add_evidence({"id": "live", "type": "observation", "statement": "Live",
+                                    "source_refs": ["S1"]})
+                live = (await client.get(url, headers=headers)).json()
+                assert not live["editable"]
+                assert {e["id"] for e in live["evidences"]} == {"validated", "live"}
+                first.agent._coordinator_evidence_state = state
+                first.agent._evidence_state = ProductEvidenceSession()
+                try:
+                    delegated = (await client.get(url, headers=headers)).json()
+                    assert delegated == live
+                finally:
+                    first.agent._evidence_state = state
+                    del first.agent._coordinator_evidence_state
+                for method, body in (("POST", new), ("PATCH", edit), ("DELETE", {"evidence_ids": ["live"]})):
+                    assert (await client.request(method, url, headers=headers, json=body)).status_code == 409
+            finally:
+                first._busy = False
+            # A pending approval/frontend response is not a manual-pause write window.
+            first._pending_interrupt = {"id": "approval"}
+            try:
+                assert not (await client.get(url, headers=headers)).json()["editable"]
+                assert (await client.patch(url, headers=headers, json=edit)).status_code == 409
+            finally:
+                first._pending_interrupt = None
+            assert (await client.patch(url, headers=headers, json={**edit, "validation_status": "supported"})).status_code == 400
+            assert (await client.patch(url, headers=headers, json={**edit, "source_refs": ["S99"]})).status_code == 400
+            assert state.evidences["validated"]["validation_status"] == "supported"
+            response = await client.patch(url, headers=headers, json=edit)
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            assert state.evidences["validated"]["validation_status"] == "user_provided"
+            assert state.evidences["validated"]["statement"] == edit["statement"]
+            assert (await client.post(url, headers=headers, json=new)).status_code == 200
+            assert (await client.post(url, headers=headers, json=new)).status_code == 400
+            assert not second.agent._evidence_state.evidences
+            # The existing persistence layer retains the user marker and source.
+            saved = service.session_storage.save(first, "Manual")
+            restored = service.session_storage.load(saved["id"])["evidence"]
+            assert restored.evidences["human"]["validation_status"] == "user_provided"
+            assert restored.evidences["human"]["tool_calls"][0]["call_id"] in restored.source_payloads
+            assert (await client.request("DELETE", url, headers=headers, json={"evidence_ids": ["validated"]})).status_code == 200
+            assert "validated" not in state.evidences
+            first.agent._evidence_state = None
+            assert not (await client.get(url, headers=headers)).json()["enabled"]
+            assert (await client.post(url, headers=headers, json=new)).status_code == 409
+    finally:
+        await service.shutdown()
+
+
+def test_evidence_browser_live_read_and_edit_controls():
+    import shutil
+    import subprocess
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    view = API_APP_JS.split("  function initializeEvidenceDialog() {", 1)[1].split(
+        "  initializeEvidenceDialog();", 1)[0]
+    script = r'''
+const assert = require("node:assert/strict");
+class Element {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.events = {}; this.hidden = true;
+    this.value = ""; this.textContent = ""; this.open = false;
+  }
+  addEventListener(type, cb) { this.events[type] = cb; }
+  append(...children) { this.children.push(...children); }
+  replaceChildren() { this.children = []; }
+  querySelectorAll(tag) { return this.children.flatMap(x =>
+    [ ...(x.tag === tag ? [x] : []), ...x.querySelectorAll(tag) ]); }
+  querySelector(selector) { return element(selector); }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.events.close(); }
+  focus() {}
+  set innerHTML(_) { throw Error("unsafe rendering"); }
+}
+const elements = new Map();
+function element(selector) {
+  if (!elements.has(selector)) elements.set(selector, new Element(selector));
+  return elements.get(selector);
+}
+const document = {querySelector: element, createElement: tag => new Element(tag)};
+let callback;
+const window = {setInterval: cb => (callback = cb, 13), clearInterval: id => {
+  assert.equal(id, 13); callback = null;
+}, addEventListener() {}, confirm: () => true};
+const t = key => key;
+let busy = true;
+let sessionId = "owner";
+const calls = [];
+const record = {id: "finding", type: "observation", statement: "<img onerror=alert(1)>",
+  validation_status: "supported", sources: [{ref: "S1", type: "read", label: ""}]};
+let snapshot = {enabled: true, editable: false, evidences: [record], sources: record.sources};
+async function api(path, method, body) {
+  assert.equal(path, "/ui/sessions/owner/evidences");
+  calls.push({method, body});
+  return {json: async () => snapshot};
+}
+''' + "function initializeEvidenceDialog() {" + view + r'''
+initializeEvidenceDialog();
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  element("#show-evidences").events.click();
+  await tick();
+  const list = element("#evidence-list");
+  assert.equal(list.children[0].children[2].textContent, record.statement);
+  assert.equal(element("#evidence-add").disabled, true);
+  assert.ok(list.querySelectorAll("button").every(x => x.disabled));
+  snapshot = {...snapshot, evidences: [record, {...record, id: "live"}]};
+  callback(); await tick();
+  assert.equal(list.children.length, 2);
+  busy = false; snapshot = {...snapshot, editable: true};
+  callback(); await tick();
+  assert.equal(element("#evidence-add").disabled, false);
+  list.querySelectorAll("button")[0].events.click();
+  assert.equal(element("#evidence-id").disabled, true);
+  assert.equal(element("#evidence-refs").value, "S1");
+  element("#evidence-statement").value = "Corrected";
+  element("#evidence-editor").events.submit({preventDefault() {}});
+  await tick();
+  assert.deepEqual(calls.at(-1), {method: "PATCH", body: {id: "finding", type: "observation", statement: "Corrected", source_refs: ["S1"]}});
+  assert.equal(element("#evidence-editor").hidden, true);
+  element("#evidence-close").events.click();
+  assert.equal(callback, null);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+'''
+    result = subprocess.run([node, "-"], input=script, text=True, encoding="utf-8",
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr

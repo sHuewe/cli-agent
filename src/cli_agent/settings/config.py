@@ -157,6 +157,7 @@ class UiButtonsConfig:
     list_sessions: bool = True
     reset_history: bool = True
     show_working_context: bool = True
+    show_evidences: bool = True
     end_session: bool = True
     language_selector: bool = True
     commands: UiCommandButtonsConfig = field(default_factory=UiCommandButtonsConfig)
@@ -831,7 +832,7 @@ def _ui_config(values: Any) -> UiConfig:
         raise ValueError("[ui.buttons] must be a table.")
     button_fields = (
         "new_session", "list_sessions", "reset_history",
-        "show_working_context", "end_session", "language_selector",
+        "show_working_context", "show_evidences", "end_session", "language_selector",
     )
     if set(buttons) - {*button_fields, "commands"}:
         raise ValueError("[ui.buttons] contains unknown options.")
