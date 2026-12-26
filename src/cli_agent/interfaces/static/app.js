@@ -126,6 +126,15 @@
     void addImages(Array.from(event.dataTransfer.files));
   });
   const stopRun = document.getElementById("stop-run");
+  // Generate these optional controls for existing custom UI templates too.
+  const pausedActions = document.createElement("div");
+  pausedActions.className = "paused-run-actions";
+  pausedActions.hidden = true;
+  const resumeRun = document.createElement("button");
+  const endRun = document.createElement("button");
+  resumeRun.type = endRun.type = "button";
+  pausedActions.append(resumeRun, endRun);
+  stopRun.insertAdjacentElement("afterend", pausedActions);
   const quit = document.getElementById("quit");
   // The API-backed UI supports multiple sessions; this only closes this tab's agent.
   // Button labels are rendered by Jinja and localized by i18n.js when
@@ -283,6 +292,9 @@
   const approvalWarning = document.getElementById("approval-warning");
 
   let socket = null;
+  let pausedInterruptId = null;
+  let pauseRequestPending = false;
+  let pauseSubmitting = false;
   let pendingApprovalId = null;
   let pendingApprovalToolCallId = null;
   let approvalSubmitting = false;
@@ -489,16 +501,24 @@
 
   function setBusy(value) {
     busy = Boolean(value);
+    if (!busy) {
+      pausedInterruptId = null;
+      pauseRequestPending = false;
+    }
     const disconnected = !sessionId;
     prompt.disabled = busy;
     if (attachImages) attachImages.disabled = busy || disconnected || Boolean(pendingCommand);
     send.disabled = busy || disconnected;
-    // Only a running AG-UI request can be cancelled. For local commands
-    // or initial connection the disabled Send button remains visible.
-    const canStopRun = busy && Boolean(runId);
-    send.hidden = canStopRun;
+    const paused = Boolean(pausedInterruptId);
+    const canStopRun = busy && Boolean(runId) && !paused;
+    send.hidden = canStopRun || paused;
     stopRun.hidden = !canStopRun;
-    stopRun.disabled = disconnected || !runId;
+    stopRun.disabled = disconnected || !runId || pauseRequestPending;
+    stopRun.textContent = t(pauseRequestPending ? "composer.pausing" : "composer.stop");
+    pausedActions.hidden = !paused;
+    resumeRun.textContent = t("composer.resume");
+    endRun.textContent = t("composer.endRun");
+    resumeRun.disabled = endRun.disabled = disconnected || pauseSubmitting;
     showWorkingContext.disabled = disconnected;
     resetHistory.disabled = busy || disconnected;
     if (editSystemPrompt) editSystemPrompt.disabled = busy || disconnected || !systemPromptDialog;
@@ -874,7 +894,9 @@
             if (event.outcome?.type === "interrupt") {
               interrupted = true;
               const item = event.outcome.interrupts?.[0];
-              if (item) {
+              if (item?.reason === "user_pause") {
+                emit({type: "run_paused", id: item.id});
+              } else if (item) {
                 setToolStatus(item.toolCallId, "approval");
                 const extra = item.metadata?.["cli-agent"] || {};
                 emit({
@@ -993,14 +1015,50 @@
   async function dispatchAction(msg) {
     if (!sessionId) return;
     const base = "/sessions/" + sessionId;
-    if (msg.type === "cancel_run") {
-      if (!runId) return;
-      stopRun.disabled = true;
+    if (msg.type === "pause_run") {
+      if (!runId || pauseRequestPending) return;
+      const activeRun = runId;
+      pauseRequestPending = true;
+      setBusy(true);
       try {
-        await api("/ag-ui", "POST", {action: "cancel", threadId: sessionId, runId});
+        await api("/ag-ui", "POST", {action: "pause", threadId: sessionId, runId: activeRun});
       } catch (error) {
-        stopRun.disabled = false;
+        if (runId === activeRun) {
+          pauseRequestPending = false;
+          addMessage("error", String(error?.message || error));
+          setBusy(true);
+        }
+      }
+      return;
+    }
+    if (msg.type === "pause_response") {
+      if (!pausedInterruptId || pauseSubmitting) return;
+      const id = pausedInterruptId;
+      pauseSubmitting = true;
+      setBusy(true);
+      try {
+        const input = aguiInput([msg.resume
+          ? {interruptId: id, status: "resolved", payload: {}}
+          : {interruptId: id, status: "cancelled"}]);
+        const response = await api("/ag-ui", "POST", input);
+        aguiMessages = input.messages;
+        pausedInterruptId = null;
+        runId = input.runId;
+        setBusy(true);
+        // The next interruption can occur while this stream is open.
+        pauseSubmitting = false;
+        await watchRun(runId, response);
+      } catch (error) {
+        if (pausedInterruptId === id) {
+          addMessage("error", String(error?.message || error));
+          return;
+        }
         throw error;
+      } finally {
+        if (pausedInterruptId === id) {
+          pauseSubmitting = false;
+          setBusy(true);
+        }
       }
       return;
     }
@@ -1206,6 +1264,12 @@
       chat.replaceChildren();
       activeToolGroup = null;
       addMessage("system", t("history.wasReset"));
+      return;
+    }
+    if (payload.type === "run_paused") {
+      pausedInterruptId = String(payload.id);
+      pauseRequestPending = false;
+      setBusy(true);
       return;
     }
     if (payload.type === "approval_required") {
@@ -1493,14 +1557,18 @@
       }
       if (response.pending_interrupt) {
         const item = response.pending_interrupt;
-        toolStarted({toolCallId: item.toolCallId, toolCallName: item.message});
-        setToolStatus(item.toolCallId, "approval");
-        emit({
-          type: "approval_required", id: item.id,
-          tool: item.message || t("approval.fallback"),
-          ...(item.metadata?.["cli-agent"] || {}),
-          toolCallId: item.toolCallId
-        });
+        if (item.reason === "user_pause") {
+          emit({type: "run_paused", id: item.id});
+        } else {
+          toolStarted({toolCallId: item.toolCallId, toolCallName: item.message});
+          setToolStatus(item.toolCallId, "approval");
+          emit({
+            type: "approval_required", id: item.id,
+            tool: item.message || t("approval.fallback"),
+            ...(item.metadata?.["cli-agent"] || {}),
+            toolCallId: item.toolCallId
+          });
+        }
         emit({type: "busy", value: true});
       } else if (response.active_run) {
         runId = response.active_run;
@@ -1625,7 +1693,7 @@
     let editingId = null;
     let timer = null;
     let readError = false;
-    const writable = () => Boolean(snapshot?.editable && sessionId && !busy && !pending);
+    const writable = () => Boolean(snapshot?.editable && sessionId && (!busy || Boolean(pausedInterruptId)) && !pending);
     const endpoint = () => "/ui/sessions/" + encodeURIComponent(sessionId) + "/evidences";
     const sourceLabel = source => [source.ref, source.type, source.label].filter(Boolean).join(" · ");
 
@@ -1638,7 +1706,7 @@
       refresh.disabled = pending;
       for (const button of list.querySelectorAll("button")) button.disabled = !editable || !editor.hidden;
       status.textContent = t(!snapshot ? "loading" : !snapshot.enabled ? "evidence.disabled" :
-        snapshot.editable && !busy ? "evidence.editable" : "evidence.readOnly");
+        snapshot.editable && (!busy || Boolean(pausedInterruptId)) ? "evidence.editable" : "evidence.readOnly");
     }
 
     function startEditor(record = null) {
@@ -1913,7 +1981,14 @@
   }
 
   stopRun.addEventListener("click", () => {
-    void dispatchAction({type: "cancel_run"}).catch(showApiError);
+    void dispatchAction({type: "pause_run"}).catch(showApiError);
+  });
+
+  resumeRun.addEventListener("click", () => {
+    void dispatchAction({type: "pause_response", resume: true}).catch(showApiError);
+  });
+  endRun.addEventListener("click", () => {
+    void dispatchAction({type: "pause_response", resume: false}).catch(showApiError);
   });
 
   cancelCommand.addEventListener("click", () => {

@@ -241,6 +241,12 @@ class ProductPhase:
             agent._last_working_tools = offered
         return offered
 
+    async def pause_before_main_request(self):
+        if self.phase == "main":
+            checkpoint = getattr(self.agent, "_run_pause_checkpoint", None)
+            if checkpoint is not None:
+                await checkpoint()
+
     async def prepare_main_prompt(self):
         agent, messages = self.agent, self.messages
         if self.phase == "main" and messages and messages[0].get("role") == "system" and hasattr(agent, "_skill_prompt_section"):
@@ -287,6 +293,7 @@ class ProductPhase:
             if self.selection_only and not k.concepts:
                 raise PhaseFinished(self.fallback(None, "Knowledge budget exhausted before reading a source."))
         if projected is None:
+            await self.pause_before_main_request()
             await self.prepare_main_prompt()
             projected = messages_for_model(messages)
         if phase == "main":
