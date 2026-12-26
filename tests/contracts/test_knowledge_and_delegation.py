@@ -145,9 +145,9 @@ async def test_cancelled_child_is_isolated_and_sdk_serializes_same_owner(contrac
     owners = {}
     original_request = ProductPhase.request
 
-    async def observe(self, tools):
+    async def observe(self, tools, **kwargs):
         owners[self.agent.workspace_directory] = self.agent
-        return await original_request(self, tools)
+        return await original_request(self, tools, **kwargs)
 
     monkeypatch.setattr(ProductPhase, "request", observe)
 

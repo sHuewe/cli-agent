@@ -47,7 +47,7 @@ flowchart TD
     HAND --> MAIN["Core: Agent.run<br/>Main"]:::core
     MAIN <-->|bounded reentry| K
     MAIN <-->|selected task / skills / evidence| CHILD["Core: separate Agent.run<br/>Sub-run"]:::core
-    MAIN <-->|findings / source references| STATE[("Product: plan, evidence,<br/>source registry, text history")]:::product
+    MAIN <-->|findings / source references| STATE[("Product: plan, source registry,<br/>text history / EvidenceSession")]:::product
     CHILD <--> STATE
     CHILD <-->|permitted research| K
     STATE <-->|optional tool-free check| VALID["Core: separate Agent.run<br/>Evidence Validation"]:::core
@@ -98,7 +98,7 @@ flowchart TD
     OWNER --> PHASE["Extension: ProductPhase.run() / AgentFactory"]:::extension
     PHASE --> GRAPH["Core: Agent.run()<br/>UsageLimits / output_validator / ModelRetry"]:::core
     GRAPH <-->|native ModelRequest / ModelResponse| PROJ["Extension: ProjectedModel : Model"]:::extension
-    OWNER -->|authorized history and evidence projection| PROJ
+    OWNER -->|authorized history / native EvidenceCapability projection| PROJ
     PROJ --> CHAT["Extension: ModelClient.chat()<br/>NativeOpenAIClient / NativeOllamaClient"]:::extension
     CHAT --> CONVERT["Core: native message parts,<br/>ToolDefinition / ModelRequestParameters"]:::core
     CONVERT --> MODEL["Core: OpenAIChatModel or OllamaModel<br/>OpenAIProvider / OllamaProvider"]:::core
@@ -176,7 +176,7 @@ flowchart TD
     WORKER --> SPECIAL["Product: compatible listing / document read<br/>specialized OS / Data / OKF operations"]:::product
     AUTH -->|permitted sandbox / skill script| SANDBOX["Product: SandboxExecutor<br/>shared native program helpers"]:::product
     SANDBOX <--> CONTAINER["External: disposable Docker container"]:::external
-    AUTH -->|other product / A2A / frontend| OTHER["Product: evidence, planning, knowledge,<br/>delegation, A2A, AG-UI"]:::product
+    AUTH -->|other product / A2A / frontend| OTHER["Product: planning, knowledge,<br/>delegation, A2A, AG-UI"]:::product
     SPECIAL <--> DISK
     CALC --> RESULT
     RAW --> RESULT
@@ -299,6 +299,7 @@ flowchart TD
 | `approved_mcp_tools(toolset, allowed=...)` | `AuthorizedMCPTools(WrapperToolset)` filters exact names and wraps Core `ApprovalRequiredToolset`. The application must authorize and retain the guarded connection itself. |
 | `OfflineInterpreter(runtime=..., executor=...)` | `AbstractCapability` returns a native `FunctionToolset`; trusted operator chooses approved offline runtime/executor. No host paths or model-selected Docker configuration; no automatic product artifact publication. |
 | `snapshot_skills(active)` | Returns native Harness `Skills` using `SkillSnapshotWorkspace` (immutable authorized markdown in virtual `/skills`). No host discovery or script authority. Managed product loads and renders these snapshots, not unrestricted skill directories. |
+| `EvidenceCapability(session=..., validation_enabled=True)` | Native toolset and request hooks for plan-independent source-linked evidence, grounding checks and evidence-directed compaction. Registered directly in managed Main and Sub-run agents; only authorized tool-result transport, explicit cross-phase context, provider transport, plan state, persistence and security policy stay product-owned. [Standalone API](../knowledge/evidence-capability.md). |
 
 For examples and detailed security contracts see
 [direct use in a Pydantic AI project](v1.2.0-secure-components.md#direct-use-in-a-pydantic-ai-project).

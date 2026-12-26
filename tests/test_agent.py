@@ -1406,7 +1406,7 @@ def test_evidence_working_memory_guidance_is_in_system_prompt_only_with_tools(
     assert "S1, S2" in prompt
     assert "tool_call_id values" in prompt
     assert "Evidence persists throughout the session" in prompt
-    assert "plan_step_id" in prompt
+    assert "plan_step_id" not in prompt
     assert "For multistep" in prompt
     assert "The plan is reset for each new user task" in prompt
     assert "source-linked working memory" in prompt

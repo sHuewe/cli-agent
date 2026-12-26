@@ -7,7 +7,7 @@ import json
 import uuid
 from typing import Any
 
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.state.evidence_tools import (
     ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
     source_artifacts_from_evidences,
@@ -134,7 +134,7 @@ def sub_run_tool(agent: Any) -> dict[str, Any]:
     return tool
 
 
-def _delegated_evidence_context(parent: EvidenceState, ids: list[str]) -> dict[str, Any]:
+def _delegated_evidence_context(parent: ProductEvidenceSession, ids: list[str]) -> dict[str, Any]:
     """Expose selected findings and trusted, still-valid source artifact pointers.
 
     Source refs are descriptive identifiers, not paths or instructions. The
@@ -176,9 +176,8 @@ SUB_RUN_RESULT_SCHEMA = {
 SUB_RUN_RULES = """
 You are a delegated step agent, not the coordinator. Solve only the assigned task.
 Do not create or modify the coordinator plan or delegate further sub-runs.
-Sub-runs have NO local plan. Never include plan_step_id in agent__add_evidence
-or agent__update_evidence calls; the coordinator attaches its plan step to your
-new findings automatically after they are returned.
+Sub-runs have no local plan. Evidence is independent of planning;
+save findings without a plan-step association.
 Selected coordinator findings are provided as existing_evidences. The optional
 source_artifacts mapping resolves their source_refs into trusted workspace_path
 and records_path pointers or registered sandbox artifacts when still available. Reuse these artifacts where
@@ -293,7 +292,7 @@ async def execute_sub_run(
             artifact_refs.add(entry["workspace_path"])
         artifact_refs.update(item["artifact"] for item in entry.get("artifacts", []))
     run_id = "sub-" + uuid.uuid4().hex[:12]
-    local = EvidenceState()
+    local = ProductEvidenceSession()
     # Share only the session-wide identity-to-alias allocator, never source
     # contents or visibility. Even an unsuccessful child reserves its aliases;
     # neither parent nor subsequent children can assign them to other sources.
@@ -539,8 +538,6 @@ async def execute_sub_run(
                         suffix += 1
                         promoted_id = (prefix[:76] + "-" + str(suffix))[:80]
                 entry["id"] = promoted_id
-                if step is not None:
-                    entry["plan_step_id"] = step
                 additions[promoted_id] = entry
                 promoted_ids.append(promoted_id)
             result["evidence_ids"] = promoted_ids

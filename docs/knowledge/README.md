@@ -9,6 +9,7 @@ Choose explicit read-only knowledge roots, reference contexts and retrieval back
 - [File context](file-context.md)
 - [Web context](web-context.md)
 - [Evidence source validation](evidence-source-validation.md)
+- [Standalone Pydantic AI EvidenceCapability](evidence-capability.md)
 - [Planning and project configuration](../configuration/workspace-project-config.md)
 
 ## Knowledge and external context

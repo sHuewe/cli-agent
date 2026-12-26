@@ -539,7 +539,7 @@ def test_sub_run_evidence_tools_ignore_plan_ids_and_hide_schema_field() -> None:
     child.register_result("child-call-two", tool_name="sensor")
     assert all("plan_step_id" not in tool["function"]["parameters"]["properties"]
                for tool in child.tool_definitions()[1:])
-    assert "Sub-runs have NO local plan" in SUB_RUN_RULES
+    assert "Sub-runs have no local plan" in SUB_RUN_RULES
 
 
 def test_delegation_warns_about_fanout_and_soft_budget(tmp_path: Path) -> None:

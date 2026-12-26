@@ -49,7 +49,7 @@ from cli_agent.security.filesystem_security import path_entry_is_symlink_or_repa
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
 from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL
@@ -97,9 +97,8 @@ qualifications together. Each finding must cite its own supporting sources.
 Use agent__remove_evidence to remove outdated or duplicate evidence in batches.
 Use agent__update_evidence when new data refute, constrain, or clarify a prior
 finding. For follow-up questions, treat earlier evidence as verifiable prior
-findings, not incontrovertible facts. When a plan is active, attach new
-evidence using plan_step_id. Evidence persists throughout the session;
-the plan does not.
+findings, not incontrovertible facts. Evidence persists throughout the session;
+the plan does not. Evidence is independent of planning.
 
 Saved evidence is your source-linked working memory of findings already made.
 Use these results for later plan steps without repeating completed analysis
@@ -187,7 +186,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
                 raise ValueError(f"{name} must be a boolean.")
         self._evidence_enabled = evidence_enabled
         self._evidence_validation_enabled = evidence_validation_enabled
-        self._evidence_state = EvidenceState() if evidence_enabled else None
+        self._evidence_state = ProductEvidenceSession() if evidence_enabled else None
         self._sub_runs = []
         # Delegation requires the existing source-backed evidence handoff.
         self._sub_run_enabled = evidence_enabled and sub_runs_enabled
@@ -631,6 +630,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
             for tools in self._server_tools.values()
             for tool in tools
         )
+        from cli_agent.evidence.capability import EVIDENCE_TOOL_NAMES
+        known = known or (self._evidence_state is not None and tool_name in EVIDENCE_TOOL_NAMES)
         if not known and tool_name not in getattr(self, "_a2a_clients", {}):
             raise ValueError(f"Unbekanntes MCP-Tool oder A2A-Tool: {tool_name}")
 
@@ -756,12 +757,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
             tools.extend(self._evidence_state.tool_definitions())
         tools.extend(dynamic)
         tools.extend(a2a_tools)
-        if getattr(self, "_flow_tool_allowlist", None) is not None:
-            tools = [
-                tool for tool in tools
-                if self._tool_is_enabled(str(tool["function"]["name"]))
-            ]
-        return tools
+        return [tool for tool in tools if self._tool_is_enabled(str(tool["function"]["name"]))]
 
     def _tool_input_schema(self, exposed_name: str, *, phase: str) -> dict[str, Any] | None:
         tools = self._knowledge_tools if phase == "knowledge" else self._model_tools()

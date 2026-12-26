@@ -77,7 +77,7 @@ def replacement(owner, phase: str):
 
 
 async def run_replacement(owner, phase: str, messages, *, deps=None, request_limit=1,
-                          toolsets=None, capabilities=None, tool_limit=None):
+                          toolsets=None, capabilities=None, tool_limit=None, trusted_tool_results=False):
     """Invoke a trusted native graph with explicit native history. No private
     product session is passed to the foreign agent. Product-side callers must
     independently validate source IDs and result acceptance.
@@ -97,7 +97,8 @@ async def run_replacement(owner, phase: str, messages, *, deps=None, request_lim
     status = 'error'
     try:
         result = await native.run(
-            message_history=native_messages(messages),
+            message_history=native_messages(messages, trusted_tool_results=trusted_tool_results,
+                                            evidence_state=getattr(owner, "_evidence_state", None)),
             usage_limits=UsageLimits(request_limit=request_limit, tool_calls_limit=tool_limit),
             toolsets=toolsets, capabilities=capabilities, **kwargs,
         )

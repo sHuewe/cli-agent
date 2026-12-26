@@ -367,3 +367,58 @@ async def test_exported_run_preserves_sdk_dialogue_and_accepts_native_history(co
         assert (await sdk.get_state()).history_length == 2
         await sdk.ask('another SDK task')
         assert (await sdk.get_state()).history_length == 4
+
+
+async def _exercise_native_tool_evidence(contract, *, exported):
+    from cli_agent.evidence.capability import EVIDENCE_TOOL_NAMES
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+    from .test_external_mcp import configure_probe, NAME
+    import re
+
+    journal = configure_probe(contract)
+    calls = 0
+
+    async def approve(*_):
+        return True
+
+    def model(messages, info):
+        nonlocal calls
+        calls += 1
+        returns = [p for m in messages if isinstance(m, ModelRequest)
+                   for p in m.parts if isinstance(p, ToolReturnPart)]
+        if calls == 1:
+            assert NAME in {t.name for t in info.function_tools}
+            assert EVIDENCE_TOOL_NAMES <= {t.name for t in info.function_tools}
+            return ModelResponse(parts=[ToolCallPart(NAME, {"value": "verified"}, tool_call_id="read")])
+        if calls == 2:
+            result = next(p for p in returns if p.tool_call_id == "read")
+            assert result.outcome == "success"
+            assert "external-result:verified" in str(result.content)
+            assert re.search(r'(?:Quelle S1:|"source_ref":\s*"S1")', str(result.content))
+            assert result.metadata["evidence_source"]["result_id"] == "read"
+            return ModelResponse(parts=[ToolCallPart("agent__add_evidence", {
+                "id": "verified", "type": "observation",
+                "statement": "External result is verified.", "source_refs": ["S1"],
+            }, tool_call_id="evidence")])
+        assert "External result is verified." in str(messages)
+        return ModelResponse(parts=[TextPart("done")])
+
+    builder = contract.builder().with_approval_callback(approve)
+    if not exported:
+        builder.with_main_agent(Agent(FunctionModel(model)))
+    async with builder.build() as sdk:
+        if exported:
+            result = await sdk.get_main_agent().run("Use the external source", model=FunctionModel(model))
+            assert result.output == "done"
+        else:
+            assert (await sdk.ask("Use the external source")).answer == "done"
+    assert calls == 3
+    assert journal.read_text().splitlines() == ["started", "verified"]
+
+
+async def test_override_native_tool_return_captured_as_evidence(contract):
+    await _exercise_native_tool_evidence(contract, exported=False)
+
+
+async def test_exported_native_tool_return_captured_as_evidence(contract):
+    await _exercise_native_tool_evidence(contract, exported=True)

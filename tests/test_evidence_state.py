@@ -250,7 +250,8 @@ def test_evidence_is_available_by_default_with_tools(tmp_path):
     from cli_agent.runtime.agent import CliAgent
 
     agent = CliAgent(tmp_path, object(), ())
-    assert isinstance(agent._evidence_state, EvidenceState)
+    from cli_agent.evidence.capability import EvidenceSession
+    assert isinstance(agent._evidence_state, EvidenceSession)
     assert agent._model_tools() == []  # No tool results to summarize.
     agent._server_tools = {
         "sensor": [

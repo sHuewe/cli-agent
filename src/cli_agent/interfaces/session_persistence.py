@@ -23,7 +23,7 @@ from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse,
     regular_file_has_multiple_links,
 )
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 
 SCHEMA_VERSION = 1
 # Three transcripts may each retain 8 MiB of decoded images. Their Base64
@@ -290,7 +290,7 @@ class SessionPersistence:
         state = document.get("evidence")
         if not isinstance(state, dict):
             raise ValueError("Invalid saved evidence.")
-        evidence = EvidenceState()
+        evidence = ProductEvidenceSession()
         stored = state.get("evidences")
         sources = state.get("tool_results")
         if not isinstance(stored, list) or not isinstance(sources, dict):
@@ -347,7 +347,7 @@ class SessionPersistence:
             raise RuntimeError("Session is not ready.")
         evidence = getattr(agent, "_evidence_state", None)
         if evidence is None:
-            evidence = EvidenceState()
+            evidence = ProductEvidenceSession()
         creating_new = snapshot_id is None
         if creating_new:
             slots, truncated = self._slots()

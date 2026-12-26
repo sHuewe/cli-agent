@@ -37,8 +37,8 @@ from cli_agent.runtime.knowledge_diagnostics import (
 )
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.message_visibility import messages_for_model
-from cli_agent.state.evidence_state import EvidenceState
-from cli_agent.state.evidence_tools import annotate_source_result
+from cli_agent.state.product_evidence import ProductEvidenceSession
+from cli_agent.native.tool_results import record_tool_result
 from cli_agent.interfaces.ag_ui_frontend_tools import FRONTEND_FAILURE_META_KEY
 from cli_agent.models.model import log_model_call_diagnostics
 from cli_agent.security.mcp_limits import MCP_TOOL_CALL_TIMEOUT_SECONDS, await_mcp_operation
@@ -108,7 +108,7 @@ class ConversationMixin:
         self._last_working_messages = []
         self._last_working_tools = []
         if getattr(self, "_evidence_state", None) is not None:
-            self._evidence_state = EvidenceState()
+            self._evidence_state = ProductEvidenceSession()
         artifacts = getattr(self, "_result_artifacts", None)
         if artifacts is not None:
             artifacts.cleanup()
@@ -399,17 +399,15 @@ class ConversationMixin:
                     continue
                 call_id = result.get("tool_call_id")
                 name = pending_calls.get(call_id) if isinstance(call_id, str) else None
-                if (
-                    not isinstance(name, str)
-                    or call_id in evidence.tool_results
-                    or result.get("_meta", {}).get(FRONTEND_FAILURE_META_KEY) is True
-                ):
-                    continue
-                source_ref = evidence.register_result(call_id, tool_name=name, content=result.get("content"))
-                if source_ref is not None:
-                    result["content"] = annotate_source_result(
-                        result["content"], source_ref=source_ref, tool_name=name,
-                    )
+                failed = result.get("_meta", {}).get(FRONTEND_FAILURE_META_KEY) is True
+                # Metadata from frontend messages is never a native outcome
+                # or source envelope; reconstruct it from the checked result.
+                result.pop("_meta", None)
+                if failed:
+                    result["_meta"] = {FRONTEND_FAILURE_META_KEY: True}
+                if isinstance(name, str):
+                    record_tool_result(self, result, name, success=not failed,
+                                       source=True, snapshot=result.get("content"))
         trace_event(self, "frontend.results", results=results)
         messages.extend(results)
         tools = self._model_tools()
@@ -1191,6 +1189,7 @@ class ConversationMixin:
             tool_message["tool_call_id"] = tool_call_id
         else:
             tool_message["tool_name"] = str(tool_name)
+        record_tool_result(self, tool_message, str(tool_name), success=False)
         working_messages.append(tool_message)
         return tool_message
 
