@@ -793,9 +793,31 @@ async def _run_prompt_sequence(
         for url in options.add_web_context:
             web_statuses.append(await agent.ask(f"add_web_context {url}"))
         answer = ""
-        for prompt in prompts:
-            answer = await agent.ask(prompt)
-        if options.answer_validator is not None:
+        from cli_agent.runtime.agent_conversation import ConversationMixin
+        from cli_agent.models.flow_output_contract import FlowOutputContract
+        native_json = options.response_format == "json" and isinstance(agent, ConversationMixin)
+        final_contract = None
+        for index, prompt in enumerate(prompts):
+            if native_json and not is_local_agent_command(prompt):
+                is_final = index == len(prompts) - 1
+                contract = FlowOutputContract(
+                    options.output_schema,
+                    options.answer_validator if is_final else None,
+                    options.validation_retries if is_final else 0,
+                )
+                prior_contract = getattr(agent, "_flow_output_contract", None)
+                agent._flow_output_contract = contract
+                try:
+                    answer = await agent.ask(prompt)
+                finally:
+                    agent._flow_output_contract = prior_contract
+                if is_final:
+                    final_contract = contract
+            else:
+                answer = await agent.ask(prompt)
+        if final_contract is not None:
+            await final_contract.verify_final(answer)
+        elif options.answer_validator is not None:
             for attempt in range(options.validation_retries + 1):
                 error = await options.answer_validator(answer)
                 if error is None:

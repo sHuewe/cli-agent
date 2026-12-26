@@ -602,17 +602,29 @@ class ProductPhase:
             except PhaseFinished as exc:
                 return str(exc)
 
+        contract = getattr(self.agent, "_flow_output_contract", None) if self.phase == "main" else None
+        retries = max(3, MAX_KNOWLEDGE_SELECTION_RETRIES + 1)
+        if contract is not None:
+            # Separate model-output retries from tool-argument retries. The
+            # contract independently bounds syntax/schema and semantic errors.
+            retries = {"tools": retries, "output": contract.retry_budget}
         native = AgentFactory(ProjectedModel(self)).create(
             instructions="", deps_type=object, toolsets=[DeferredProductToolset(self)],
             capabilities=[HandleDeferredToolCalls(self.resolve_deferred), *evidence_capabilities(self)],
-            retries=max(3, MAX_KNOWLEDGE_SELECTION_RETRIES + 1),
+            retries=retries,
             end_strategy="exhaustive", max_tool_concurrency=1,
         )
-        native.output_validator(self.validate)
+        if contract is None:
+            native.output_validator(self.validate)
+        else:
+            @native.output_validator
+            async def validate_flow_output(output: str) -> str:
+                return await contract.validate(output, self.messages)
         try:
             result = await native.run(
                 "Execute the authorized phase.",
-                usage_limits=UsageLimits(request_limit=max(3, self.max_tool_calls + 8)),
+                usage_limits=UsageLimits(request_limit=max(3, self.max_tool_calls + 8
+                    + (contract.validation_retries if contract is not None else 0))),
             )
             return result.output
         except PhaseFinished as exc:
