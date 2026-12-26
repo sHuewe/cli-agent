@@ -26,7 +26,7 @@ from cli_agent.native.provider import native_messages, product_messages
 from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.state.evidence_cleanup import conversation_history_for_cleanup, MAX_CLEANUP_DIAGNOSTIC_RUNS
 from cli_agent.state.evidence_validation import product_image_resolver, _bound_diagnostics
-from cli_agent.state.message_visibility import messages_for_model
+from cli_agent.native.tool_results import take_trusted_tool_result
 
 
 class EvidenceTransport:
@@ -144,7 +144,9 @@ class EvidenceProductBridge(AbstractCapability):
         if self.override:
             return request_context
         await self.phase.prepare_main_prompt()
-        return replace(request_context, messages=native_messages(messages_for_model(self.phase.messages)))
+        messages = native_messages(self.phase.messages, trusted_tool_results=True,
+                                   evidence_state=self.phase.agent._evidence_state)
+        return replace(request_context, messages=messages)
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if tool_def.name not in EVIDENCE_TOOL_NAMES:
@@ -247,6 +249,7 @@ def evidence_capabilities(phase, *, override=False, deps=None):
         EvidenceProductBridge(phase, override=override, deps=deps),
         EvidenceCapability(
             session=state, registered_sources=True, drop_compacted_pairs=not override,
+            trusted_tool_result=lambda part: take_trusted_tool_result(state, part),
             validation_enabled=getattr(owner, "_evidence_validation_enabled", False),
             cleanup_enabled=phase.phase == "main",
             tool_filter=lambda ctx, name: name in {t["function"]["name"] for t in phase.get_tools()},

@@ -5,6 +5,44 @@ import copy
 from typing import Any
 
 
+def product_result_metadata(
+    *, artifact_metadata: dict[str, Any] | None = None,
+    sandbox_artifacts: list[dict[str, Any]] | None = None,
+    sandbox_exit_code: int | None = None,
+) -> dict[str, Any]:
+    """Project only artifact metadata verified by the product effect boundary."""
+    source: dict[str, Any] = {}
+    if artifact_metadata is not None:
+        # Only the result-artifact store's own successful output may supply
+        # this metadata. In particular, never trust a path from raw MCP text.
+        workspace_path = artifact_metadata.get("workspace_path")
+        if isinstance(workspace_path, str):
+            source["workspace_path"] = workspace_path
+        records_path = artifact_metadata.get("records_path")
+        if isinstance(records_path, str) and "workspace_path" in source:
+            source["records_path"] = records_path
+        record_sets = artifact_metadata.get("record_sets")
+        if isinstance(record_sets, list) and "workspace_path" in source:
+            source["record_sets"] = copy.deepcopy(record_sets)
+    if artifact_metadata is not None:
+        for field in ("operation", "export_format"):
+            value = artifact_metadata.get(field)
+            if isinstance(value, str):
+                source[field] = value[:80]
+        rows = artifact_metadata.get("row_count")
+        if type(rows) is int and rows >= 0:
+            source["row_count"] = rows
+        columns = artifact_metadata.get("columns")
+        if isinstance(columns, list):
+            source["columns"] = [v for v in columns[:24] if isinstance(v, str)]
+    # Separate trusted internal channel: never accept sandbox references from raw MCP metadata.
+    if sandbox_artifacts:
+        source["sandbox_artifacts"] = copy.deepcopy(sandbox_artifacts)
+    if type(sandbox_exit_code) is int:
+        source["sandbox_exit_code"] = sandbox_exit_code
+    return source
+
+
 class ProductSourceRegistry:
     def register_result(
         self,
@@ -16,35 +54,10 @@ class ProductSourceRegistry:
         sandbox_exit_code: int | None = None,
         content: str | None = None,
     ) -> str | None:
-        source: dict[str, Any] = {}
-        if artifact_metadata is not None:
-            # Only the result-artifact store's own successful output may supply
-            # this metadata. In particular, never trust a path from raw MCP text.
-            workspace_path = artifact_metadata.get("workspace_path")
-            if isinstance(workspace_path, str):
-                source["workspace_path"] = workspace_path
-            records_path = artifact_metadata.get("records_path")
-            if isinstance(records_path, str) and "workspace_path" in source:
-                source["records_path"] = records_path
-            record_sets = artifact_metadata.get("record_sets")
-            if isinstance(record_sets, list) and "workspace_path" in source:
-                source["record_sets"] = copy.deepcopy(record_sets)
-        if artifact_metadata is not None:
-            for field in ("operation", "export_format"):
-                value = artifact_metadata.get(field)
-                if isinstance(value, str):
-                    source[field] = value[:80]
-            rows = artifact_metadata.get("row_count")
-            if type(rows) is int and rows >= 0:
-                source["row_count"] = rows
-            columns = artifact_metadata.get("columns")
-            if isinstance(columns, list):
-                source["columns"] = [v for v in columns[:24] if isinstance(v, str)]
-        # Separate trusted internal channel: never accept sandbox references from raw MCP metadata.
-        if sandbox_artifacts:
-            source["sandbox_artifacts"] = copy.deepcopy(sandbox_artifacts)
-        if type(sandbox_exit_code) is int:
-            source["sandbox_exit_code"] = sandbox_exit_code
+        source = product_result_metadata(
+            artifact_metadata=artifact_metadata, sandbox_artifacts=sandbox_artifacts,
+            sandbox_exit_code=sandbox_exit_code,
+        )
         ref = self._register_result(call_id, tool_name=tool_name, content=content,
                                     metadata=source)
         self._refresh_live_tool_definition()

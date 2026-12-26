@@ -999,6 +999,18 @@ async def test_repair_budget_is_not_reset_by_repeated_frontend_handoffs():
 
 
 
+async def _project_resumed_evidence(agent, messages):
+    from types import SimpleNamespace
+    from cli_agent.evidence.capability import EvidenceCapability
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.native.tool_results import take_trusted_tool_result
+    state = agent._evidence_state
+    capability = EvidenceCapability(session=state, registered_sources=True, drop_compacted_pairs=True,
+                                    trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
+    return product_messages(await capability.project_registered_request(
+        SimpleNamespace(run_id="resumed", model=None), native_messages(messages, trusted_tool_results=True)))
+
+
 @pytest.mark.asyncio
 async def test_frontend_evidence_source_registered_on_resume():
     from cli_agent.runtime.agent_conversation import ConversationMixin
@@ -1030,6 +1042,8 @@ async def test_frontend_evidence_source_registered_on_resume():
 
 
         async def _run_model_loop(self, **kwargs):
+            assert not self._evidence_state.tool_results
+            await _project_resumed_evidence(self, kwargs["messages"])
             self._evidence_state.update({
                 "evidences": [{
                     "id": "view_open",
@@ -1088,6 +1102,7 @@ async def test_failed_frontend_result_cannot_be_used_as_evidence():
 
 
         async def _run_model_loop(self, **kwargs):
+            await _project_resumed_evidence(self, kwargs["messages"])
             assert "front-fail" not in self._evidence_state.tool_results
             assert "ERROR: denied" in kwargs["messages"][-1]["content"]
             assert "_meta" not in messages_for_model(kwargs["messages"])[-1]
@@ -1167,7 +1182,8 @@ async def test_resumed_frontend_results_expose_verified_short_source_refs():
         def _model_tools(self): return []
 
         async def _run_model_loop(self, **kwargs):
-            self.received = kwargs["messages"]
+            assert not self._evidence_state.tool_results
+            self.received = await _project_resumed_evidence(self, kwargs["messages"])
             return "Done"
 
     agent = Agent()
@@ -1182,9 +1198,10 @@ async def test_resumed_frontend_results_expose_verified_short_source_refs():
     assert agent._evidence_state.tool_results["one"]["source_ref"] == "S1"
     assert agent._evidence_state.tool_results["two"]["source_ref"] == "S2"
     assert "failed" not in agent._evidence_state.tool_results
-    assert agent.received[-3]["content"].startswith("[Quelle S1: show_view]")
-    assert json.loads(agent.received[-2]["content"])["source_ref"] == "S2"
-    assert agent.received[-1]["content"] == "ERROR: denied"
+    received = [m for m in agent.received if m["role"] == "tool"]
+    assert received[-3]["content"].startswith("[Quelle S1: show_view]")
+    assert json.loads(received[-2]["content"])["source_ref"] == "S2"
+    assert received[-1]["content"] == "ERROR: denied"
 
 
 

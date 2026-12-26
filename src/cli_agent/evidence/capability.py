@@ -47,6 +47,32 @@ of the same type; the server unions sources. Never invent IDs, facts or sources.
 Each ID may occur in only one operation. Use empty lists if no safe change is possible."""
 
 
+@dataclass(frozen=True)
+class TrustedToolResult:
+    """Optional host transport data for an authorized native tool return.
+
+    The host may supply the original snapshot when the visible result is
+    compressed, or None when no complete snapshot is available. The ID is
+    a host-owned stable result identity, not a model-selected reference.
+    """
+    result_id: str
+    snapshot: str | None
+    attributes: dict[str, Any] = field(default_factory=dict)
+
+
+def annotate_source_result(content: str, *, source_ref: str, tool_name: str) -> str:
+    """Keep JSON object returns machine-readable while adding the issued alias."""
+    try:
+        decoded = json.loads(content)
+    except (TypeError, ValueError):
+        decoded = None
+    if isinstance(decoded, dict):
+        decoded["source_ref"] = source_ref
+        return json.dumps(decoded, ensure_ascii=False)
+    prefix = f"[Quelle {source_ref}: {tool_name}]\n"
+    return content if content.startswith(prefix) else prefix + content
+
+
 @dataclass(kw_only=True)
 class EvidenceSourcePart(DataCapabilityPart[Any], namespace="cli_agent_evidence",
                          tag="evidence_source", attributes=("source_ref", "source_type", "label")):
@@ -228,6 +254,9 @@ class EvidenceCapability(AbstractCapability):
     # and guarded model transport. The capability still owns all mutations,
     # grounding, cleanup and evidence projection.
     registered_sources: bool = False
+    # In host-history mode, accept only tool returns authorized by this
+    # resolver. Native agents without a host capture their own run directly.
+    trusted_tool_result: Callable[[ToolReturnPart], TrustedToolResult | None] | None = None
     tool_filter: Callable | None = None
     model_runner: Callable | None = None
     conversation_provider: Callable | None = None
@@ -273,8 +302,6 @@ class EvidenceCapability(AbstractCapability):
         # Exhaustive end strategies can execute a tool after the final output
         # without another model request. Record completed results, but never
         # re-execute them or edit the canonical history.
-        if self.registered_sources:
-            return result
         for message in result.all_messages():
             if isinstance(message, ModelRequest):
                 for part in message.parts:
@@ -311,7 +338,16 @@ class EvidenceCapability(AbstractCapability):
         """Read-only model-visible preview for an explicitly registered session."""
         return self._with_state(self.project_registered(messages))
 
+    def capture_registered_returns(self, ctx, messages):
+        """Capture authorized native results, including exhaustive final returns."""
+        for message in messages:
+            if isinstance(message, ModelRequest):
+                for part in message.parts:
+                    if isinstance(part, ToolReturnPart):
+                        self._register_return(message, part, ctx, self._output_names)
+
     async def project_registered_request(self, ctx, messages):
+        self.capture_registered_returns(ctx, messages)
         self.project_registered(messages)
         await self._maybe_cleanup(ctx, messages)
         self.session.sync_evidence_sources()
@@ -435,8 +471,22 @@ class EvidenceCapability(AbstractCapability):
     def _register_return(self, message, part, ctx, output_names):
         if part.outcome != "success" or part.tool_name in _NAMES or part.tool_name in output_names:
             return None
-        key = self._result_key(message, part)
         state = self.session
+        if self.registered_sources:
+            if self.trusted_tool_result is None:
+                return None
+            trusted = self.trusted_tool_result(part)
+            if trusted is None or trusted.result_id != part.tool_call_id:
+                return None
+            key = trusted.result_id
+            if key in state.tool_results:
+                return self._registered_result(part)
+            ref = state._register_result(key, tool_name=part.tool_name,
+                                         content=trusted.snapshot, metadata=trusted.attributes)
+            if ref:
+                state._refresh_live_tool_definition()
+            return ref
+        key = self._result_key(message, part)
         if key in state.tool_results:
             return state.tool_results[key]["source_ref"]
         if message.run_id != ctx.run_id or key in self._seen_results:
@@ -487,7 +537,7 @@ class EvidenceCapability(AbstractCapability):
         state = self.session
         key = part.tool_call_id
         source = state.tool_results.get(key)
-        if source and source.get("tool_name") == part.tool_name and source.get("source_kind", "tool") == "tool":
+        if part.outcome == "success" and source and source.get("tool_name") == part.tool_name and source.get("source_kind", "tool") == "tool":
             if key not in self._seen_results:
                 self._seen_results.add(key)
                 self._completed_results += 1
@@ -495,7 +545,7 @@ class EvidenceCapability(AbstractCapability):
         return None
 
     def project_registered(self, messages):
-        """Project already-authorized, already-labelled native history.
+        """Label already-authorized native history without mutating it.
 
         Used for host-owned conversation previews as well as native requests.
         No new sources are inferred from history in this mode.
@@ -514,6 +564,12 @@ class EvidenceCapability(AbstractCapability):
                             continue
                         label = f"[Quelle {ref}: saved as evidence]" if ref else "Superseded evidence rejection."
                         part = replace(part, content=label)
+                    elif ref:
+                        if isinstance(part.content, str):
+                            content = annotate_source_result(part.content, source_ref=ref, tool_name=part.tool_name)
+                        else:
+                            content = [f"[Quelle {ref}: {part.tool_name}]", *part.content_items(mode="raw")]
+                        part = replace(part, content=content)
                 parts.append(part)
             if parts:
                 projected.append(replace(message, parts=parts))

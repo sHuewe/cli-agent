@@ -35,6 +35,8 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
     compact_plan = staticmethod(PlanState.compact_plan)
 
     def begin_task(self):
+        from cli_agent.native.tool_results import clear_pending_tool_results
+        clear_pending_tool_results(self)
         self.plan = None
         super().begin_task()
         for source in self.tool_results.values():
@@ -80,7 +82,6 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
 
     def project(self, messages):
         from cli_agent.native.provider import native_messages, product_messages
-        from cli_agent.state.message_visibility import messages_for_model
         capability = EvidenceCapability(session=self, registered_sources=True, drop_compacted_pairs=True)
         return product_messages(capability.project_registered_preview(
-            native_messages(messages_for_model(messages))))
+            native_messages(messages, trusted_tool_results=True)))

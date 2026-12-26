@@ -152,7 +152,7 @@ def native_tool_definition(
     )
 
 
-def native_messages(messages: list[dict[str, Any]]):
+def native_messages(messages: list[dict[str, Any]], *, trusted_tool_results=False, evidence_state=None):
     result = []
     calls = {}
     for message in messages:
@@ -190,7 +190,9 @@ def native_messages(messages: list[dict[str, Any]]):
         elif role == "tool":
             call_id = message.get("tool_call_id")
             if call_id in calls:
-                result.append(ModelRequest(parts=[ToolReturnPart(calls[call_id], content, call_id)]))
+                from cli_agent.native.tool_results import tool_return_part
+                result.append(ModelRequest(parts=[tool_return_part(
+                    message, calls[call_id], trusted=trusted_tool_results, state=evidence_state)]))
     return result
 
 

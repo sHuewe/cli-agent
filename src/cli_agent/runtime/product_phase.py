@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from cli_agent.native.tool_results import record_tool_result
 from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
@@ -194,11 +195,9 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
         # history, but never repeat the potentially huge evidence
         # payload in the assistant tool call's arguments.
         internal_call["function"]["arguments"] = {}
-        messages.append({
-            "role": "tool",
-            "tool_call_id": event_id,
-            "content": result_text,
-        })
+        result_message = {"role": "tool", "tool_call_id": event_id, "content": result_text}
+        record_tool_result(agent, result_message, tool_name, success=status == "success")
+        messages.append(result_message)
         if event_callback is not None:
             await event_callback(
                 "tool_finished",
@@ -224,7 +223,9 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             status = "error"
             result_text = json.dumps({"status": "failed", "error": str(exc)[:1200]}, ensure_ascii=False)
         trace_event(agent, "tool.result", phase=phase, tool=START_SUB_RUN, call_id=event_id, result=result_text, status=status)
-        messages.append({"role": "tool", "tool_call_id": event_id, "content": result_text})
+        result_message = {"role": "tool", "tool_call_id": event_id, "content": result_text}
+        record_tool_result(agent, result_message, START_SUB_RUN, success=status == "success")
+        messages.append(result_message)
         if callback is not None:
             await callback("tool_finished", {"call_id": event_id, "tool": START_SUB_RUN, "status": status})
     for publish_call in publish_calls:
@@ -257,7 +258,9 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
             status = "error"
             result_text = "Could not publish download: " + str(exc)[:500]
         trace_event(agent, "tool.result", phase=phase, tool=PUBLISH_TOOL_NAME, call_id=event_id, result=result_text, status=status)
-        messages.append({"role": "tool", "tool_call_id": event_id, "content": result_text})
+        result_message = {"role": "tool", "tool_call_id": event_id, "content": result_text}
+        record_tool_result(agent, result_message, PUBLISH_TOOL_NAME, success=status == "success")
+        messages.append(result_message)
         if event_callback is not None:
             await event_callback("tool_finished", {
                 "call_id": event_id, "tool": PUBLISH_TOOL_NAME, "status": status,

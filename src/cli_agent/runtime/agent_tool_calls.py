@@ -28,7 +28,8 @@ from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name, SandboxInputError
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.state.agent_types import ToolRoute
-from cli_agent.state.evidence_tools import annotate_source_result
+from cli_agent.native.tool_results import record_tool_result
+from cli_agent.state.product_sources import product_result_metadata
 from cli_agent.security.mcp_limits import (
     MCP_TOOL_CALL_TIMEOUT_SECONDS,
     await_mcp_operation,
@@ -195,15 +196,12 @@ async def process_tool_calls(
             if callback is not None:
                 await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
             status, result = await dispatch_a2a(agent, exposed_name, arguments, event_id, phase=phase)
-            if status == "success":
-                evidence = getattr(agent, "_evidence_state", None)
-                if evidence is not None:
-                    source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
-                    if source_ref:
-                        result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
             trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
             record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
-            messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
+            message = {"role": "tool", "tool_call_id": event_id, "content": result}
+            record_tool_result(agent, message, exposed_name, success=status == "success",
+                               source=phase in {"main", "sub"}, snapshot=result)
+            messages.append(message)
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
             continue
@@ -214,6 +212,8 @@ async def process_tool_calls(
             if callback is not None:
                 await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
             status = "success"
+            source = False
+            attributes = {}
             try:
                 if (phase == "sub" and (exposed_name == ACTIVATE_SKILL
                         or getattr(agent, "_sub_run_artifact_refs", None) is None)):
@@ -235,23 +235,17 @@ async def process_tool_calls(
                         payload = agent._result_artifacts.read_registered(item["artifact"])
                         if len(payload) != item["size"]:
                             raise ValueError("Invalid registered sandbox artifact.")
-                    evidence = getattr(agent, "_evidence_state", None)
-                    if evidence is not None:
-                        source_ref = evidence.register_result(
-                            event_id, tool_name=exposed_name, sandbox_artifacts=artifacts,
-                            sandbox_exit_code=metadata["exit_code"], content=result,
-                        )
-                        if source_ref:
-                            result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+                    attributes = product_result_metadata(
+                        sandbox_artifacts=artifacts, sandbox_exit_code=metadata["exit_code"],
+                    )
+                    # A received execution report is a successful retrieval,
+                    # even when the executed program exits nonzero.
+                    source = True
                     if metadata["exit_code"] != 0:
                         status = "error"
                 else:
                     result = agent._skills.call(exposed_name, arguments)
-                    evidence = getattr(agent, "_evidence_state", None)
-                    if exposed_name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT} and evidence is not None:
-                        source_ref = evidence.register_result(event_id, tool_name=exposed_name, content=result)
-                        if source_ref:
-                            result = annotate_source_result(result, source_ref=source_ref, tool_name=exposed_name)
+                    source = exposed_name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT}
             except UnknownSkillError as exc:
                 status = "error"
                 result = str(exc)
@@ -268,7 +262,10 @@ async def process_tool_calls(
                           "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
             trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
             record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
-            messages.append({"role": "tool", "tool_call_id": event_id, "content": result})
+            message = {"role": "tool", "tool_call_id": event_id, "content": result}
+            record_tool_result(agent, message, exposed_name, success=status == "success" or source,
+                               source=source, snapshot=result, attributes=attributes)
+            messages.append(message)
             if callback is not None:
                 await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
             continue
@@ -748,18 +745,15 @@ async def process_tool_calls(
                 scope = getattr(agent, "_sub_run_artifact_refs", None)
                 if scope is not None:
                     scope.add(metadata["workspace_path"])
-            source_ref = evidence.register_result(
-                tool_call_id, tool_name=str(exposed_name), artifact_metadata=metadata,
-                # Respect metadata-only delivery and knowledge redaction; for
-                # normal compressed results validate against the original text.
-                content=model_result_text if artifactized or knowledge_selection_token is not None
+            record_tool_result(
+                agent, tool_message, str(exposed_name), source=True,
+                attributes=product_result_metadata(artifact_metadata=metadata),
+                # Preserve the actual authorized snapshot, not an abbreviation.
+                snapshot=model_result_text if artifactized or knowledge_selection_token is not None
                 else raw_result_text,
             )
-            if source_ref is not None:
-                tool_message["content"] = annotate_source_result(
-                    tool_message["content"], source_ref=source_ref,
-                    tool_name=str(exposed_name),
-                )
+        elif is_error or artifact_failed:
+            record_tool_result(agent, tool_message, str(exposed_name), success=False)
         if user_message is not None:
             notice = {
                 "role": MCP_USER_MESSAGE_ROLE,

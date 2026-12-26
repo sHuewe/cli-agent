@@ -273,7 +273,12 @@ def test_provider_id_reused_across_questions_receives_new_registered_id():
     assert new_id != "reused-provider-id"
     assert state.tool_results["reused-provider-id"]["source_ref"] == "S1"
     assert state.tool_results[new_id]["source_ref"] == "S2"
-    assert "[Quelle S2:" in messages[2]["content"]
+    assert messages[2]["content"] == "new value"
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.evidence.capability import EvidenceCapability
+    projected = product_messages(EvidenceCapability(session=state, registered_sources=True).project_registered_preview(
+        native_messages(messages, trusted_tool_results=True)))
+    assert any("[Quelle S2:" in m.get("content", "") for m in projected)
     assert state.evidences["old"]["tool_calls"][0]["call_id"] == "reused-provider-id"
 
 

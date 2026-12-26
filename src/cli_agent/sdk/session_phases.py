@@ -88,6 +88,12 @@ class PhaseLease:
                         from types import SimpleNamespace
                         result = await capability.project_registered_request(
                             SimpleNamespace(model=None, run_id="session-phase"), value)
+                elif operation == "evidence_capture":
+                    capability = getattr(runner, "hosted_evidence", None)
+                    if capability is not None:
+                        from types import SimpleNamespace
+                        capability.capture_registered_returns(SimpleNamespace(model=None, run_id="session-phase"), value)
+                    result = None
                 elif operation == "instructions":
                     result = await instructions() if instructions else messages[0]["content"]
                 elif operation == "resolve":
@@ -188,6 +194,8 @@ class SessionPhaseCapability(AbstractCapability):
             output_type = PHASE_CONTRACTS[self.phase][1]
             if not isinstance(result.output, output_type):
                 raise ValueError("Unexpected native phase result type.")
+            if self.phase in {"main", "sub"}:
+                await lease.call("evidence_capture", copy.deepcopy(result.all_messages()))
             await lease.call("finish", result.output)
             payload = await lease.task
             # Source data is returned only after host selection/assembly,

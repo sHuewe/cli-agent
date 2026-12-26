@@ -465,10 +465,12 @@ def test_configured_mcp_tool_timeout_includes_reentry(name, native, server_name)
 
 @pytest.mark.parametrize("found_content", [False, True])
 def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_content):
-    from unittest.mock import Mock
+    from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.native.tool_results import take_trusted_tool_result
 
     agent = ToolAgent()
-    agent._evidence_state = SimpleNamespace(register_result=Mock(return_value="S1"))
+    state = agent._evidence_state = EvidenceSession()
     name = "knowledge_reentry__request_additional_knowledge"
     payload = {"status": "incomplete", "knowledge": {
         "found_content": found_content, "retrieval_incomplete": True,
@@ -482,11 +484,17 @@ def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_co
     _, messages, _ = _run(agent=agent, tool_calls=[_tool_call(name, {"question": "Focused question?"})],
                          routes=routes)
     assert "tool_budget" in messages[-1]["content"]
+    assert not state.tool_results  # effect dispatcher never issues S aliases
+    capability = EvidenceCapability(session=state, registered_sources=True,
+                                    trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
+    projected = product_messages(asyncio.run(capability.project_registered_request(
+        SimpleNamespace(run_id="main", model=None), native_messages(messages, trusted_tool_results=True))))
     if found_content:
-        agent._evidence_state.register_result.assert_called_once()
-        assert "Original source" in messages[-1]["content"]
+        assert state.tool_results["call-1"]["source_ref"] == "S1"
+        assert "Original source" in state.source_payloads["call-1"]
+        assert '"source_ref": "S1"' in projected[-1]["content"]
     else:
-        agent._evidence_state.register_result.assert_not_called()
+        assert not state.tool_results
 
 
 def test_effective_tool_allowlist_blocks_execution_before_approval():
@@ -609,3 +617,54 @@ async def test_cancel_during_schema_validation_never_approves_or_dispatches(monk
             while not finished.is_set():
                 await asyncio.sleep(.01)
     assert agent.approvals == [] and session.calls == []
+
+
+@pytest.mark.parametrize("mode", ["compressed", "metadata", "failed"])
+def test_native_evidence_capture_preserves_authorized_snapshot(tmp_path, mode):
+    from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.native.tool_results import take_trusted_tool_result
+    from cli_agent.security.mcp_result_artifacts import (
+        McpResultArtifacts, ONLY_METADATA_TO_LLM_KEY, METADATA_FOR_LLM_KEY,
+    )
+
+    agent = ToolAgent()
+    state = agent._evidence_state = EvidenceSession()
+    agent.workspace_access = "read"
+    agent._result_artifacts = McpResultArtifacts(tmp_path, ())
+    secret = "original-not-in-projection-" * 10
+    result = SimpleNamespace(content=[SimpleNamespace(text=secret)], isError=mode == "failed")
+    if mode == "metadata":
+        result.meta = {ONLY_METADATA_TO_LLM_KEY: True, METADATA_FOR_LLM_KEY: {"summary": "allowed metadata"}}
+    config = McpServerConfig(name="server", command="unused", built_in=True,
+                             compress_result=True, compress_min_chars=1)
+    name = "server__read"
+    _, messages, _ = _run(agent=agent, tool_calls=[_tool_call(name, {})],
+                         routes={name: (FakeSession(result), "read", config)})
+    assert not state.tool_results
+    native = native_messages(messages, trusted_tool_results=True)
+    cap = EvidenceCapability(session=state, registered_sources=True,
+                             trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
+    projected = product_messages(asyncio.run(cap.project_registered_request(
+        SimpleNamespace(run_id="main", model=None), native)))
+    if mode == "failed":
+        assert native[-1].parts[0].outcome == "failed"
+        assert not state.tool_results
+        assert not state.source_payloads
+    else:
+        assert state.tool_results["call-1"]["source_ref"] == "S1"
+        assert "S1" in projected[-1]["content"]
+        assert secret not in messages[-1]["content"]
+        if mode == "compressed":
+            assert state.source_payloads["call-1"] == secret
+            assert messages[-1]["content"] == "compressed"
+        else:
+            assert secret not in state.source_payloads["call-1"]
+            assert "allowed metadata" in state.source_payloads["call-1"]
+            assert "workspace_path" in state.tool_results["call-1"]
+        from cli_agent.evidence.validation import build_validation_payload
+        state.add_evidence({"id": "result", "type": "observation",
+                            "statement": "A result was received.", "source_refs": ["S1"]})
+        _, _, sources, _ = build_validation_payload(state, state.evidences["result"])
+        assert sources[0]["content"] == state.source_payloads["call-1"]
+        assert (secret in sources[0]["content"]) is (mode == "compressed")

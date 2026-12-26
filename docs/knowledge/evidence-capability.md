@@ -122,14 +122,22 @@ not remove or invalidate a finding. Sub-run assignments may still identify a
 coordinator plan step, but promoted findings are independent of it. The saved
 session format is retained; obsolete plan links are discarded on restore.
 
-The product supplies explicit registered sources instead of treating arbitrary
-native graph history as authoritative: successful authorized tool results retain
-their product S IDs (and metadata-only delivery rules), while original user
-prompts, Knowledge and image extraction retain their C IDs. The native
-capability projects this authorized history before the guarded model adapter
-translates it to the existing ModelClient protocol. The canonical product
-transcript remains intact. No extra source aliases are generated for the same
-product result. Validation/cleanup use the configured isolated, tool-free
+The product explicitly registers original user prompts, Knowledge and image
+extraction as C sources, because its multi-phase handoffs are not ordinary
+native user prompts. For S sources the capability itself captures completed
+native `ToolReturnPart`s, assigns aliases and labels the model-facing result
+(in JSON objects via `source_ref`, otherwise via a text prefix). The product
+effect adapter supplies native success/failure outcomes and, for authorized
+results, a bounded one-time original snapshot and verified artifact metadata.
+A resolver matches the native return against the server-owned admitted result;
+caller-supplied native history or metadata alone cannot create a source.
+Metadata-only delivery remains metadata-only, while compressed text can still
+be validated against its authorized original. Failed backend calls never
+receive an S alias; a successfully collected sandbox execution report may
+describe a nonzero program exit and is still a valid source. No special
+per-tool registration of S references is necessary. The canonical product
+tool results remain unlabelled and intact; S labels are added only in the
+capability's model-facing projection. Validation/cleanup use the configured isolated, tool-free
 provider transport, including the vision model and SDK validation-phase
 override, without exposing main-agent tools. Product trace and SDK events
 remain on that boundary.

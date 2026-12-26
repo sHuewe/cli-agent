@@ -9,7 +9,7 @@ import copy
 import json
 from typing import Any
 
-from cli_agent.evidence.capability import EvidenceSession
+from cli_agent.evidence.capability import EvidenceSession, annotate_source_result as annotate_source_result
 from cli_agent.evidence.core import (
     EvidenceInputError, EvidenceValidationRejected as EvidenceValidationRejected,
     visible_evidence_state as core_visible_evidence_state,
@@ -77,22 +77,6 @@ def visible_evidence_state(entries: dict, plan: dict | None) -> dict:
     if artifacts:
         state["source_artifacts"] = artifacts
     return state
-
-
-def annotate_source_result(content: str, *, source_ref: str, tool_name: str) -> str:
-    """Label a verified result without breaking JSON object consumers.
-
-    The caller must register the successful result in the trusted registry first.
-    The source reference is always server generated, never read from tool text.
-    """
-    try:
-        decoded = json.loads(content)
-    except (TypeError, ValueError):
-        decoded = None
-    if isinstance(decoded, dict):
-        decoded["source_ref"] = source_ref
-        return json.dumps(decoded, ensure_ascii=False)
-    return f"[Quelle {source_ref}: {tool_name}]\n" + content
 
 
 def _tool(name: str, description: str, fields: dict, required: list[str]) -> dict:
@@ -210,6 +194,8 @@ class EvidenceOperationsMixin(EvidenceSession):
                 source_items["enum"] = offered
 
     def begin_task(self) -> None:
+        from cli_agent.native.tool_results import clear_pending_tool_results
+        clear_pending_tool_results(self)
         self.plan = None
         super().begin_task()
         for source in self.tool_results.values():

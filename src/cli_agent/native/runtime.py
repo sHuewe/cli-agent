@@ -15,7 +15,7 @@ import uuid
 from typing import Any
 
 from pydantic import TypeAdapter
-from pydantic_ai import ModelRetry, RunContext, DeferredToolRequests, DeferredToolResults
+from pydantic_ai import ModelRetry, RunContext, DeferredToolRequests, DeferredToolResults, ToolFailed
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from cli_agent.native.factory import AgentFactory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
@@ -39,6 +39,7 @@ from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, sub
 from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
 from cli_agent.evidence.capability import EVIDENCE_TOOL_NAMES
 from cli_agent.native.evidence import evidence_capabilities
+from cli_agent.native.tool_results import deferred_tool_result
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
 from cli_agent.platform.telemetry import span, set_attribute
@@ -415,7 +416,7 @@ class ProductPhase:
                     self.state.tool_calls += 1
                 record_security_event(agent, "tool_rejected", outcome)
                 error = agent._append_tool_error(messages, call, name, reason)
-                self.results[call["id"]] = error["content"]
+                self.results[call["id"]] = deferred_tool_result(error, evidence) if phase in {"main", "sub"} else error["content"]
                 self.rejections.append((message, call, error))
             else:
                 self.accepted.append(call)
@@ -454,8 +455,15 @@ class ProductPhase:
                             await invoke_hosted_evidence(self, call)
                 for m in self.messages:
                     if m.get("role") == "tool" and m.get("tool_call_id"):
-                        self.results[m["tool_call_id"]] = m.get("content", "")
-            return self.results.get(call_id, "Tool did not return a result.")
+                        self.results[m["tool_call_id"]] = (
+                            deferred_tool_result(m, getattr(self.agent, "_evidence_state", None))
+                            if self.phase in {"main", "sub"}
+                            else m.get("content", "")
+                        )
+            if call_id in self.results:
+                return self.results[call_id]
+            error = "Tool did not return a result."
+            return ToolFailed(error) if self.phase in {"main", "sub"} else error
 
     async def resolve_deferred(self, ctx: RunContext, requests: DeferredToolRequests) -> DeferredToolResults:
         # All authorization, including arguments and per-call approval, remains
@@ -563,7 +571,7 @@ class ProductPhase:
                 tokens.update(self.native_tokens())
             return results
 
-        visible = messages_for_model(self.messages)
+        visible = self.messages if self.phase in {"main", "sub"} else messages_for_model(self.messages)
         from pydantic_ai.capabilities import AbstractCapability
         runner = self
 
@@ -574,7 +582,7 @@ class ProductPhase:
         output = await run_replacement(
             self.agent, self.phase, visible, deps=deps,
             request_limit=max(3, self.max_tool_calls + 8), tool_limit=self.max_tool_calls,
-            toolsets=[DeferredProductToolset(self)],
+            toolsets=[DeferredProductToolset(self)], trusted_tool_results=self.phase in {"main", "sub"},
             capabilities=[HandleDeferredToolCalls(resolve), ValidateProductOutput(),
                           *evidence_capabilities(self, override=True, deps=deps)],
         )
