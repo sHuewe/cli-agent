@@ -175,6 +175,7 @@ class UiConfig:
     stylesheets: tuple[str, ...] = ()
     buttons: UiButtonsConfig = field(default_factory=UiButtonsConfig)
     allow_system_prompt_override: bool = False
+    tools: dict[str, bool | str | dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -768,11 +769,41 @@ def _ui_button_group(
     )
 
 
+def _ui_tool_display_settings(values: Any) -> dict[str, bool | str | dict[str, str]]:
+    """Exact-name presentation overrides, independent of tool authorization."""
+    from cli_agent.interfaces.web_ui_locales import available_locales
+
+    if not isinstance(values, dict) or len(values) > 512:
+        raise ValueError("[ui.tools] must be a table of at most 512 tool display settings.")
+
+    def valid_text(value: Any, limit: int) -> bool:
+        return (isinstance(value, str) and 0 < len(value) <= limit
+                and value == value.strip()
+                and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+    result = {}
+    locales = set(available_locales()) if values else set()
+    for name, value in values.items():
+        if not valid_text(name, 256):
+            raise ValueError("ui.tools keys must be nonempty technical names of at most 256 characters without controls.")
+        if isinstance(value, bool) or valid_text(value, 120):
+            result[name] = value
+        elif (isinstance(value, dict) and value and set(value) <= locales
+              and all(valid_text(label, 120) for label in value.values())):
+            result[name] = dict(value)
+        else:
+            raise ValueError(
+                f"ui.tools.{name} must be a boolean, a nonempty label (max 120 characters, no controls), "
+                "or a table of such labels keyed by available UI locales."
+            )
+    return result
+
+
 def _ui_config(values: Any) -> UiConfig:
     """Parse presentation-only browser settings, with strict field validation."""
     if not isinstance(values, dict):
         raise ValueError("[ui] must be a table.")
-    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override"}:
+    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override", "tools"}:
         raise ValueError("[ui] contains unknown options.")
 
     title = values.get("title", "cli-agent")
@@ -863,6 +894,7 @@ def _ui_config(values: Any) -> UiConfig:
         icon=icon, default_language=default_language, template=template,
         theme=theme, stylesheets=tuple(stylesheets), buttons=button_config,
         allow_system_prompt_override=_bool_value(values, "allow_system_prompt_override", False, section="ui"),
+        tools=_ui_tool_display_settings(values.get("tools", {})),
     )
 
 

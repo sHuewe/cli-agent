@@ -360,8 +360,68 @@
     list.className = "tool-call-list";
     details.append(summary, list);
     chat.appendChild(details);
-    activeToolGroup = {summary, list, calls: new Map()};
+    activeToolGroup = {details, summary, list, calls: new Map(), rows: new Map(), visibleCount: 0};
     return activeToolGroup;
+  }
+
+  // Presentation settings only: never replace canonical event names or IDs.
+  // An exact configured entry wins over the shipped labels/default visibility.
+  let toolDisplaySettings = {};
+
+  function setToolDisplaySettings(settings) {
+    toolDisplaySettings = settings && typeof settings === "object" && !Array.isArray(settings)
+      ? settings : {};
+  }
+  const defaultHiddenTools = new Set(["final_result"]);
+
+  function toolDisplayRule(name) {
+    return Object.hasOwn(toolDisplaySettings, name) ? toolDisplaySettings[name] : undefined;
+  }
+
+  function toolDisplayName(name) {
+    const rule = toolDisplayRule(name);
+    if (typeof rule === "string") return rule;
+    const locale = document.documentElement?.lang || "en";
+    if (rule && typeof rule === "object" && Object.hasOwn(rule, locale)) {
+      return rule[locale];
+    }
+    const key = "toolNames." + name;
+    const label = t(key);
+    if (label !== key) return label;
+    const a2a = /^a2a__([a-z][a-z0-9_-]{0,39})__ask$/.exec(name);
+    if (a2a) return t("tools.a2aAsk", {agent: a2a[1]});
+    const skill = /^skill__([a-z0-9_]+?)__(.+)$/.exec(name);
+    if (skill) {
+      return t("tools.skillTool", {skill: skill[1], tool: skill[2]});
+    }
+    return name || t("tools.unknown");
+  }
+
+  function refreshToolNames(group) {
+    for (const name of group.querySelectorAll(".tool-call-name")) {
+      name.textContent = toolDisplayName(name.dataset.toolName || "");
+    }
+  }
+
+  function toolDisplayHidden(name) {
+    const rule = toolDisplayRule(name);
+    return rule === false || (rule === undefined && defaultHiddenTools.has(name));
+  }
+
+  function refreshToolGroup(group) {
+    group.details.hidden = group.visibleCount === 0;
+    group.summary.textContent = t("tools.group", {count: group.visibleCount});
+  }
+
+  // Keep hidden rows tracked by ID so later results cannot lose an artifact.
+  // Valid publication buttons are always visible, even for a hidden tool.
+  function showToolRowForArtifact(group, id) {
+    const row = group.rows.get(String(id || ""));
+    if (row?.hidden) {
+      row.hidden = false;
+      group.visibleCount++;
+      refreshToolGroup(group);
+    }
   }
 
   function toolStarted(event) {
@@ -372,18 +432,25 @@
     if (group.calls.has(id)) return;
     const row = document.createElement("div");
     row.className = "tool-call-row";
-    const name = document.createElement("code");
+    const name = document.createElement("span");
     name.className = "tool-call-name";
-    name.textContent = String(event.toolCallName || "Tool");
+    const technicalName = String(event.toolCallName || "");
+    name.dataset.toolName = technicalName;
+    name.textContent = toolDisplayName(technicalName);
+    // Keep the genuine name available without changing the LLM Context.
+    name.title = technicalName;
+    row.hidden = toolDisplayHidden(technicalName);
     const status = document.createElement("span");
     status.className = "tool-call-status";
     status.dataset.state = "running";
-    status.dataset.toolName = String(event.toolCallName || "");
+    status.dataset.toolName = technicalName;
     status.textContent = t("tools.running");
     row.append(name, status);
     group.list.appendChild(row);
     group.calls.set(id, status);
-    group.summary.textContent = t("tools.group", {count: group.calls.size});
+    group.rows.set(id, row);
+    if (!row.hidden) group.visibleCount++;
+    refreshToolGroup(group);
   }
 
   function setToolStatus(id, state) {
@@ -488,7 +555,10 @@
       });
       row.appendChild(button);
     }
-    if (published) setToolStatus(event.toolCallId, "success");
+    if (published) {
+      showToolRowForArtifact(activeToolGroup, event.toolCallId);
+      setToolStatus(event.toolCallId, "success");
+    }
     return published;
   }
 
@@ -1533,6 +1603,7 @@
       catch (_error) {}
       if (tokenDialog.open) tokenDialog.close();
       sessionId = response.session_id;
+      setToolDisplaySettings(response.tool_display);
       visionEnabled = response.vision_enabled === true;
       const evidenceButton = document.querySelector("#show-evidences");
       if (evidenceButton) evidenceButton.hidden =
@@ -1560,7 +1631,11 @@
         if (item.reason === "user_pause") {
           emit({type: "run_paused", id: item.id});
         } else {
-          toolStarted({toolCallId: item.toolCallId, toolCallName: item.message});
+          // Built-in approval interrupts carry the exact technical name
+          // within their existing human-readable message. Do not relabel
+          // the approval dialog itself or change the AG-UI wire format.
+          const approvedTool = /^Approval required for (.+)\.$/.exec(item.message || "");
+          toolStarted({toolCallId: item.toolCallId, toolCallName: approvedTool?.[1] || item.message});
           setToolStatus(item.toolCallId, "approval");
           emit({
             type: "approval_required", id: item.id,
@@ -1592,7 +1667,8 @@
       prompt.placeholder = spec.placeholder === "https://…" ? spec.placeholder : t(spec.placeholder);
     }
     for (const group of chat.querySelectorAll(".tool-call-group")) {
-      const count = group.querySelectorAll(".tool-call-row").length;
+      const count = group.querySelectorAll(".tool-call-row:not([hidden])").length;
+      refreshToolNames(group);
       const summary = group.querySelector("summary");
       if (summary) summary.textContent = t("tools.group", {count});
       for (const status of group.querySelectorAll(".tool-call-status")) {

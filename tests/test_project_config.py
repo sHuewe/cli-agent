@@ -778,3 +778,63 @@ def test_private_project_read_rejects_swapped_parent_symlink(tmp_path, monkeypat
     monkeypatch.setattr(project_config, "read_bounded_regular_file", swapped)
     with pytest.raises((OSError, ValueError)):
         project_config.read_project_system_prompt(workspace, "prompt.txt")
+
+
+def test_project_tool_display_settings_override_user_and_merge_locales(tmp_path):
+    user = tmp_path / "global.toml"
+    user.write_text(
+        '[ui.tools]\n'
+        'agent__add_evidence = false\n'
+        'os__read_file = "User reads"\n'
+        'data__calculate = "User calculation"\n'
+        'external__other = "Always inherited"\n'
+        'final_result = true\n'
+        '[ui.tools.external__search]\nde = "Suche"\nen = "Search"\n',
+        encoding="utf-8",
+    )
+    _project(tmp_path,
+        '[ui.tools]\n'
+        'agent__add_evidence = true\n'
+        'os__read_file = "Project reads"\n'
+        'data__calculate = false\n'
+        'final_result = false\n'
+        '[ui.tools.external__search]\nde = "Recherche"\n'
+        '[ui.tools.external__new]\nen = "New tool"\n',
+    )
+    config = load_config(user, workspace=tmp_path)
+    assert config.ui.tools == {
+        "agent__add_evidence": True,
+        "os__read_file": "Project reads",
+        "data__calculate": False,
+        "external__other": "Always inherited",
+        "final_result": False,
+        "external__search": {"de": "Recherche", "en": "Search"},
+        "external__new": {"en": "New tool"},
+    }
+    assert load_config(user).ui.tools["agent__add_evidence"] is False
+    assert "vector__knowledge_search" not in config.ui.tools  # shipped default, not a config option
+
+
+@pytest.mark.parametrize("definition", [
+    '[ui]\ntools = false',
+    '[ui.tools]\n"" = true',
+    '[ui.tools]\n" name " = true',
+    '[ui.tools]\nread = 1',
+    '[ui.tools]\nread = ""',
+    '[ui.tools]\nread = " padded "',
+    '[ui.tools]\nread = "unsafe\\nlabel"',
+    '[ui.tools]\nread = [' + '"x"' + ']',
+    '[ui.tools]\nread = {}',
+    '[ui.tools.read]\nunknown = "Label"',
+    '[ui.tools.read]\nde = false',
+    '[ui.tools.read]\nen = ""',
+    '[ui.tools]\nread = "' + "x" * 121 + '"',
+])
+@pytest.mark.parametrize("project", [True, False])
+def test_invalid_tool_display_settings_rejected(tmp_path, definition, project):
+    user = tmp_path / "global.toml"
+    user.write_text("" if project else definition, encoding="utf-8")
+    if project:
+        _project(tmp_path, definition)
+    with pytest.raises(ValueError, match=r"ui\.tools"):
+        load_config(user, workspace=tmp_path)

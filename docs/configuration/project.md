@@ -100,6 +100,7 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `ui.buttons.commands.disable` | boolean or table; `true` | Overrides the user value. Visibility of disable command; no permission change. |
 | `ui.buttons.<button>.visible` | boolean; `true` | Merged independently of label, including across boolean/table representations. |
 | `ui.buttons.<button>.label` | string; unset | Merged independently of visibility. |
+| `ui.tools."<technical_tool_name>"` | boolean, string or locale-label table; unset | Overrides the user entry per tool; locale tables merge by language. No change to LLM Context, tool permissions or approval behavior. [Examples](../interfaces/web-ui/README.md#tool-call-display-in-the-chat). |
 
 ## MCP servers
 
