@@ -65,6 +65,16 @@ class BrowserAgent:
                  "messages": [{"role": "assistant", "content": "{}"}],
                  "processing_result": {"status": "supported"}}]
 
+    def working_tools_snapshot(self):
+        return [{"type": "function", "function": {"name": "agent__activate_skill",
+                "description": "Activate a skill", "parameters": {"type": "object"}}}]
+
+    def current_tools_snapshot(self):
+        return self.working_tools_snapshot() + [
+            {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+            for name, enabled in self.enabled_tools.items() if enabled
+        ]
+
     def tool_states_snapshot(self):
         return [{"name": k, "enabled": v} for k, v in self.enabled_tools.items()]
 
@@ -159,6 +169,9 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
         uri = f"/sessions/{session.id}"
         working = (await client.get(uri + "/working-context", headers=headers)).json()
         assert working["messages"][0]["content"] == "hello"
+        assert working["working_tools"] == agents[0].working_tools_snapshot()
+        assert working["current_tools"] == agents[0].current_tools_snapshot()
+        assert {tool["name"] for tool in working["tools"]} == {"os__read_file"}
         assert working["knowledge_runs"][0]["status"] == "failed"
         assert working["knowledge_runs"][0]["messages"][0]["content"] == "knowledge input"
         assert working["cleanup_runs"][0]["id"] == "cleanup-1"
@@ -173,6 +186,15 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
             headers={**headers, "Origin": ui["origin"]})).status_code == 200
         assert agents[0].context_enabled == {"file:0": False, "web:0": False}
         assert agents[0].enabled_tools["os__read_file"] is False
+        updated = (await client.get(uri + "/working-context", headers=headers)).json()
+        assert updated["working_tools"] == working["working_tools"]
+        assert updated["current_tools"] == working["working_tools"]
+        assert updated["tools"] == [{"name": "os__read_file", "enabled": False}]
+        # A visible but non-toggleable built-in must not acquire a new control
+        # endpoint merely because it appears in the diagnostic response.
+        assert (await client.patch(uri + "/context",
+            json={"tools": {"agent__activate_skill": False}},
+            headers={**headers, "Origin": ui["origin"]})).status_code == 400
         assert (await client.post(uri + "/reset", json={},
             headers={**headers, "Origin": "http://evil.example"})).status_code == 403
         assert (await client.post(uri + "/reset", json={},
@@ -1581,8 +1603,11 @@ def test_tool_display_actual_i18n_defaults_force_show_and_language_switch():
     view = API_APP_JS.split("  function toolGroup() {", 1)[1].split(
         "  function setBusy(value) {", 1
     )[0]
-    context_tools = API_APP_JS.split("  function renderTools(tools) {", 1)[1].split(
+    context_tools = API_APP_JS.split("  function appendToolDefinition(container, definition) {", 1)[1].split(
         "  function renderContexts(contexts, okf) {", 1
+    )[0]
+    selection = API_APP_JS.split("  function renderSelectedWorkingMessages() {", 1)[1].split(
+        '  contextRunSelect.addEventListener("change",', 1
     )[0]
     catalogs = json.dumps({lang: get_locale(lang) for lang in ("en", "de")}, ensure_ascii=False)
     script = "const catalogs = " + catalogs + ";\n" + r'''
@@ -1608,6 +1633,12 @@ const document = {
 };
 const chat = new Element("chat");
 const workingToolsList = new Element("tools");
+const runToolsList = new Element("run-tools");
+const contextRunSelect = {value: "main"};
+const workingMessagesJson = {textContent: ""};
+const contextRestoredNote = {hidden: false};
+const cleanupProcessingResult = {classList: {toggle() {}}, textContent: ""};
+let currentContextPayload;
 const sent = [];
 const socket = {send: value => sent.push(JSON.parse(value))};
 function stateToggleButton(name, enabled, callback) {
@@ -1619,7 +1650,7 @@ let activeToolGroup = null;
 const t = (key, values = {}) =>
   (catalogs[document.documentElement.lang][key] || catalogs.en[key] || key)
     .replace(/\{(\w+)\}/g, (match, name) => values[name] ?? match);
-''' + '  function toolGroup() {' + view + "  function renderTools(tools) {" + context_tools + r'''
+''' + '  function toolGroup() {' + view + "  function appendToolDefinition(container, definition) {" + context_tools + "  function renderSelectedWorkingMessages() {" + selection + r'''
 setToolDisplaySettings({
   final_result: true, external__search: {de: "Recherche", en: "Research"},
   external__fixed: "<img onerror=alert(1)>",
@@ -1678,6 +1709,46 @@ assert.equal(workingToolsList.children[1].children[0].textContent, "external__se
 assert.equal(workingToolsList.children[1].children[1].textContent, "Original search description");
 workingToolsList.children[0].children[2].click();
 assert.deepEqual(sent[0], {type: "tool_toggle", name: "os__write_file", enabled: false});
+// Actual definitions from each phase are displayed without presentation filters.
+const rawTool = name => ({type: "function", function: {name, description: "Unchanged",
+  parameters: {type: "object", properties: {query: {type: "string"}}}}});
+const main = rawTool("os__write_file"); // explicitly hidden in the chat above
+const skill = rawTool("agent__activate_skill");
+const evidence = rawTool("agent__add_evidence");
+currentContextPayload = {messages: [{role: "system", content: "main"}], working_tools: [main, skill],
+  planning_run: {id: "planning", status: "completed", messages: [], tools: [skill]},
+  sub_runs: [{id: "sub-1", messages: [], tools: [evidence]}],
+  knowledge_runs: [{id: "knowledge-1", messages: [], tools: [rawTool("okf__knowledge_read")]}],
+  evidence_validation_runs: [{id: "validation-1", messages: []}],
+  cleanup_runs: [{id: "cleanup-1", messages: []}]};
+for (const [run, expected] of [["main", [main, skill]], ["planning", [skill]],
+  ["sub-1", [evidence]], ["knowledge-1", currentContextPayload.knowledge_runs[0].tools]]) {
+  contextRunSelect.value = run;
+  renderSelectedWorkingMessages();
+  assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent),
+    expected.map(tool => tool.function.name));
+  for (const [index, row] of runToolsList.children.entries()) {
+    assert.deepEqual(JSON.parse(row.children[1].children[0].children[1].textContent), expected[index]);
+    assert.equal(row.children.length, 2); // historical tools are read-only
+  }
+}
+for (const run of ["validation-1", "cleanup-1"]) {
+  contextRunSelect.value = run;
+  renderSelectedWorkingMessages();
+  assert.equal(runToolsList.children[0].textContent, t("context.noTools"));
+}
+contextRunSelect.value = "main";
+currentContextPayload.restored_preview = true;
+renderSelectedWorkingMessages();
+assert.equal(runToolsList.children[0].textContent, t("context.noModelRequest"));
+// Current catalog: built-ins shown without a toggle; disabled MCP tool retained.
+renderTools(currentToolRows([{name: main.function.name, enabled: false}], [skill]));
+assert.deepEqual(workingToolsList.children.map(row => row.children[0].textContent),
+  [skill.function.name, main.function.name]);
+assert.equal(workingToolsList.children[0].children[2].textContent, t("context.toolReadOnly"));
+assert.equal(workingToolsList.children[1].children[1].children[0].textContent, t("context.notOffered"));
+workingToolsList.children[1].children[2].click();
+assert.deepEqual(sent[1], {type: "tool_toggle", name: main.function.name, enabled: true});
 console.log("ok");
 '''
     # Both complete locale catalogs and the extracted UI code can exceed

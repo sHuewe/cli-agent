@@ -208,6 +208,8 @@ class ConversationMixin:
             artifacts.cleanup()
 
         getattr(self, "_sub_runs", []).clear()
+        self._last_working_messages = []
+        self._last_working_tools = []
         clear_knowledge_contexts(self)
         clear_planning_context(self)
         self._knowledge_reentry_calls = 0
@@ -262,9 +264,7 @@ class ConversationMixin:
         tools = self._model_tools()
         if getattr(self, "_agui_frontend_tools", None):
             tools = [*tools, *self._agui_frontend_tools.values()]
-        # Keep the exact tool definitions used for the current/last main-loop
-        # request available for local diagnostics such as the Web UI.
-        self._last_working_tools = tools
+        # Native model requests record the actual, policy-filtered definitions.
         routes = self._tool_routes
         enabled_server_names = set(self._active_servers)
         main_run_state = ModelLoopRunState()
@@ -419,7 +419,6 @@ class ConversationMixin:
         if getattr(self, "_agui_frontend_tools", None):
             tools = [*tools, *self._agui_frontend_tools.values()]
         self._last_working_messages = messages
-        self._last_working_tools = tools
         from cli_agent.interfaces.ag_ui_frontend_tools import FrontendToolHandoff
         try:
             answer = await self._run_model_loop(
@@ -510,6 +509,10 @@ class ConversationMixin:
         """Return the exact tool definitions used by the latest/current main loop."""
 
         return copy.deepcopy(getattr(self, "_last_working_tools", []))
+
+    def current_tools_snapshot(self) -> list[dict[str, Any]]:
+        """Preview the idle coordinator tool catalog under current session policy."""
+        return copy.deepcopy(self._model_tools())
 
     def _reference_context_payload(self, *, knowledge: str | None) -> dict[str, Any]:
         payload: dict[str, Any] = {}

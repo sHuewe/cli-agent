@@ -201,6 +201,10 @@
     const knowledgeRun = (currentContextPayload.knowledge_runs || []).find(item => item.id === selected);
     const planningRun = selected === "planning" ? currentContextPayload.planning_run : null;
     const run = planningRun || knowledgeRun || validationRun || cleanupRun || subRun;
+    renderRunTools(run ? (run.tools || []) : (
+      currentContextPayload.restored_preview || !currentContextPayload.messages?.length
+        ? null : currentContextPayload.working_tools
+    ));
     workingMessagesJson.textContent = JSON.stringify(knowledgeRun ? {
       messages: knowledgeRun.messages,
       tools: knowledgeRun.tools,
@@ -270,6 +274,19 @@
   }
   contextRunSelect.addEventListener("change", renderSelectedWorkingMessages);
   const workingToolsList = document.getElementById("working-tools-list");
+  // Older custom templates might only contain the session settings list.
+  let runToolsList = document.getElementById("run-tools-list");
+  if (!runToolsList) {
+    runToolsList = document.createElement("div");
+    runToolsList.className = "state-list";
+    const runHeading = document.createElement("h3");
+    runHeading.dataset.i18n = "context.runTools";
+    runHeading.textContent = t("context.runTools");
+    const sessionHeading = document.createElement("h3");
+    sessionHeading.dataset.i18n = "context.sessionTools";
+    sessionHeading.textContent = t("context.sessionTools");
+    workingToolsList.before(runHeading, runToolsList, sessionHeading);
+  }
   const workingContextsList = document.getElementById("working-contexts-list");
   const okfState = document.getElementById("okf-state");
   const refreshWorkingContext = document.getElementById("refresh-working-context");
@@ -675,6 +692,58 @@
     return button;
   }
 
+  function appendToolDefinition(container, definition) {
+    const details = document.createElement("details");
+    details.className = "tool-definition";
+    const summary = document.createElement("summary");
+    summary.textContent = t("context.toolDefinition");
+    const pre = document.createElement("pre");
+    pre.textContent = JSON.stringify(definition, null, 2);
+    details.append(summary, pre);
+    container.append(details);
+  }
+
+  function renderRunTools(definitions) {
+    runToolsList.replaceChildren();
+    if (!Array.isArray(definitions) || !definitions.length) {
+      const empty = document.createElement("div");
+      empty.className = "meta";
+      empty.textContent = t(Array.isArray(definitions) ? "context.noTools" : "context.noModelRequest");
+      runToolsList.appendChild(empty);
+      return;
+    }
+    for (const definition of definitions) {
+      const row = document.createElement("div");
+      row.className = "state-row";
+      const name = document.createElement("div");
+      name.className = "state-name";
+      name.textContent = String(definition.function?.name || definition.name || definition.type || "");
+      const description = document.createElement("div");
+      description.className = "state-description";
+      description.textContent = String(definition.function?.description || definition.description || "");
+      appendToolDefinition(description, definition);
+      row.append(name, description);
+      runToolsList.appendChild(row);
+    }
+  }
+
+  function currentToolRows(states, definitions) {
+    if (!Array.isArray(definitions)) return states;
+    const byName = new Map(states.map(tool => [tool.name, tool]));
+    const rows = [];
+    for (const definition of definitions) {
+      const name = definition.function?.name;
+      if (!name) continue;
+      const state = byName.get(name);
+      byName.delete(name);
+      rows.push({...state, name, description: definition.function.description,
+        definition, controllable: Boolean(state), enabled: state ? state.enabled : true});
+    }
+    // Retain unavailable/disabled session controls so they can be re-enabled.
+    for (const state of byName.values()) rows.push({...state, notOffered: true});
+    return rows;
+  }
+
   function renderTools(tools) {
     workingToolsList.replaceChildren();
     if (!tools.length) {
@@ -693,6 +762,21 @@
       const description = document.createElement("div");
       description.className = "state-description";
       description.textContent = String(tool.description || "");
+      if (tool.definition) appendToolDefinition(description, tool.definition);
+      if (tool.notOffered) {
+        const status = document.createElement("div");
+        status.className = "meta";
+        status.textContent = t("context.notOffered");
+        description.append(status);
+      }
+      if (tool.controllable === false) {
+        const status = document.createElement("div");
+        status.className = "meta";
+        status.textContent = t("context.toolReadOnly");
+        row.append(name, description, status);
+        workingToolsList.appendChild(row);
+        continue;
+      }
       const serverEnabled = tool.server_enabled !== false;
       const enabled = Boolean(tool.enabled);
       const button = stateToggleButton(
@@ -1325,7 +1409,13 @@
         ? latestPreparation.id : previous;
       contextRunSelect.value = [...contextRunSelect.options].some(o => o.value === preferred) ? preferred : "main";
       renderSelectedWorkingMessages();
-      renderTools(tools);
+      const sessionToolsNote = document.getElementById("session-tools-note");
+      if (sessionToolsNote) {
+        const key = Array.isArray(payload.current_tools) ? "context.sessionToolsNote" : "context.sessionToolsUnavailable";
+        sessionToolsNote.dataset.i18n = key;
+        sessionToolsNote.textContent = t(key);
+      }
+      renderTools(currentToolRows(tools, payload.current_tools));
       renderContexts(contexts, payload.okf || {});
       return;
     }

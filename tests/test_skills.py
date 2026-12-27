@@ -146,7 +146,11 @@ async def test_no_mcp_dynamic_skill_tools(tmp_path):
     model = Model()
     agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,), config={"development": {"club": "fixture-config"}}))
     async with agent:
+        assert not agent.tool_states_snapshot()  # no MCP/A2A
+        assert ACTIVATE_SKILL in names(agent.current_tools_snapshot())
         assert await agent.ask("Develop software") == "Finished"
+        assert agent.working_tools_snapshot() == model.seen[2][1]
+        assert READ_SKILL_RESOURCE in names(agent.current_tools_snapshot())
         assert {ACTIVATE_SKILL, "agent__start_sub_run", "agent__add_evidence"} <= names(model.seen[0][1])
         assert READ_SKILL_RESOURCE not in names(model.seen[0][1])
         assert {ACTIVATE_SKILL, READ_SKILL_RESOURCE} <= names(model.seen[1][1])

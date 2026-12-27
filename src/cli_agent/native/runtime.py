@@ -237,8 +237,6 @@ class ProductPhase:
         if enabled is not None:
             offered = [t for t in offered if t["function"]["name"] not in EVIDENCE_TOOL_NAMES
                        or enabled(t["function"]["name"])]
-        if phase == "main":
-            agent._last_working_tools = offered
         return offered
 
     async def pause_before_main_request(self):
@@ -296,8 +294,15 @@ class ProductPhase:
             await self.pause_before_main_request()
             await self.prepare_main_prompt()
             projected = messages_for_model(messages)
+        # Capture the actual definitions at the model boundary, not the
+        # candidate catalog (get_tools may also be called for policy checks).
         if phase == "main":
             agent._last_working_tools = copy.deepcopy(tools)
+        elif phase == "sub":
+            for run in reversed(getattr(agent, "_sub_runs", [])):
+                if run["messages"] is messages:
+                    run["tools"] = copy.deepcopy(tools)
+                    break
         if phase == "knowledge" and self.knowledge_state is not None:
             k = self.knowledge_state
             if k.use_navigation_refs and k.rejected_navigation and not self.selection_only:

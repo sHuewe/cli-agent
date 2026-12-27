@@ -178,6 +178,24 @@ A hidden tool row with a valid published artifact is made visible so its
 authenticated download button remains accessible. The group count includes
 only visible rows. No raw tool arguments or results are added to the chat.
 
+### Inspecting LLM tools
+
+The **LLM Context → Tools** tab lists the raw tool names, descriptions and full
+JSON definitions from the latest model request of the selected agent run (main,
+planning, Knowledge or sub-run). Evidence validation and cleanup run without
+function tools. The list is diagnostic: tool label/hiding overrides in the main
+chat do not apply, and historical tool definitions cannot be changed.
+
+Below it, **Current session tools** previews the main agent's available tools
+while idle, including built-in capabilities and active skill tools. The
+session's existing MCP/A2A toggles remain available here, including disabled
+tools that are not currently offered. Other tools are read-only in this view.
+During a run the session preview is omitted because a sub-run may temporarily
+own a different skill/evidence state; select the relevant run to inspect its
+actual model request. Changes to session settings affect future model requests,
+not the recorded definitions from a previous request. Restored sessions have
+no historical tool snapshot until a new model request is made.
+
 ### Themes and additional stylesheets
 
 The built-in UI provides two complete color themes, selected via the workspace's

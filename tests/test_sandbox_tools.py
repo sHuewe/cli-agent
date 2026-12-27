@@ -399,6 +399,8 @@ async def test_delegated_skill_sandbox_outcome_becomes_evidence(tmp_path, exit_c
     async with agent:
         result = await execute_sub_run(agent, {"task": "Create a document and verify its execution outcome", "skills": ["pdf"]})
         assert result["evidence_ids"] == ["document-result"]
+        assert agent.sub_run_snapshots()[-1]["tools"] == model.seen[-1][1]
+        assert not agent.working_tools_snapshot()  # standalone sub-run did not overwrite main diagnostics
         assert agent._skills is parent_manager and agent._sandbox_tools is parent_sandbox
         assert agent._evidence_state is parent_state and not hasattr(agent, "_sub_run_artifact_refs")
         assert set(agent._skills.active) == {"pdf", "other"}
@@ -414,6 +416,38 @@ async def test_delegated_skill_sandbox_outcome_becomes_evidence(tmp_path, exit_c
             assert not parent_state.model_snapshot().get("source_artifacts")
         else:
             assert not source_artifacts
+
+
+@pytest.mark.asyncio
+async def test_sub_run_tool_snapshot_tracks_latest_request_after_soft_limit(tmp_path, monkeypatch):
+    from cli_agent.runtime.skills import READ_SKILL_RESOURCE
+    from cli_agent.state.sub_runs import execute_sub_run
+
+    monkeypatch.setattr("cli_agent.native.runtime.SUB_RUN_SOFT_TOOL_LIMIT", 1)
+    root, _, workspace = fixture_skill(tmp_path)
+
+    class ChildModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((messages, tools))
+            # Even during the request the viewer must show the exact current
+            # child catalog, not its initial catalog or the coordinator's.
+            assert agent.sub_run_snapshots()[-1]["tools"] == tools
+            if len(self.seen) == 1:
+                assert READ_SKILL_RESOURCE in tool_names(tools)
+                return tool_call(READ_SKILL_RESOURCE, {"skill": "pdf", "path": "SKILL.md"}, "read-child")
+            assert tool_names(tools) == {"agent__add_evidence"}
+            return {"role": "assistant", "content": json.dumps({
+                "status": "partial", "summary": "Read instructions", "evidence_ids": [],
+                "confidence": "high", "uncertainties": [],
+            })}
+
+    model = ChildModel()
+    agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)), initial_skills=("pdf",))
+    async with agent:
+        await execute_sub_run(agent, {"task": "Read the installed skill instructions", "skills": ["pdf"]})
+        assert len(model.seen) == 2
+        assert agent.sub_run_snapshots()[-1]["tools"] == model.seen[-1][1]
+        assert READ_SKILL_RESOURCE in tool_names(agent.current_tools_snapshot())
 
 
 @pytest.mark.asyncio
