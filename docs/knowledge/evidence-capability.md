@@ -60,6 +60,14 @@ or knowledge repositories.
   additional material explicitly if it is not in the tool return.
 - Stored findings receive immutable E aliases for their versions. The
   registry resolves these aliases rather than trusting IDs in result text.
+- Hosts can call `session.get_source_snapshot(ref)` to inspect a registered
+  S/C/E reference without invoking a tool or making a model request. The
+  returned dictionary contains `ref`, `kind`, `type`, `label` and the stored
+  textual `content` (or `None` if the reference is known but its payload was
+  not retained). Unknown or ambiguous references raise `KeyError`. The
+  lookup never substitutes a newer evidence revision or retrieves binary
+  attachments. The host must authorize the reader, select the correct session
+  and bound any remote response; the capability has no UI or planning knowledge.
 - The capability contributes the three tools `agent__add_evidence`,
   `agent__update_evidence`, and `agent__remove_evidence`. No `plan_step_id`
   or plan tool is present. It displays the latest state before model requests.

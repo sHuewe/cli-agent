@@ -576,6 +576,21 @@ def test_chroma_search_summaries_render_only_from_standard_agui_tool_results():
     assert "summary.innerHTML" not in script
 
 
+def test_evidence_tab_is_integrated_and_configurable() -> None:
+    from cli_agent.settings.config import UiButtonsConfig, UiConfig
+
+    default = web_ui.render_index_html()
+    assert 'id="show-evidences"' not in default
+    assert 'id="evidences-dialog"' not in default
+    assert 'id="context-tab-evidences" data-configured="true"' in default
+    start = default.index('id="working-context-dialog"')
+    assert start < default.index('id="context-panel-evidences"') < default.index('</dialog>', start)
+    custom = web_ui.render_index_html(UiConfig(buttons=UiButtonsConfig(
+        show_evidences=False, labels={"show_evidences": "Sources & findings"})))
+    assert 'id="context-tab-evidences" data-configured="false"' in custom
+    assert 'Sources &amp; findings' in custom
+
+
 def test_configured_ui_title_and_controls_are_rendered_safely() -> None:
     from cli_agent.settings.config import UiButtonsConfig, UiCommandButtonsConfig, UiConfig
 

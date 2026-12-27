@@ -1455,6 +1455,15 @@ async def test_ui_evidence_crud_live_reads_busy_write_guard_and_lease(tmp_path):
             data = (await client.get(url, headers=headers)).json()
             assert data["editable"] and data["evidences"][0]["validation_status"] == "supported"
             assert "RAW-PRIVATE-RESULT" not in str(data)
+            assert (await client.get(url + "?source_ref=S1", headers=other)).status_code == 403
+            assert (await client.get(url + "?source_ref=S1", headers={"Authorization": "Bearer " + service.token})).status_code == 403
+            source = await client.get(url + "?source_ref=S1", headers=headers)
+            assert source.status_code == 200 and source.headers["cache-control"] == "no-store"
+            assert source.json()["content"] == "RAW-PRIVATE-RESULT"
+            assert source.json()["available"] is True
+            assert (await client.get(url + "?source_ref=S999", headers=headers)).status_code == 404
+            assert (await client.get(url + "?source_ref=S1&offset=-1", headers=headers)).status_code == 400
+            assert (await client.get(url + "?offset=1", headers=headers)).status_code == 400
             # A committed finding appears even while a run is in progress.
             first._busy = True
             try:
@@ -1464,10 +1473,30 @@ async def test_ui_evidence_crud_live_reads_busy_write_guard_and_lease(tmp_path):
                 assert not live["editable"]
                 assert {e["id"] for e in live["evidences"]} == {"validated", "live"}
                 first.agent._coordinator_evidence_state = state
-                first.agent._evidence_state = ProductEvidenceSession()
+                child = ProductEvidenceSession()
+                first.agent._evidence_state = child
+                page_text = "😀" * 65_536 + "child-only"
+                child.register_result("child", tool_name="sensor", content=page_text)
+                child.register_result("missing", tool_name="sensor")
+                child.add_evidence({"id": "child-only", "type": "observation", "statement": "Child", "source_refs": ["S1", "S2"]})
+                first.agent._sub_runs = [{"id": "sub-private", "status": "running", "evidence_state": child}]
                 try:
                     delegated = (await client.get(url, headers=headers)).json()
-                    assert delegated == live
+                    assert delegated == {**live, "sub_runs": ["sub-private"]}
+                    child_url = url + "?run_id=sub-private"
+                    local = (await client.get(child_url, headers=headers)).json()
+                    assert not local["editable"] and [e["id"] for e in local["evidences"]] == ["child-only"]
+                    assert "child-only" not in str(delegated)
+                    assert "😀" not in str(local)
+                    page = (await client.get(child_url + "&source_ref=S1", headers=headers)).json()
+                    assert page["content"] == page_text[:65_536] and page["next_offset"] == 65_536
+                    tail = (await client.get(child_url + "&source_ref=S1&offset=65536", headers=headers)).json()
+                    assert tail["content"] == "child-only" and tail["next_offset"] is None and tail["previous_offset"] == 0
+                    assert not (await client.get(child_url + "&source_ref=S2", headers=headers)).json()["available"]
+                    assert (await client.get(url + "?run_id=sub-unknown&source_ref=S1", headers=headers)).status_code == 404
+                    assert (await client.get(url + "?source_ref=S1", headers=headers)).json()["content"] == "RAW-PRIVATE-RESULT"
+                    assert (await client.get(child_url + "&source_ref=S1", headers=other)).status_code == 403
+                    assert (await client.patch(child_url, headers=headers, json=edit)).status_code == 400
                 finally:
                     first.agent._evidence_state = state
                     del first.agent._coordinator_evidence_state
@@ -1475,6 +1504,14 @@ async def test_ui_evidence_crud_live_reads_busy_write_guard_and_lease(tmp_path):
                     assert (await client.request(method, url, headers=headers, json=body)).status_code == 409
             finally:
                 first._busy = False
+            first.agent._sub_runs[0]["status"] = "completed"
+            finished = (await client.get(url + "?run_id=sub-private", headers=headers)).json()
+            assert not finished["editable"] and finished["evidences"][0]["id"] == "child-only"
+            assert (await client.patch(url + "?run_id=sub-private", headers=headers, json=new)).status_code == 400
+            state.sync_evidence_sources()
+            original_ref = state.evidence_source_refs["validated"]
+            original_snapshot = (await client.get(url + "?source_ref=" + original_ref, headers=headers)).json()["content"]
+            assert "Original" in original_snapshot
             # A pending approval/frontend response is not a manual-pause write window.
             first._pending_interrupt = {"id": "approval"}
             try:
@@ -1489,6 +1526,7 @@ async def test_ui_evidence_crud_live_reads_busy_write_guard_and_lease(tmp_path):
             assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
             assert state.evidences["validated"]["validation_status"] == "user_provided"
             assert state.evidences["validated"]["statement"] == edit["statement"]
+            assert (await client.get(url + "?source_ref=" + original_ref, headers=headers)).json()["content"] == original_snapshot
             assert (await client.post(url, headers=headers, json=new)).status_code == 200
             assert (await client.post(url, headers=headers, json=new)).status_code == 400
             assert not second.agent._evidence_state.evidences
@@ -1521,17 +1559,17 @@ const assert = require("node:assert/strict");
 class Element {
   constructor(tag) {
     this.tag = tag; this.children = []; this.events = {}; this.hidden = true;
-    this.value = ""; this.textContent = ""; this.open = false;
+    this.value = ""; this.textContent = ""; this.open = false; this.dataset = {};
+    this.classList = {contains: () => false};
   }
   addEventListener(type, cb) { this.events[type] = cb; }
   append(...children) { this.children.push(...children); }
   replaceChildren() { this.children = []; }
-  querySelectorAll(tag) { return this.children.flatMap(x =>
-    [ ...(x.tag === tag ? [x] : []), ...x.querySelectorAll(tag) ]); }
+  querySelectorAll(selector) { return this.children.flatMap(x =>
+    [ ...(selector === "button[data-evidence-mutation]" && x.dataset.evidenceMutation ? [x] : []), ...x.querySelectorAll(selector) ]); }
   querySelector(selector) { return element(selector); }
-  showModal() { this.open = true; }
-  close() { this.open = false; this.events.close(); }
   focus() {}
+  scrollIntoView() {}
   set innerHTML(_) { throw Error("unsafe rendering"); }
 }
 const elements = new Map();
@@ -1540,6 +1578,13 @@ function element(selector) {
   return elements.get(selector);
 }
 const document = {querySelector: element, createElement: tag => new Element(tag)};
+const contextPanelEvidences = new Element("panel");
+const contextTabEvidences = {hidden: false};
+const contextRunSelect = {value: "main", options: [{value: "main"}, {value: "sub-1"}]};
+const workingContextDialog = new Element("dialog");
+let refreshEvidencePanel = () => {};
+let refreshes = 0;
+function requestWorkingContext() { refreshes++; }
 let callback;
 const window = {setInterval: cb => (callback = cb, 13), clearInterval: id => {
   assert.equal(id, 13); callback = null;
@@ -1551,37 +1596,59 @@ let sessionId = "owner";
 const calls = [];
 const record = {id: "finding", type: "observation", statement: "<img onerror=alert(1)>",
   validation_status: "supported", sources: [{ref: "S1", type: "read", label: ""}]};
-let snapshot = {enabled: true, editable: false, evidences: [record], sources: record.sources};
-async function api(path, method, body) {
-  assert.equal(path, "/ui/sessions/owner/evidences");
-  calls.push({method, body});
+let snapshot = {enabled: true, editable: false, evidences: [record], sources: record.sources, sub_runs: ["sub-1"]};
+const content = "<script>alert(1)</script>";
+async function api(path, method = "GET", body) {
+  assert.ok(path.startsWith("/ui/sessions/owner/evidences"));
+  calls.push({path, method, body});
+  if (path.includes("source_ref=")) return {json: async () => ({ref: "S1", type: "read", available: true,
+    content, offset: 0, total_chars: content.length, previous_offset: null, next_offset: null})};
+  if (path.includes("run_id=sub-1")) return {json: async () => ({...snapshot, editable: false, evidences: [{...record, id: "child"}]})};
   return {json: async () => snapshot};
 }
 ''' + "function initializeEvidenceDialog() {" + view + r'''
 initializeEvidenceDialog();
 const tick = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
-  element("#show-evidences").events.click();
+  workingContextDialog.open = true;
+  refreshEvidencePanel();
   await tick();
   const list = element("#evidence-list");
   assert.equal(list.children[0].children[2].textContent, record.statement);
   assert.equal(element("#evidence-add").disabled, true);
-  assert.ok(list.querySelectorAll("button").every(x => x.disabled));
+  assert.ok(list.querySelectorAll("button[data-evidence-mutation]").every(x => x.disabled));
+  list.children[0].children[3].children[0].events.click();
+  await tick();
+  assert.equal(element("#evidence-source-content").textContent, content);
+  assert.ok(calls.at(-1).path.includes("run_id=main&source_ref=S1"));
   snapshot = {...snapshot, evidences: [record, {...record, id: "live"}]};
   callback(); await tick();
   assert.equal(list.children.length, 2);
   pausedInterruptId = "pause-id"; snapshot = {...snapshot, editable: true};
   callback(); await tick();
   assert.equal(element("#evidence-add").disabled, false);
-  list.querySelectorAll("button")[0].events.click();
+  list.querySelectorAll("button[data-evidence-mutation]")[0].events.click();
   assert.equal(element("#evidence-id").disabled, true);
   assert.equal(element("#evidence-refs").value, "S1");
   element("#evidence-statement").value = "Corrected";
   element("#evidence-editor").events.submit({preventDefault() {}});
   await tick();
-  assert.deepEqual(calls.at(-1), {method: "PATCH", body: {id: "finding", type: "observation", statement: "Corrected", source_refs: ["S1"]}});
+  assert.deepEqual(calls.at(-1), {path: "/ui/sessions/owner/evidences", method: "PATCH", body: {id: "finding", type: "observation", statement: "Corrected", source_refs: ["S1"]}});
   assert.equal(element("#evidence-editor").hidden, true);
-  element("#evidence-close").events.click();
+  contextRunSelect.value = "sub-1";
+  refreshEvidencePanel(); await tick();
+  assert.equal(list.children[0].children[0].textContent, "child");
+  assert.equal(element("#evidence-add").hidden, true);
+  assert.equal(list.querySelectorAll("button[data-evidence-mutation]").length, 0);
+  list.children[0].children[3].children[0].events.click(); await tick();
+  assert.ok(calls.at(-1).path.includes("run_id=sub-1&source_ref=S1"));
+  contextRunSelect.value = "planning";
+  refreshEvidencePanel(); await tick();
+  assert.equal(list.children.length, 0);
+  assert.equal(element("#evidence-source-detail").hidden, true);
+  assert.equal(element("#evidence-status").textContent, "evidence.noRunState");
+  workingContextDialog.open = false;
+  workingContextDialog.events.close();
   assert.equal(callback, null);
 })().catch(error => {console.error(error); process.exitCode = 1;});
 '''

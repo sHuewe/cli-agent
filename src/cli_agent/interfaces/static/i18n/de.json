@@ -1,5 +1,11 @@
 {
   "evidence.open": "Evidences",
+  "evidence.noRunState": "Dieser Agentenlauf besitzt keinen eigenen Evidence-State.",
+  "evidence.subRunReadOnly": "Sub-Run-Evidences sind schreibgeschützt.",
+  "evidence.sourceUnavailable": "Der gespeicherte Quellinhalt ist nicht mehr verfügbar.",
+  "evidence.sourceRange": "Zeichen {start}–{end} von {total} (gespeicherter Quellinhalt)",
+  "evidence.sourcePrevious": "Vorherige Seite",
+  "evidence.sourceNext": "Nächste Seite",
   "evidence.add": "Neue Evidence",
   "evidence.id": "ID",
   "evidence.type": "Typ",

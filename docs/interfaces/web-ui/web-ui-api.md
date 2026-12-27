@@ -65,6 +65,16 @@ See [Native AG-UI API](../api/ag-ui.md) for the protocol and SignalDeck integrat
 The Working Context dialog uses
 `GET /sessions/{id}/working-context` and
 `PATCH /sessions/{id}/context` for file/web-context, tool and OKF switches.
+The Evidences tab reads `GET /ui/sessions/{id}/evidences?run_id=main`
+(or the selected `sub-…` ID). The response contains finding/source metadata,
+not source bodies. A source click reads the same authenticated route with
+`source_ref=S1` and optional character `offset`; the response indicates whether
+the snapshot is available and supplies paging offsets. Both reads require the
+browser credential and session lease, return `Cache-Control: no-store`, and are
+allowed during a run. POST/PATCH/DELETE on the unqualified evidence route remain
+main-run-only and require the existing idle/manual-pause write window. This is
+not part of the AG-UI protocol.
+
 Other operations use `POST /sessions/{id}/reset`,
 `GET /sessions/{id}/usage`, and the validated local commands already
 understood by the agent. The browser renders agent Markdown via the

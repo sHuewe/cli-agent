@@ -40,6 +40,19 @@ def add(refs, statement="The capacity is 5", id="finding", call_id="add"):
                                                "statement": statement, "source_refs": refs}, call_id)
 
 
+def test_source_snapshot_api_is_plan_independent_and_does_not_reregister():
+    session = EvidenceSession()
+    context_ref = session.add_context(kind="knowledge", label="spec", content="Capacity is 5")
+    assert json.loads(session.get_source_snapshot(context_ref)["content"]) == "Capacity is 5"
+    ref = session.register_result("call", tool_name="read", content="original")
+    session.register_result("call", tool_name="read", content="replacement")
+    assert session.get_source_snapshot(ref)["content"] == "original"
+    missing = session.register_result("no-payload", tool_name="read")
+    assert session.get_source_snapshot(missing)["content"] is None
+    with pytest.raises(KeyError):
+        session.get_source_snapshot("S999")
+
+
 async def test_native_sources_validation_projection_and_plan_independence():
     session = EvidenceSession()
     assert session.add_context(kind="knowledge", label="spec", content="Capacity is 5") == "C1"

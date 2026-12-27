@@ -500,3 +500,10 @@ pre, .state-content {
 .evidence-item { padding: 12px; border: 1px solid var(--ui-border, #e3e8f0); border-radius: 9px; overflow-wrap: anywhere; }
 .evidence-item p { white-space: pre-wrap; margin: 8px 0; }
 .evidence-item .dialog-actions { margin-top: 8px; }
+
+/* Source inspection remains usable while editing is locked by an active run. */
+#evidence-source-detail { margin: 12px 0; padding: 12px; border: 1px solid var(--ui-border, #e3e8f0); border-radius: 9px; }
+#evidence-source-detail .row-head { justify-content: space-between; align-items: center; }
+.working-context-dialog #evidence-source-content { min-height: 0; max-height: 40vh; }
+.evidence-source-link { margin: 3px 4px 3px 0; padding: 4px 8px; font-size: .85rem; overflow-wrap: anywhere; max-width: 100%; }
+.context-tabs { flex-wrap: wrap; }

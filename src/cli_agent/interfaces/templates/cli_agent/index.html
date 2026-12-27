@@ -48,7 +48,7 @@
         {% block button_reset_history %}<button id="reset-history"{% if not ui.buttons.reset_history %} hidden{% endif %} class="secondary" type="button" {% if ui.buttons.labels.get("reset_history") is none %}data-i18n="history.reset"{% endif %}>{{ ui.buttons.labels.get("reset_history", "Reset history") }}</button>{% endblock button_reset_history %}
         {% block button_system_prompt %}{% if ui.allow_system_prompt_override %}<button id="edit-system-prompt" class="secondary" type="button" disabled data-i18n="systemPrompt.open">System prompt</button>{% endif %}{% endblock button_system_prompt %}
         {% block button_show_working_context %}<button id="show-working-context"{% if not ui.buttons.show_working_context %} hidden{% endif %} class="secondary" type="button" {% if ui.buttons.labels.get("show_working_context") is none %}data-i18n="context.open"{% endif %}>{{ ui.buttons.labels.get("show_working_context", "LLM Context") }}</button>{% endblock button_show_working_context %}
-        {% block button_show_evidences %}<button id="show-evidences" data-configured="{{ 'true' if ui.buttons.show_evidences else 'false' }}" hidden class="secondary" type="button" {% if ui.buttons.labels.get("show_evidences") is none %}data-i18n="evidence.open"{% endif %}>{{ ui.buttons.labels.get("show_evidences", "Evidences") }}</button>{% endblock button_show_evidences %}
+        {% block button_show_evidences %}{% endblock button_show_evidences %}
         {% block button_end_session %}<button id="quit"{% if not ui.buttons.end_session %} hidden{% endif %} class="secondary" type="button" {% if ui.buttons.labels.get("end_session") is none %}data-i18n="session.end"{% endif %}>{{ ui.buttons.labels.get("end_session", "End session") }}</button>{% endblock button_end_session %}
       </div>
       {% endblock header_buttons %}
@@ -120,6 +120,7 @@
       <button id="context-tab-messages" class="secondary active" type="button" role="tab" aria-selected="true" aria-controls="context-panel-messages" data-i18n="context.messages">Messages</button>
       <button id="context-tab-tools" class="secondary" type="button" role="tab" aria-selected="false" aria-controls="context-panel-tools" data-i18n="context.tools">Tools</button>
       <button id="context-tab-contexts" class="secondary" type="button" role="tab" aria-selected="false" aria-controls="context-panel-contexts" data-i18n="context.contexts">Context</button>
+      {% block context_tab_evidences %}<button id="context-tab-evidences" data-configured="{{ 'true' if ui.buttons.show_evidences else 'false' }}" hidden class="secondary" type="button" role="tab" aria-selected="false" aria-controls="context-panel-evidences" {% if ui.buttons.labels.get("show_evidences") is none %}data-i18n="evidence.open"{% endif %}>{{ ui.buttons.labels.get("show_evidences", "Evidences") }}</button>{% endblock context_tab_evidences %}
     </div>
     <div id="context-panel-messages" class="context-panel" role="tabpanel" aria-labelledby="context-tab-messages">
       <div id="cleanup-processing-result" class="cleanup-processing-result hidden" aria-live="polite"></div>
@@ -137,17 +138,8 @@
       <div id="okf-state"></div>
       <div id="working-contexts-list" class="state-list"></div>
     </div>
-  </dialog>
-  {% endblock working_context_dialog %}
-  {% block evidences_dialog %}
-  <dialog id="evidences-dialog" aria-labelledby="evidences-title">
-    <div class="dialog-header">
-      <h2 id="evidences-title" data-i18n="evidence.open">Evidences</h2>
-      <div class="dialog-actions">
-        <button id="evidence-refresh" type="button" class="secondary" data-i18n="actions.refresh">Refresh</button>
-        <button id="evidence-close" type="button" class="secondary" data-i18n="actions.close">Close</button>
-      </div>
-    </div>
+    {% block context_panel_evidences %}
+    <div id="context-panel-evidences" class="context-panel hidden" role="tabpanel" aria-labelledby="context-tab-evidences">
     <p id="evidence-status" class="meta" role="status"></p>
     <p id="evidence-error" role="alert" hidden></p>
     <button id="evidence-add" type="button" disabled data-i18n="evidence.add">New evidence</button>
@@ -174,9 +166,24 @@
         <button id="evidence-save" type="submit" data-i18n="evidence.save">Save</button>
       </div>
     </form>
+    <section id="evidence-source-detail" hidden aria-labelledby="evidence-source-title">
+      <div class="row-head dialog-actions">
+        <strong id="evidence-source-title"></strong>
+        <button id="evidence-source-close" class="secondary" type="button" data-i18n="actions.close">Close</button>
+      </div>
+      <p id="evidence-source-status" class="meta" role="status"></p>
+      <pre id="evidence-source-content" hidden></pre>
+      <div class="dialog-actions">
+        <button id="evidence-source-prev" class="secondary" type="button" hidden data-i18n="evidence.sourcePrevious">Previous</button>
+        <button id="evidence-source-next" class="secondary" type="button" hidden data-i18n="evidence.sourceNext">Next</button>
+      </div>
+    </section>
     <div id="evidence-list" class="state-list"></div>
+    </div>
+    {% endblock context_panel_evidences %}
   </dialog>
-  {% endblock evidences_dialog %}
+  {% endblock working_context_dialog %}
+  {% block evidences_dialog %}{% endblock evidences_dialog %}
   {% block system_prompt_dialog %}
   {% if ui.allow_system_prompt_override %}
   <dialog id="system-prompt-dialog" class="working-context-dialog" aria-labelledby="system-prompt-title">

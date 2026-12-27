@@ -69,6 +69,24 @@ class EvidenceStore:
                         content: str | None = None) -> str | None:
         return self._register_result(call_id, tool_name=tool_name, content=content)
 
+    def get_source_snapshot(self, ref: str) -> dict[str, Any]:
+        """Return the immutable, stored textual snapshot of a source by reference.
+
+        A known reference without a retained payload returns content=None.
+        Never re-read a file, invoke a tool, or resolve a newer evidence revision.
+        The host is responsible for scope selection and authorization.
+        """
+        if not isinstance(ref, str) or not ref:
+            raise KeyError(ref)
+        matches = [(key, source) for key, source in self.tool_results.items()
+                   if source.get("source_ref") == ref]
+        if len(matches) != 1:
+            raise KeyError(ref)
+        key, source = matches[0]
+        return {"ref": ref, "kind": source.get("source_kind", "tool"),
+                "type": source.get("tool_name", ""), "label": source.get("label", ""),
+                "content": self.source_payloads.get(key)}
+
     @property
     def source_limit(self) -> int:
         return MAX_SOURCE_CALLS
