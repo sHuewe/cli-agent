@@ -1,7 +1,9 @@
 """Bounded, read-only adaptive preparation before the main model loop."""
 from __future__ import annotations
 
-from cli_agent.runtime.debug_trace import trace_event, traced_chat
+from cli_agent.runtime.debug_trace import trace_event
+from cli_agent.native.provider import native_messages, native_tool_definition, product_messages, product_response, product_tool_definition
+from cli_agent.native.model_io import request_model, admitted_graph_response
 
 import copy
 import json
@@ -12,9 +14,12 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
 
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.tools import ToolDefinition
+
 from cli_agent.context.source_references import reference_context_catalog
 from cli_agent.models.model import log_model_call_diagnostics
-from cli_agent.runtime.agent_loop import _assign_tool_call_ids
+from cli_agent.runtime.product_phase import _assign_tool_call_ids
 from cli_agent.runtime.skills import ACTIVATE_SKILL, SKILL_TOOL_NAMES
 from cli_agent.security.mcp_limits import await_mcp_operation
 from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments_async
@@ -179,22 +184,23 @@ async def _emit(agent: Any, kind: str, payload: dict[str, Any], *, model: bool =
 
 
 async def _planning_chat(agent: Any, messages: list[dict[str, Any]],
-                         tools: list[dict[str, Any]], run: dict[str, Any]) -> dict[str, Any]:
-    projected = messages_for_model(messages)
-    run.update(messages=copy.deepcopy(projected), tools=copy.deepcopy(tools),
+                         tools: list[ToolDefinition], run: dict[str, Any]) -> tuple[ModelResponse, dict]:
+    projected = native_messages(messages)
+    run.update(messages=product_messages(projected), tools=[product_tool_definition(t) for t in tools],
                model_call_count=run["model_call_count"] + 1, last_response=None)
     call_id = f"model_{uuid.uuid4().hex}"
     await _emit(agent, "model_started", {"call_id": call_id}, model=True)
     status = "error"
     try:
-        message = await traced_chat(agent, "planning", messages=projected, tools=tools)
+        response = await request_model(agent, "planning", projected, tools)
+        message = product_response(response)
         log_model_call_diagnostics(agent.model_client, phase="planning")
         if not isinstance(message, dict) or message.get("role") != "assistant":
             raise ValueError("Invalid planning model response.")
         _assign_tool_call_ids(message, messages)
         run["last_response"] = copy.deepcopy(message)
         status = "success"
-        return message
+        return response, message
     finally:
         await _emit(agent, "model_finished", {"call_id": call_id, "status": status}, model=True)
 
@@ -221,7 +227,7 @@ async def _execute_planning_tool(agent: Any, call: dict[str, Any],
             record_security_event(agent, "tool_rejected", "invalid_arguments")
             raise
         error = await validate_mcp_tool_arguments_async(
-            tool_name=name, schema=offered[name]["function"]["parameters"], arguments=args,
+            tool_name=name, schema=offered[name].parameters_json_schema, arguments=args,
         )
         if error is not None:
             raise ValueError("Invalid preparation tool arguments.")
@@ -305,21 +311,21 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
 
             def __init__(self):
                 self.agent = agent
-                self.offered = []
+                self.offered_names: set[str] = set()
                 self.pending = {}
                 self.invalid_final = 0
 
             def get_tools(self):
                 return _planning_tools(agent) if run["tool_calls"] < budget else []
 
-            async def request(self, tools):
-                messages[0]["content"] = await _planning_system_prompt(agent, tools)
+            async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None) -> ModelResponse:
+                messages[0]["content"] = await _planning_system_prompt(agent, [product_tool_definition(t) for t in tools])
                 if not tools:
                     messages[0]["content"] += "\nNo preparation tools are available. Finalize the plan now."
-                message = await _planning_chat(agent, messages, tools, run)
+                response, message = await _planning_chat(agent, messages, tools, run)
                 messages.append(message)
                 self.pending = {}
-                offered = {t["function"]["name"]: t for t in tools}
+                offered = {t.name: t for t in tools}
                 for call in message.get("tool_calls") or []:
                     name = (call.get("function") or {}).get("name")
                     if name not in offered or run["tool_calls"] >= budget:
@@ -329,7 +335,7 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
                     else:
                         run["tool_calls"] += 1
                         self.pending[call["id"]] = (call, offered)
-                return message
+                return admitted_graph_response(response, message)
 
             async def execute(self, call_id, name):
                 item = self.pending.get(call_id)
@@ -367,7 +373,7 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
             async def resolve(ctx, requests):
                 if requests.approvals:
                     raise RuntimeError("Unexpected foreign approval request.")
-                offered = {t["function"]["name"]: t for t in preparation.get_tools()}
+                offered = {t.name: t for t in map(native_tool_definition, preparation.get_tools())}
                 if (len(requests.calls) + run["tool_calls"] > budget
                         or any(c.tool_name not in offered for c in requests.calls)):
                     raise RuntimeError("SDK planning call exceeds scope or budget.")

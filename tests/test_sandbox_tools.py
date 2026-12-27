@@ -465,7 +465,7 @@ async def test_sub_run_rejects_unactivated_and_does_not_inherit_skills(tmp_path,
         assert not set(tool_names(kwargs["tools"])) & {EXECUTE_CODE, PDF_SCRIPT, ACTIVATE_SKILL}
         return json.dumps({"status": "blocked", "summary": "No assigned skills",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     with pytest.raises(ValueError, match="skills is required"):
         await execute_sub_run(agent, {"task": "Create a document from provided input"})
     await execute_sub_run(agent, {"task": "Create a document from provided input", "skills": []})
@@ -540,7 +540,7 @@ async def test_sub_run_artifact_scope_accepts_only_selected_evidence_and_new_out
         assert result["artifacts"][0]["artifact"] in child._sub_run_artifact_refs
         return json.dumps({"status": "blocked", "summary": "Scope verified",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     await execute_sub_run(agent, {"task": "Process explicitly delegated input artifact", "skills": ["pdf"], "evidence_ids": ["e-1"]})
     assert not hasattr(agent, "_sub_run_artifact_refs")
     assert store.read_registered(refs["private.txt"]) == b"b"
@@ -761,7 +761,7 @@ async def test_bound_tool_evidence_and_delegated_artifact_scope(tmp_path, monkey
         return json.dumps({"status": "blocked", "summary": "Scope verified",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     await execute_sub_run(agent, {"task": "Verify delegated binding and artifact scope", "skills": ["pdf"]})
     assert len(fake.calls) == 1
 
@@ -772,7 +772,7 @@ async def test_bound_tool_evidence_and_delegated_artifact_scope(tmp_path, monkey
         return json.dumps({"status": "blocked", "summary": "Scope verified",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", no_skill_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", no_skill_loop)
     await execute_sub_run(agent, {"task": "Verify binding is unavailable without skill delegation", "skills": []})
     assert len(fake.calls) == 1
     await agent.close()

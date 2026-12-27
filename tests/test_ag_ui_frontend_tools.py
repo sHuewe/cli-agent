@@ -13,7 +13,7 @@ from cli_agent.interfaces.ag_ui_frontend_tools import (
     history_for_model, normalize_frontend_tools, FRONTEND_FAILURE_META_KEY,
 )
 from cli_agent.interfaces.agent_api import AgentApiService, create_app
-from cli_agent.runtime.agent_loop import run_model_loop
+from cli_agent.runtime.product_phase import run_product_phase
 
 
 def definition(name="show_view"):
@@ -171,7 +171,7 @@ async def test_model_loop_hands_off_frontend_tools_without_mcp_execution():
 
     agent = FakeAgent()
     with pytest.raises(FrontendToolHandoff) as raised:
-        await run_model_loop(
+        await run_product_phase(
             agent, messages=[{"role": "system", "content": "test"}],
             tools=list(agent._agui_frontend_tools.values()), routes={},
             enabled_server_names=set(), max_tool_calls=2, phase="main",
@@ -610,7 +610,7 @@ async def test_model_loop_routes_only_advertised_frontend_tool_calls():
 
     messages = [{"role": "system", "content": "trusted"}]
     with pytest.raises(FrontendToolHandoff) as raised:
-        await run_model_loop(
+        await run_product_phase(
             FakeAgent(), messages=messages,
             tools=list(FakeAgent._agui_frontend_tools.values()),
             routes={}, enabled_server_names=set(), max_tool_calls=4,
@@ -703,7 +703,7 @@ async def test_duplicate_frontend_tool_ids_fail_run_without_killing_worker():
 
 @pytest.mark.asyncio
 async def test_frontend_tool_budget_is_counted_before_any_backend_side_effect():
-    from cli_agent.runtime.agent_loop import ModelLoopRunState
+    from cli_agent.runtime.product_phase import PhaseRunState
 
     class Model:
         async def chat(self, **_kwargs):
@@ -722,15 +722,15 @@ async def test_frontend_tool_budget_is_counted_before_any_backend_side_effect():
         )
 
     with pytest.raises(RuntimeError, match="Tool-Aufrufen"):
-        await run_model_loop(
+        await run_product_phase(
             Agent(), messages=[{"role": "system", "content": "trusted"}],
             tools=list(Agent._agui_frontend_tools.values()), routes={},
             enabled_server_names=set(), max_tool_calls=1, phase="main",
-            run_state=ModelLoopRunState(),
+            run_state=PhaseRunState(),
         )
-    state = ModelLoopRunState(tool_calls=2)
+    state = PhaseRunState(tool_calls=2)
     with pytest.raises(RuntimeError, match="Tool-Aufrufen"):
-        await run_model_loop(
+        await run_product_phase(
             Agent(), messages=[{"role": "system", "content": "trusted"}],
             tools=list(Agent._agui_frontend_tools.values()), routes={},
             enabled_server_names=set(), max_tool_calls=3, phase="main",
@@ -742,7 +742,7 @@ async def test_frontend_tool_budget_is_counted_before_any_backend_side_effect():
 @pytest.mark.asyncio
 async def test_frontend_continuation_repairs_json_response_and_preserves_budget():
     from cli_agent.runtime.agent_conversation import ConversationMixin
-    from cli_agent.runtime.agent_loop import ModelLoopRunState
+    from cli_agent.runtime.product_phase import PhaseRunState
 
     class Agent(ConversationMixin):
         def __init__(self):
@@ -752,7 +752,7 @@ async def test_frontend_continuation_repairs_json_response_and_preserves_budget(
             self._tool_routes = {}
             self._active_servers = set()
             self._agui_frontend_tools = {}
-            self._agui_pending_run_state = ModelLoopRunState(tool_calls=3)
+            self._agui_pending_run_state = PhaseRunState(tool_calls=3)
             self._agui_pending_original_prompt = "Return JSON"
             self._agui_pending_working_messages = [
                 {"role": "system", "content": "trusted"},
@@ -805,7 +805,7 @@ async def test_frontend_continuation_rejects_json_after_exhausted_repairs():
 async def test_json_repair_frontend_tool_handoff_saves_checkpoint_and_resumes():
     """A tool first requested by JSON repair must have a resumable checkpoint."""
     from cli_agent.runtime.agent_conversation import ConversationMixin
-    from cli_agent.runtime.agent_loop import ModelLoopRunState
+    from cli_agent.runtime.product_phase import PhaseRunState
 
     class Agent(ConversationMixin):
         def __init__(self):
@@ -900,7 +900,7 @@ async def test_json_repair_budget_not_reset_by_frontend_handoff():
 async def test_frontend_handoff_during_json_repair_keeps_checkpoint_and_budget():
     """A frontend call from JSON-repair must survive into a new AG-UI run."""
     from cli_agent.runtime.agent_conversation import ConversationMixin
-    from cli_agent.runtime.agent_loop import ModelLoopRunState
+    from cli_agent.runtime.product_phase import PhaseRunState
 
     class Agent(ConversationMixin):
         def __init__(self):
@@ -1227,7 +1227,7 @@ async def test_malformed_frontend_arguments_are_rejected_without_handoff():
 
 
     agent = FakeAgent()
-    assert await run_model_loop(
+    assert await run_product_phase(
         agent, messages=[{"role": "system", "content": "trusted"}],
         tools=list(agent._agui_frontend_tools.values()), routes={}, enabled_server_names=set(),
         max_tool_calls=4, phase="main",

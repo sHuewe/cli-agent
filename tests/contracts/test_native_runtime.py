@@ -26,6 +26,13 @@ async def test_sdk_executes_actual_native_graph_and_provider(contract, monkeypat
 
     monkeypatch.setattr(Agent, "run", run)
     monkeypatch.setattr(OpenAIChatModel, "request", request)
+
+    from cli_agent.native.provider import NativeOpenAIClient
+
+    async def no_dictionary_round_trip(*args, **kwargs):
+        pytest.fail("Managed native phases must not call the legacy chat adapter.")
+
+    monkeypatch.setattr(NativeOpenAIClient, "chat", no_dictionary_round_trip)
     contract.project(agent_options="planning_enabled = true")
     async def approve(*_args):
         return True

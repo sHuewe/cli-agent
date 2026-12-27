@@ -221,7 +221,7 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     from cli_agent.runtime.agent import CliAgent
     from cli_agent.native.provider import NativeOllamaClient
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     agent = CliAgent(
         tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
@@ -240,7 +240,7 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
             "evidence_ids": [], "confidence": "low", "uncertainties": [],
         })
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     asyncio.run(execute_sub_run(agent, {
         "task": "Inspect only one small time-series dataset and report its coverage.",
         "skills": [],

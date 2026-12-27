@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli_agent.runtime import agent_loop, product_phase
+from cli_agent.runtime import product_phase
 from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.product_evidence import ProductEvidenceSession
@@ -58,7 +58,7 @@ async def run_internal(calls, *, monkeypatch=None):
     agent._append_tool_error = ConversationMixin._append_tool_error.__get__(agent)
     agent._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(agent)
     messages = [{"role": "system", "content": "Rules"}]
-    output = await agent_loop.run_model_loop(
+    output = await product_phase.run_product_phase(
         agent, messages=messages, tools=[*evidence.tool_definitions(), sub_run_tool(agent), PUBLISH_TOOL],
         routes={}, enabled_server_names=None, max_tool_calls=10, phase="main",
     )

@@ -442,7 +442,7 @@ async def execute_sub_run(
     record = {"id": run_id, "task": task, "messages": messages, "tools": [],
               "evidence_state": local, "status": "running"}
     agent._sub_runs.append(record)
-    from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
+    from cli_agent.runtime.product_phase import PhaseRunState, run_product_phase
     from cli_agent.runtime.agent_conversation import MAX_RESPONSE_FORMAT_REPAIRS
     previous = agent._evidence_state
     previous_coordinator = getattr(agent, "_coordinator_evidence_state", None)
@@ -460,7 +460,7 @@ async def execute_sub_run(
             agent._skills = child_skills
         if child_sandbox is not None:
             agent._sandbox_tools = child_sandbox
-        run_state = ModelLoopRunState()
+        run_state = PhaseRunState()
         reserved_tool_call_ids = {
             call["id"]
             for message in (coordinator_messages or [])
@@ -479,7 +479,7 @@ async def execute_sub_run(
             "max_tool_calls": MAX_SUB_RUN_TOOLS, "phase": "sub",
             "run_state": run_state, "reserved_tool_call_ids": reserved_tool_call_ids,
         }
-        answer = await (phase_runner(**loop_kwargs) if phase_runner is not None else run_model_loop(agent, **loop_kwargs))
+        answer = await (phase_runner(**loop_kwargs) if phase_runner is not None else run_product_phase(agent, **loop_kwargs))
         # Use the same bounded response-format retry budget as the main agent.
         # Crucially, keep both messages and run_state: completed analysis and
         # tool-call limits must not be reset for a formatting correction.
@@ -516,7 +516,7 @@ async def execute_sub_run(
                         f"Validation error: {str(exc)[:500]}"
                     ),
                 })
-                answer = await run_model_loop(agent, **loop_kwargs)
+                answer = await run_product_phase(agent, **loop_kwargs)
         if result["status"] in {"completed", "partial"}:
             # Child IDs are local to the delegated context. Remap collisions
             # deterministically and return the promoted IDs to the coordinator.
