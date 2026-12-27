@@ -20,7 +20,8 @@ IMPLEMENTATIONS = {
         "model", "model_factory", "model_http",
         "prompt_template",
     ),
-    "native": ("provider", "runtime"),
+    "native": ("provider", "runtime", "evidence"),
+    "evidence": ("capability", "core", "cleanup", "validation", "source_aliases"),
     "context": (
         "file_context", "web_context", "web_context_agent",
         "pdf_text", "knowledge_vector", "agent_knowledge",
@@ -32,7 +33,7 @@ IMPLEMENTATIONS = {
         "mcp_result_artifacts",
     ),
     "state": (
-        "evidence_state", "evidence_tools", "sub_runs",
+        "product_evidence", "product_sources", "evidence_diagnostics", "plan", "sub_runs",
         "agent_permissions", "agent_types", "message_visibility",
     ),
     "workflows": (
