@@ -33,13 +33,26 @@ See [Browser UI](web-ui-api.md) and [Agent API](../api/README.md).
 
 ## Evidences
 
-The **Evidences** button opens the current session's committed findings, with
-their type, validation status and source references (S/C/E). The list refreshes
-every two seconds while open, including during an active run. It is not a view
-of the last LLM request. The source list displays identifiers and source labels,
-not raw tool outputs or attachments.
+Open **LLM Context → Evidences** to inspect the selected agent run's committed
+findings, including type, validation status and source references (S/C/E). The
+list refreshes every two seconds while the tab is visible, including during an
+active run. It is not a view of the last model request. The main run shows the
+coordinator's current evidence state. Sub-runs show their own committed findings
+(read-only), including findings not promoted to the coordinator. Sub-run states
+are retained with the current task's other diagnostics, not persisted as separate
+saved sessions. Planning, Knowledge, validation and cleanup have no separate
+Evidence state.
 
-When the session is idle or manually paused, users can add, edit or delete findings. Existing IDs
+Click a source reference on a finding or in the editor's source catalog to
+inspect its stored textual snapshot. The lookup is scoped to the selected run;
+E references resolve the original immutable evidence revision, not the current
+statement. A source may be unavailable because of existing registry or storage
+limits. Original text is read on demand in bounded pages (65,536 characters),
+without executing tools, reading live files or revalidating evidence. Images and
+binary attachments are not retrieved by this textual inspector. Source details
+are not included in the periodic list response or AG-UI state.
+
+When the session is idle or manually paused, users can add, edit or delete main-run findings. Existing IDs
 remain stable on edit; additional source references are optional and must refer
 to registered session snapshots. Without references, the user's assertion is
 registered as a new immutable context source. A manually added or edited finding
@@ -59,8 +72,9 @@ completed tool effects. Reloading the tab restores the paused controls.
 Writes remain rejected during execution, pending approvals and frontend
 tool handoffs; only a confirmed manual interruption permits editing.
 The read/write API is browser-authenticated and bound to the owning tab's lease,
-outside the AG-UI run protocol. The button is hidden when evidence is disabled
-or when `ui.buttons.show_evidences = false` (presentation only).
+outside the AG-UI run protocol. The tab is hidden when evidence is disabled or when
+`ui.buttons.show_evidences = false` (presentation only). Its label override is retained.
+The LLM Context button must be visible to open the inspector.
 
 
 ## Project-specific browser UI settings
@@ -241,7 +255,6 @@ Example:
   <div class="header-actions">
     {{ self.button_language_selector() }}
     {{ self.button_show_working_context() }}
-    {{ self.button_show_evidences() }}
     <span>Project controls</span>
     {{ self.button_new_session() }}
     {{ self.button_list_sessions() }}

@@ -85,7 +85,7 @@ each item in `stylesheets`. CSS paths are direct children of
 `.cli-agent/ui/` (up to eight files, 128 KiB each and 512 KiB total).
 A Jinja template must also be a direct child of `.cli-agent/ui/`.
 
-## All 27 Jinja2 extension blocks
+## Jinja2 extension blocks
 
 ```text
 cli_agent/index.html
@@ -115,6 +115,8 @@ cli_agent/index.html
 ├── dialogs
 │   ├── sessions_dialog
 │   ├── working_context_dialog
+│   │   ├── context_tab_evidences
+│   │   └── context_panel_evidences
 │   ├── evidences_dialog
 │   └── approval_dialog
 └── footer
@@ -135,7 +137,7 @@ cli_agent/index.html
 | `button_list_sessions` | List existing sessions |
 | `button_reset_history` | Reset conversation |
 | `button_show_working_context` | Inspect LLM context |
-| `button_show_evidences` | Inspect and edit session evidences |
+| `button_show_evidences` | Legacy empty extension point |
 | `button_end_session` | End current session |
 | `chat` | Conversation and tool events |
 | `commands` | Local command toolbar |
@@ -148,9 +150,16 @@ cli_agent/index.html
 | `dialogs` | All dialogs |
 | `sessions_dialog` | Session management |
 | `working_context_dialog` | Context inspector |
-| `evidences_dialog` | Live committed findings and manual editor |
+| `context_tab_evidences` | Evidence tab in LLM Context |
+| `context_panel_evidences` | Live committed findings, source inspector and manual editor |
+| `evidences_dialog` | Legacy empty extension point |
 | `approval_dialog` | Tool approval |
 | `footer` | Empty extension point |
+
+Custom templates that previously replaced the separate Evidence dialog should
+migrate their overrides to `context_tab_evidences` and `context_panel_evidences`.
+The legacy block names remain empty so existing calls to `self.button_show_evidences()`
+do not break template rendering.
 
 ## Inheritance example
 
@@ -173,7 +182,6 @@ Place this in `.cli-agent/ui/custom.html`:
 {% block header_buttons %}
 <div class="header-actions">
   {{ self.button_show_working_context() }}
-  {{ self.button_show_evidences() }}
   <span>Custom actions</span>
   {{ self.button_new_session() }}
   {{ self.button_language_selector() }}

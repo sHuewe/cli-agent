@@ -1,5 +1,11 @@
 {
   "evidence.open": "Evidences",
+  "evidence.noRunState": "This agent run has no separate evidence state.",
+  "evidence.subRunReadOnly": "Sub-run evidences are read-only.",
+  "evidence.sourceUnavailable": "The stored source content is no longer available.",
+  "evidence.sourceRange": "Characters {start}–{end} of {total} (stored source content)",
+  "evidence.sourcePrevious": "Previous page",
+  "evidence.sourceNext": "Next page",
   "evidence.add": "New evidence",
   "evidence.id": "ID",
   "evidence.type": "Type",

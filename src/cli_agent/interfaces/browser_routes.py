@@ -333,8 +333,27 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         try:
             session = owned_session()
             if request.method == "GET":
-                snapshot = session.evidence_snapshot()
+                query = request.query_params
+                if set(query) - {"run_id", "source_ref", "offset"} or any(len(query.getlist(key)) != 1 for key in query):
+                    return error(400, "Unknown evidence query fields.")
+                run_id = query.get("run_id", "main")
+                ref = query.get("source_ref")
+                if ref is None:
+                    if "offset" in query:
+                        return error(400, "Source reference required.")
+                    snapshot = session.evidence_snapshot(run_id)
+                else:
+                    raw_offset = query.get("offset", "0")
+                    if not raw_offset.isascii() or not raw_offset.isdecimal() or len(raw_offset) > 8:
+                        return error(400, "Invalid source offset.")
+                    if not ref or len(ref) > 80:
+                        return error(400, "Invalid source reference.")
+                    snapshot = session.evidence_source_snapshot(run_id, ref, int(raw_offset))
             else:
+                # Mutations are coordinator-only. Reject rather than ignore a
+                # supplied selector so a client cannot accidentally edit main.
+                if request.query_params:
+                    return error(400, "Evidence changes are only allowed in the main run.")
                 async with checked_json(request, max_bytes=16_384) as body:
                     # Ownership and run status may have changed during body read.
                     session = owned_session()
@@ -343,7 +362,7 @@ def build_browser_handlers(service: Any, ui: dict[str, Any], error: Any, checked
         except PermissionError:
             return error(403, "Session does not belong to this tab.")
         except KeyError:
-            return error(404, "Session not found.")
+            return error(404, "Session, evidence run or source not found.")
         except RuntimeError as exc:
             return error(409, str(exc))
         except ValueError as exc:

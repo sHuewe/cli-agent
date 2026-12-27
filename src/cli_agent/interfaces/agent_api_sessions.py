@@ -217,13 +217,42 @@ class AgentSession:
         return (not (self._closed or self._closing or self._pending_frontend)
                 and (self._manually_paused() or (not self._busy and self._pending_interrupt is None)))
 
-    def evidence_snapshot(self) -> dict[str, Any]:
-        """Small, read-only view of committed findings; no raw tool results or images."""
-        # A delegated sub-run temporarily installs a private local store on
-        # the agent. Show the coordinator's committed findings until promotion.
-        state = getattr(self.agent, "_coordinator_evidence_state", None)
+    def _evidence_state_for_run(self, run_id: str):
+        if run_id == "main":
+            # The worker temporarily installs the child's state. Keep the
+            # coordinator view independent from the selected delegated run.
+            state = getattr(self.agent, "_coordinator_evidence_state", None)
+            if state is None:
+                state = getattr(self.agent, "_evidence_state", None)
+            return state
+        for run in getattr(self.agent, "_sub_runs", []):
+            if run["id"] == run_id:
+                return run.get("evidence_state")
+        raise KeyError(run_id)
+
+    def evidence_source_snapshot(self, run_id: str, ref: str, offset: int = 0) -> dict[str, Any]:
+        """Read a bounded page of an existing source, never invoke a backend."""
+        state = self._evidence_state_for_run(run_id)
         if state is None:
-            state = getattr(self.agent, "_evidence_state", None)
+            raise KeyError(ref)
+        snapshot = state.get_source_snapshot(ref)
+        content = snapshot.pop("content")
+        if content is None:
+            return {**snapshot, "available": False, "content": None,
+                    "offset": 0, "total_chars": 0, "previous_offset": None, "next_offset": None}
+        if not 0 <= offset <= len(content):
+            raise ValueError("Invalid source offset.")
+        # Bound each response; retaining the full source is independent of
+        # browsing it. Unicode characters are never cut in the middle.
+        end = min(offset + 65_536, len(content))
+        return {**snapshot, "available": True, "content": content[offset:end],
+                "offset": offset, "total_chars": len(content),
+                "previous_offset": max(0, offset - 65_536) if offset else None,
+                "next_offset": end if end < len(content) else None}
+
+    def evidence_snapshot(self, run_id: str = "main") -> dict[str, Any]:
+        """Small, read-only view of findings; no raw tool results or images."""
+        state = self._evidence_state_for_run(run_id)
         if state is None:
             return {"enabled": False, "editable": False, "evidences": [], "sources": []}
 
@@ -233,7 +262,9 @@ class AgentSession:
 
         return {
             "enabled": True,
-            "editable": self._evidence_writable(),
+            "editable": (run_id == "main" and getattr(self.agent, "_coordinator_evidence_state", None) is None
+                         and self._evidence_writable()),
+            "sub_runs": [run["id"] for run in getattr(self.agent, "_sub_runs", [])],
             "evidences": [
                 {"id": item["id"], "type": item["type"], "statement": item["statement"],
                  "validation_status": item.get("validation_status", "not_validated"),
@@ -249,7 +280,9 @@ class AgentSession:
         # event loop, after the route has read the complete request body.
         if not self._evidence_writable():
             raise RuntimeError("Evidence changes are not allowed during a run.")
-        state = getattr(self.agent, "_evidence_state", None)
+        if getattr(self.agent, "_coordinator_evidence_state", None) is not None:
+            raise RuntimeError("Cannot edit evidence during a delegated run.")
+        state = self._evidence_state_for_run("main")
         if state is None:
             raise RuntimeError("Evidence is disabled.")
         paused = self._manually_paused()

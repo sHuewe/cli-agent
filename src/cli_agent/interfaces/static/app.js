@@ -158,6 +158,7 @@
   const contextRunSelect = document.getElementById("context-run-select");
   const cleanupProcessingResult = document.getElementById("cleanup-processing-result");
   let currentContextPayload = null;
+  let refreshEvidencePanel = () => {};
   let currentSessionMetadata = null;
   // Keep the visible connection state independent of cached session metadata.
   // Translation changes must never make a closed or disconnected tab look active.
@@ -272,7 +273,10 @@
     if (result.error) lines.push(t("cleanup.error", {error: String(result.error)}));
     cleanupProcessingResult.textContent = lines.join("\n");
   }
-  contextRunSelect.addEventListener("change", renderSelectedWorkingMessages);
+  contextRunSelect.addEventListener("change", () => {
+    renderSelectedWorkingMessages();
+    refreshEvidencePanel();
+  });
   const workingToolsList = document.getElementById("working-tools-list");
   // Older custom templates might only contain the session settings list.
   let runToolsList = document.getElementById("run-tools-list");
@@ -294,6 +298,8 @@
   const contextTabMessages = document.getElementById("context-tab-messages");
   const contextTabTools = document.getElementById("context-tab-tools");
   const contextTabContexts = document.getElementById("context-tab-contexts");
+  const contextTabEvidences = document.getElementById("context-tab-evidences");
+  const contextPanelEvidences = document.getElementById("context-panel-evidences");
   const contextPanelMessages = document.getElementById("context-panel-messages");
   const contextPanelTools = document.getElementById("context-panel-tools");
   const contextPanelContexts = document.getElementById("context-panel-contexts");
@@ -666,6 +672,7 @@
     const showMessages = tab === "messages";
     const showTools = tab === "tools";
     const showContexts = tab === "contexts";
+    const showEvidences = tab === "evidences";
     contextTabMessages.classList.toggle("active", showMessages);
     contextTabTools.classList.toggle("active", showTools);
     contextTabContexts.classList.toggle("active", showContexts);
@@ -675,6 +682,10 @@
     contextPanelMessages.classList.toggle("hidden", !showMessages);
     contextPanelTools.classList.toggle("hidden", !showTools);
     contextPanelContexts.classList.toggle("hidden", !showContexts);
+    contextTabEvidences?.classList.toggle("active", showEvidences);
+    contextTabEvidences?.setAttribute("aria-selected", String(showEvidences));
+    contextPanelEvidences?.classList.toggle("hidden", !showEvidences);
+    refreshEvidencePanel();
   }
 
   function stateToggleButton(label, enabled, onClick, disabled = false) {
@@ -1417,6 +1428,7 @@
       }
       renderTools(currentToolRows(tools, payload.current_tools));
       renderContexts(contexts, payload.okf || {});
+      refreshEvidencePanel();
       return;
     }
     if (payload.type === "history_reset") {
@@ -1695,7 +1707,7 @@
       sessionId = response.session_id;
       setToolDisplaySettings(response.tool_display);
       visionEnabled = response.vision_enabled === true;
-      const evidenceButton = document.querySelector("#show-evidences");
+      const evidenceButton = contextTabEvidences;
       if (evidenceButton) evidenceButton.hidden =
         response.evidence_enabled !== true || evidenceButton.dataset.configured !== "true";
       clearImages();
@@ -1830,14 +1842,14 @@
   contextTabMessages.addEventListener("click", () => setContextTab("messages"));
   contextTabTools.addEventListener("click", () => setContextTab("tools"));
   contextTabContexts.addEventListener("click", () => setContextTab("contexts"));
+  contextTabEvidences?.addEventListener("click", () => setContextTab("evidences"));
 
-  // Optional elements keep older custom templates compatible. Evidence is
-  // fetched separately from historical LLM context, even while SSE is active.
+  // Evidence reads are independent from the historical LLM Context payload.
+  // Only the selected run is queried, and source bodies are fetched on demand.
   function initializeEvidenceDialog() {
-    const open = document.querySelector("#show-evidences");
-    const dialog = document.querySelector("#evidences-dialog");
-    if (!open || !dialog) return;
-    const element = id => dialog.querySelector("#" + id);
+    const panel = contextPanelEvidences;
+    if (!panel || !contextTabEvidences) return;
+    const element = id => panel.querySelector("#" + id);
     const list = element("evidence-list");
     const status = element("evidence-status");
     const error = element("evidence-error");
@@ -1849,30 +1861,99 @@
     const refs = element("evidence-refs");
     const sourceList = element("evidence-source-list");
     const save = element("evidence-save");
-    const refresh = element("evidence-refresh");
-    const close = element("evidence-close");
     const cancel = element("evidence-cancel");
+    const detail = element("evidence-source-detail");
+    const sourceTitle = element("evidence-source-title");
+    const sourceStatus = element("evidence-source-status");
+    const sourceContent = element("evidence-source-content");
+    const sourceClose = element("evidence-source-close");
+    const sourcePrev = element("evidence-source-prev");
+    const sourceNext = element("evidence-source-next");
     if ([list, status, error, add, editor, id, type, statement, refs, sourceList, save,
-         refresh, close, cancel].some(item => !item)) return;
+         cancel, detail, sourceTitle, sourceStatus, sourceContent, sourceClose, sourcePrev, sourceNext].some(item => !item)) return;
     let snapshot = null;
+    let selectedRun = null;
+    let selectedSession = null;
+    let selectionVersion = 0;
     let pending = false;
     let editingId = null;
     let timer = null;
     let readError = false;
-    const writable = () => Boolean(snapshot?.editable && sessionId && (!busy || Boolean(pausedInterruptId)) && !pending);
+    let sourceVersion = 0;
+    let sourcePage = null;
+    let lastRunCatalog = null;
+    const visible = () => workingContextDialog.open && !panel.classList.contains("hidden") && !contextTabEvidences.hidden;
+    const eligible = run => run === "main" || String(run).startsWith("sub-");
+    const writable = () => Boolean(selectedRun === "main" && snapshot?.editable && sessionId &&
+      (!busy || Boolean(pausedInterruptId)) && !pending);
     const endpoint = () => "/ui/sessions/" + encodeURIComponent(sessionId) + "/evidences";
     const sourceLabel = source => [source.ref, source.type, source.label].filter(Boolean).join(" · ");
 
     function controls() {
       const editable = writable();
       add.disabled = !editable || !editor.hidden;
+      add.hidden = selectedRun !== "main";
       save.disabled = !editable;
       id.disabled = !editable || editingId !== null;
       type.disabled = statement.disabled = refs.disabled = !editable;
-      refresh.disabled = pending;
-      for (const button of list.querySelectorAll("button")) button.disabled = !editable || !editor.hidden;
-      status.textContent = t(!snapshot ? "loading" : !snapshot.enabled ? "evidence.disabled" :
+      for (const button of list.querySelectorAll("button[data-evidence-mutation]")) button.disabled = !editable || !editor.hidden;
+      status.textContent = t(!eligible(selectedRun) ? "evidence.noRunState" : !snapshot ? "loading" :
+        !snapshot.enabled ? "evidence.disabled" : selectedRun !== "main" ? "evidence.subRunReadOnly" :
         snapshot.editable && (!busy || Boolean(pausedInterruptId)) ? "evidence.editable" : "evidence.readOnly");
+    }
+
+    function closeSource() {
+      sourceVersion++;
+      sourcePage = null;
+      detail.hidden = true;
+      sourceContent.textContent = "";
+      sourceContent.hidden = true;
+    }
+
+    function renderSourcePage() {
+      if (!sourcePage) return;
+      const page = sourcePage;
+      sourceTitle.textContent = sourceLabel(page);
+      sourceContent.hidden = !page.available;
+      sourceContent.textContent = page.content ?? "";
+      sourceStatus.textContent = t(page.available ? "evidence.sourceRange" : "evidence.sourceUnavailable", {
+        start: page.total_chars ? page.offset + 1 : 0,
+        end: page.offset + (page.content ? Array.from(page.content).length : 0), total: page.total_chars
+      });
+      sourcePrev.hidden = !page.available || page.previous_offset === null;
+      sourceNext.hidden = !page.available || page.next_offset === null;
+    }
+
+    async function openSource(ref, offset = 0) {
+      if (!visible() || !sessionId || !eligible(selectedRun)) return;
+      const version = ++sourceVersion;
+      const sid = sessionId, run = selectedRun;
+      detail.hidden = false;
+      detail.scrollIntoView({block: "nearest"});
+      sourcePage = null;
+      sourceTitle.textContent = ref;
+      sourceStatus.textContent = t("loading");
+      sourceContent.textContent = "";
+      sourceContent.hidden = sourcePrev.hidden = sourceNext.hidden = true;
+      try {
+        const query = "?run_id=" + encodeURIComponent(run) + "&source_ref=" + encodeURIComponent(ref) + "&offset=" + offset;
+        const page = await (await api(endpoint() + query)).json();
+        if (version !== sourceVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
+        sourcePage = page;
+        renderSourcePage();
+      } catch (failure) {
+        if (version !== sourceVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
+        sourceStatus.textContent = failure.status === 404 ? t("evidence.sourceUnavailable") : String(failure?.message || failure);
+      }
+    }
+
+    function sourceButton(source) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary evidence-source-link";
+      button.textContent = sourceLabel(source);
+      button.addEventListener("click", () => void openSource(source.ref));
+      return button;
     }
 
     function startEditor(record = null) {
@@ -1881,8 +1962,6 @@
       id.value = record?.id || "";
       type.value = record?.type || "observation";
       statement.value = record?.statement || "";
-      // A replacement statement gets a fresh user source if no other
-      // sources were selected; do not silently keep its own old snapshot.
       refs.value = (record?.sources || []).filter(source =>
         !(source.type === "user_evidence" && source.label === record.id))
         .map(source => source.ref).filter(Boolean).join(", ");
@@ -1897,7 +1976,7 @@
       if (snapshot) {
         for (const source of snapshot.sources) {
           const item = document.createElement("li");
-          item.textContent = sourceLabel(source);
+          item.append(sourceButton(source));
           sourceList.append(item);
         }
         if (!snapshot.evidences.length) list.textContent = t("evidence.empty");
@@ -1908,31 +1987,34 @@
           heading.textContent = record.id;
           const meta = document.createElement("div");
           meta.className = "meta";
-          meta.textContent = t("evidence." + record.type) + " · " +
-            t("evidence." + record.validation_status);
+          meta.textContent = t("evidence." + record.type) + " · " + t("evidence." + record.validation_status);
           const content = document.createElement("p");
           content.textContent = record.statement;
           const sources = document.createElement("div");
           sources.className = "state-source";
-          sources.textContent = record.sources.map(sourceLabel).join(" | ");
-          const actions = document.createElement("div");
-          actions.className = "dialog-actions";
-          const edit = document.createElement("button");
-          const remove = document.createElement("button");
-          for (const button of [edit, remove]) {
-            button.type = "button";
-            button.className = "secondary";
-          }
-          edit.textContent = t("evidence.edit");
-          remove.textContent = t("evidence.delete");
-          edit.addEventListener("click", () => startEditor(record));
-          remove.addEventListener("click", () => {
-            if (writable() && window.confirm(t("evidence.confirmDelete", {id: record.id}))) {
-              void request("DELETE", {evidence_ids: [record.id]});
+          for (const source of record.sources) sources.append(sourceButton(source));
+          item.append(heading, meta, content, sources);
+          if (selectedRun === "main") {
+            const actions = document.createElement("div");
+            actions.className = "dialog-actions";
+            const edit = document.createElement("button");
+            const remove = document.createElement("button");
+            for (const button of [edit, remove]) {
+              button.type = "button";
+              button.className = "secondary";
+              button.dataset.evidenceMutation = "true";
             }
-          });
-          actions.append(edit, remove);
-          item.append(heading, meta, content, sources, actions);
+            edit.textContent = t("evidence.edit");
+            remove.textContent = t("evidence.delete");
+            edit.addEventListener("click", () => startEditor(record));
+            remove.addEventListener("click", () => {
+              if (writable() && window.confirm(t("evidence.confirmDelete", {id: record.id}))) {
+                void request("DELETE", {evidence_ids: [record.id]});
+              }
+            });
+            actions.append(edit, remove);
+            item.append(actions);
+          }
           list.append(item);
         }
       }
@@ -1940,68 +2022,94 @@
     }
 
     async function request(method = "GET", body = undefined) {
-      if (!dialog.open || pending || (method !== "GET" && !writable())) return;
-      if (!sessionId) {
-        snapshot = null;
-        render();
-        return;
-      }
-      const sid = sessionId;
+      if (!visible() || pending || !eligible(selectedRun) || (method !== "GET" && !writable()) || !sessionId) return;
+      const sid = sessionId, run = selectedRun, version = selectionVersion;
       pending = true;
       controls();
       try {
-        const response = await api(endpoint(), method, body);
-        const next = await response.json();
-        if (sid !== sessionId || !dialog.open) return;
+        const url = endpoint() + (method === "GET" ? "?run_id=" + encodeURIComponent(run) : "");
+        const next = await (await api(url, method, body)).json();
+        if (version !== selectionVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
         const changed = JSON.stringify(snapshot) !== JSON.stringify(next);
         snapshot = next;
+        // Refresh the shared run selector only when the lightweight catalog
+        // changes, not on every Evidence poll (the context payload may be large).
+        if (Array.isArray(next.sub_runs)) {
+          const catalog = JSON.stringify(next.sub_runs);
+          const shown = JSON.stringify([...contextRunSelect.options].map(option => option.value).filter(value => value.startsWith("sub-")));
+          if (catalog !== lastRunCatalog && catalog !== shown) requestWorkingContext();
+          lastRunCatalog = catalog;
+        }
         if (method !== "GET") {
           editor.hidden = true;
           editingId = null;
+          closeSource();
         }
-        // Avoid losing focus/scroll in the list on unchanged polls.
         if (changed || method !== "GET") render();
         if (method !== "GET" || readError) error.hidden = true;
         readError = false;
       } catch (failure) {
-        if (sid !== sessionId || !dialog.open) return;
-        // Never call showApiError: a failed read must not clear global busy.
+        if (version !== selectionVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
         error.textContent = String(failure?.message || failure);
         error.hidden = false;
         readError = method === "GET";
         if (readError || failure.status === 409 || failure.status === 403) {
           snapshot = null;
+          closeSource();
           render();
+          if (failure.status === 404 && run !== "main") requestWorkingContext();
         }
       } finally {
         pending = false;
         controls();
+        if (visible() && (version !== selectionVersion || sid !== selectedSession || run !== selectedRun)) void request();
       }
     }
 
-    open.addEventListener("click", () => {
-      if (!sessionId) return;
+    function resetSelection() {
+      selectionVersion++;
       snapshot = null;
       editingId = null;
       editor.hidden = true;
       error.hidden = true;
       readError = false;
-      render();
-      dialog.showModal();
-      void request();
-      timer = window.setInterval(() => { if (editor.hidden) void request(); }, 2000);
-    });
-    dialog.addEventListener("close", () => {
-      if (timer !== null) window.clearInterval(timer);
-      timer = null;
-    });
-    refresh.addEventListener("click", () => { error.hidden = true; void request(); });
-    close.addEventListener("click", () => dialog.close());
+      closeSource();
+    }
+
+    refreshEvidencePanel = () => {
+      if (!visible()) {
+        if (timer !== null) window.clearInterval(timer);
+        timer = null;
+        // Switching to Messages/Tools within the same dialog should not
+        // discard an in-progress edit. Changing run/session or closing it does.
+        if (workingContextDialog.open && selectedRun === contextRunSelect.value && selectedSession === sessionId) {
+          closeSource();
+          return;
+        }
+        selectedRun = selectedSession = null;
+        lastRunCatalog = null;
+        resetSelection();
+        return;
+      }
+      if (selectedRun !== contextRunSelect.value || selectedSession !== sessionId) {
+        selectedRun = contextRunSelect.value;
+        selectedSession = sessionId;
+        resetSelection();
+        render();
+      }
+      if (editor.hidden) void request();
+      if (timer === null) timer = window.setInterval(() => { if (editor.hidden) void request(); }, 2000);
+    };
+    workingContextDialog.addEventListener("close", refreshEvidencePanel);
+    add.addEventListener("click", () => startEditor());
     cancel.addEventListener("click", () => {
       editor.hidden = true;
       editingId = null;
       controls();
     });
+    sourceClose.addEventListener("click", closeSource);
+    sourcePrev.addEventListener("click", () => { if (sourcePage?.previous_offset != null) void openSource(sourcePage.ref, sourcePage.previous_offset); });
+    sourceNext.addEventListener("click", () => { if (sourcePage?.next_offset != null) void openSource(sourcePage.ref, sourcePage.next_offset); });
     editor.addEventListener("submit", event => {
       event.preventDefault();
       if (!writable()) return;
@@ -2010,7 +2118,7 @@
         source_refs: refs.value.split(",").map(value => value.trim()).filter(Boolean)
       });
     });
-    window.addEventListener("cli-agent-language-change", render);
+    window.addEventListener("cli-agent-language-change", () => { render(); renderSourcePage(); });
   }
   initializeEvidenceDialog();
 
