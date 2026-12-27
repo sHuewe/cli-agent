@@ -75,7 +75,7 @@ async def test_native_managed_capability_owns_evidence_and_plan_is_independent(m
     owner._append_tool_error = ConversationMixin._append_tool_error.__get__(owner)
     owner._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(owner)
     from cli_agent.runtime.product_phase import PhaseRunState
-    runner = runtime.ProductPhase(owner, messages=messages, tools=state.tool_definitions(),
+    runner = runtime.create_product_phase(owner, messages=messages, tools=state.tool_definitions(),
                                  routes={}, enabled_server_names=set(), max_tool_calls=3,
                                  phase="main", knowledge_state=None, max_concept_reads=None, state=PhaseRunState())
     assert await runner.run() == "21 C"
@@ -109,7 +109,7 @@ async def test_flow_cannot_call_native_evidence_outside_allowlist():
     owner._append_tool_error = ConversationMixin._append_tool_error.__get__(owner)
     owner._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(owner)
     from cli_agent.runtime.product_phase import PhaseRunState
-    runner = runtime.ProductPhase(owner, messages=[{"role": "system", "content": "rules"}],
+    runner = runtime.create_product_phase(owner, messages=[{"role": "system", "content": "rules"}],
                                  tools=state.tool_definitions(), routes={}, enabled_server_names=set(),
                                  max_tool_calls=3, phase="main", knowledge_state=None,
                                  max_concept_reads=None, state=PhaseRunState())

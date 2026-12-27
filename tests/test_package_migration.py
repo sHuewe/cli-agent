@@ -20,7 +20,10 @@ IMPLEMENTATIONS = {
         "model", "model_factory", "model_http",
         "prompt_template",
     ),
-    "native": ("provider", "runtime", "evidence", "model_io", "toolsets", "deferred"),
+    "native": (
+        "provider", "runtime", "phase_graph", "conversation_phase", "knowledge_phase",
+        "evidence", "model_io", "toolsets", "deferred",
+    ),
     "evidence": ("capability", "core", "cleanup", "validation", "source_aliases"),
     "context": (
         "file_context", "web_context", "web_context_agent",

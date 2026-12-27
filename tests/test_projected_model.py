@@ -7,7 +7,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from cli_agent.native.model_io import admitted_graph_response
 from cli_agent.native.provider import product_response
-from cli_agent.native.runtime import ProjectedModel
+from cli_agent.native.phase_graph import ProjectedModel
 
 
 @pytest.mark.parametrize("raw", [None, "", [], "null", "false", '{"x":'])

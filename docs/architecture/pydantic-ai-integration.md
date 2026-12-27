@@ -145,7 +145,11 @@ Core output validators handle Planning/Knowledge retries; product output/schema
 checks and evidence acceptance remain authoritative.
 
 **Code:** [AgentFactory](../../src/cli_agent/native/factory.py),
-[ProductPhase and ProjectedModel](../../src/cli_agent/native/runtime.py),
+[common product phase lifecycle and admission](../../src/cli_agent/native/runtime.py),
+[shared graph and ProjectedModel](../../src/cli_agent/native/phase_graph.py),
+[Main/Sub conversation policies](../../src/cli_agent/native/conversation_phase.py),
+[Knowledge retrieval and selection policy](../../src/cli_agent/native/knowledge_phase.py),
+[Planning preparation policy](../../src/cli_agent/runtime/planning.py),
 [live external PolicyToolset](../../src/cli_agent/native/toolsets.py),
 [model factory](../../src/cli_agent/models/model_factory.py),
 [native model exchange](../../src/cli_agent/native/model_io.py),

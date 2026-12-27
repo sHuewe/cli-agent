@@ -191,8 +191,7 @@ class EvidenceProductBridge(AbstractCapability):
             return request_context
         # Before canonical history and the evidence projection are rebuilt,
         # when all previous model/tool/validation/sub-run effects have settled.
-        await self.phase.pause_before_main_request()
-        await self.phase.prepare_main_prompt()
+        await self.phase.prepare_model_input()
         messages = native_messages(self.phase.messages, trusted_tool_results=True,
                                    evidence_state=self.phase.agent._evidence_state)
         return replace(request_context, messages=messages)
