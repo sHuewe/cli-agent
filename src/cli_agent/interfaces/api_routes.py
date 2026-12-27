@@ -521,6 +521,13 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             "cleanup_runs": agent.cleanup_run_snapshots() if callable(getattr(agent, "cleanup_run_snapshots", None)) else [],
             "evidence_validation_runs": agent.evidence_validation_run_snapshots() if callable(
                 getattr(agent, "evidence_validation_run_snapshots", None)) else [],
+            # Keep the runtime toggle API separate from model diagnostics. In
+            # a sub-run the coordinator temporarily owns the child's skills
+            # and evidence state, so only preview the catalog while idle.
+            "working_tools": agent.working_tools_snapshot() if callable(
+                getattr(agent, "working_tools_snapshot", None)) else [],
+            "current_tools": agent.current_tools_snapshot() if not session._busy and callable(
+                getattr(agent, "current_tools_snapshot", None)) else None,
             "tools": agent.tool_states_snapshot(),
             "contexts": agent.context_states_snapshot(),
             "okf": agent.okf_status_snapshot(),
