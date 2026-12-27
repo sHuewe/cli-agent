@@ -83,7 +83,7 @@ no second production model/tool loop or engine selection switch.
 **Code:** [conversation orchestration](../../src/cli_agent/runtime/agent_conversation.py),
 [planning](../../src/cli_agent/runtime/planning.py),
 [image extraction](../../src/cli_agent/runtime/image_extraction.py),
-[evidence validation](../../src/cli_agent/state/evidence_validation.py),
+[evidence validation](../../src/cli_agent/evidence/validation.py), [product validation transport](../../src/cli_agent/native/evidence.py),
 [sub-runs](../../src/cli_agent/state/sub_runs.py).
 
 ## DFD 1.2 — Native graph, model adapter and network request

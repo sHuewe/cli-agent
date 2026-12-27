@@ -29,7 +29,10 @@ from cli_agent.evidence.validation import (
     build_validation_payload, preview_state, validate_change,
 )
 
-EVIDENCE_TOOL_NAMES = _NAMES = frozenset({"agent__add_evidence", "agent__update_evidence", "agent__remove_evidence"})
+ADD_EVIDENCE_TOOL_NAME = "agent__add_evidence"
+UPDATE_EVIDENCE_TOOL_NAME = "agent__update_evidence"
+REMOVE_EVIDENCE_TOOL_NAME = "agent__remove_evidence"
+EVIDENCE_TOOL_NAMES = _NAMES = frozenset({ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME})
 EvidenceType = Literal["observation", "calculation", "hypothesis"]
 _INSTRUCTIONS = """Maintain concise source-linked working findings using agent__add_evidence,
 agent__update_evidence and agent__remove_evidence. Save significant derived findings
@@ -319,9 +322,9 @@ class EvidenceCapability(AbstractCapability):
 
     def get_toolset(self):
         tools = FunctionToolset()
-        tools.add_function(self._add, name="agent__add_evidence", sequential=True)
-        tools.add_function(self._update, name="agent__update_evidence", sequential=True)
-        tools.add_function(self._remove, name="agent__remove_evidence", sequential=True)
+        tools.add_function(self._add, name=ADD_EVIDENCE_TOOL_NAME, sequential=True)
+        tools.add_function(self._update, name=UPDATE_EVIDENCE_TOOL_NAME, sequential=True)
+        tools.add_function(self._remove, name=REMOVE_EVIDENCE_TOOL_NAME, sequential=True)
         return tools.filtered(lambda ctx, definition: self.tool_filter(ctx, definition.name)) if self.tool_filter else tools
 
     @classmethod
@@ -497,8 +500,6 @@ class EvidenceCapability(AbstractCapability):
                 return self._registered_result(part)
             ref = state._register_result(key, tool_name=part.tool_name,
                                          content=trusted.snapshot, metadata=trusted.attributes)
-            if ref:
-                state._refresh_live_tool_definition()
             return ref
         key = self._result_key(message, part)
         if key in state.tool_results:

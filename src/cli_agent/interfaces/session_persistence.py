@@ -327,7 +327,6 @@ class SessionPersistence:
         for entry in evidence.evidences.values():
             entry.pop("plan_step_id", None)
         evidence._next_source_number = state["next_source_number"]
-        evidence._refresh_live_tool_definition()
         from cli_agent.runtime.image_extraction import ImageContext
         image_context = ImageContext.from_snapshot(document.get("image_context"))
         return {

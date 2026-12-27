@@ -36,7 +36,7 @@ from cli_agent.runtime.knowledge_diagnostics import (
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name
 from cli_agent.state.sub_runs import START_SUB_RUN, SUB_RUN_SOFT_TOOL_LIMIT, sub_run_tool
-from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
+from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
 from cli_agent.evidence.capability import EVIDENCE_TOOL_NAMES
 from cli_agent.native.evidence import evidence_capabilities
 from cli_agent.native.tool_results import deferred_tool_result
@@ -365,8 +365,6 @@ class ProductPhase:
         reserved = self.reserved_tool_call_ids | set(getattr(evidence, "tool_results", {}))
         _assign_tool_call_ids(message, messages, reserved_ids=reserved)
         messages.append(message)
-        if evidence is not None:
-            evidence.pending_error = None
         self.pending = message
         self.dispatched = False
         self.results = {}

@@ -7,10 +7,9 @@ import json
 import uuid
 from typing import Any
 
-from cli_agent.state.product_evidence import ProductEvidenceSession
-from cli_agent.state.evidence_tools import (
+from cli_agent.state.product_evidence import ProductEvidenceSession, source_artifacts_from_evidences
+from cli_agent.evidence.capability import (
     ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
-    source_artifacts_from_evidences,
 )
 from cli_agent.models.model import RetryingModelClient
 from cli_agent.settings.config import validate_skill_names
@@ -298,9 +297,6 @@ async def execute_sub_run(
     # neither parent nor subsequent children can assign them to other sources.
     local.context_source_aliases = parent.context_source_aliases
     local._sub_run_inherited_ids = set(ids)
-    # The child has no plan. Its evidence tool schemas must not advertise
-    # coordinator plan-step metadata, even after dynamic tool refreshes.
-    local._sub_run_no_plan = True
     # Do not advertise undelegated sandbox sources as candidate evidence.
     delegated_source_calls = {source["call_id"] for i in ids
                               for source in parent.evidences[i]["tool_calls"]}
@@ -346,7 +342,6 @@ async def execute_sub_run(
         entry.pop("plan_step_id", None)
     # A sub-run may read selected evidence, but cannot edit it.
     inherited = set(local.evidences)
-    local.refresh_model_tools()
     tools = [
         tool for tool in agent._model_tools()
         if tool["function"]["name"] not in {
@@ -546,7 +541,6 @@ async def execute_sub_run(
             parent.evidences = candidate
             for entry in additions.values():
                 parent.compact_sources(entry["tool_calls"])
-            parent._refresh_live_tool_definition()
             for call_id, source in local.tool_results.items():
                 if call_id not in parent.tool_results:
                     parent.tool_results[call_id] = copy.deepcopy(source)
@@ -555,7 +549,6 @@ async def execute_sub_run(
                     call_id = source["call_id"]
                     parent._remember_source_payload(call_id, local.source_payloads.get(call_id))
             parent._next_source_number = max(parent._next_source_number, local._next_source_number)
-            parent.refresh_model_tools()
         else:
             # No findings were imported for blocked/failed runs. Never return
             # local IDs that cannot be resolved in the coordinator's state.

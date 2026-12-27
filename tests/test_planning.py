@@ -11,8 +11,8 @@ from cli_agent.runtime.planning import (
     REENTRY, PlanningResult, _parse_plan, build_planning_handoff,
     planning_context_snapshot, run_planning,
 )
-from cli_agent.state.evidence_state import EvidenceState
-from cli_agent.state.evidence_tools import PLAN_TOOL_NAME
+from cli_agent.state.product_evidence import ProductEvidenceSession
+from cli_agent.state.plan import PLAN_TOOL_NAME
 
 
 def _tool(name, properties=None):
@@ -86,7 +86,7 @@ class PlanningHarness:
         self._flow_tool_allowlist = None
         self._disabled_tools = set()
         self._skills = SkillHarness()
-        self._evidence_state = EvidenceState() if evidence else None
+        self._evidence_state = ProductEvidenceSession() if evidence else None
         self._tool_routes = {REENTRY: (self, "request_additional_knowledge", object())}
         self.history = [{"role": "user", "content": "Prior scope"}]
         self.questions = []
@@ -476,7 +476,7 @@ def test_planning_handoff_preserves_initial_plan_when_evidence_state_rejects_it(
     before = copy.deepcopy(state.model_snapshot())
 
     # PLAN is valid on its own, but adding its step would exceed the
-    # EvidenceState limit of 16 steps. Exercise the real rejection path.
+    # ProductEvidenceSession limit of 16 steps. Exercise the real rejection path.
     payload = json.loads(build_planning_handoff(
         agent, PlanningResult(plan=PLAN),
     ).split("\n", 1)[1])

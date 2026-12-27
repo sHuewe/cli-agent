@@ -186,10 +186,10 @@ def test_sub_run_invalid_source_refs_receive_actionable_feedback() -> None:
     import asyncio
     from types import SimpleNamespace
     import pytest
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
 
-    coordinator = SimpleNamespace(_sub_runs=[], _evidence_state=EvidenceState())
+    coordinator = SimpleNamespace(_sub_runs=[], _evidence_state=ProductEvidenceSession())
     with pytest.raises(ValueError, match="source_refs, not evidence IDs") as error:
         asyncio.run(execute_sub_run(coordinator, {
             "task": "Investigate the selected time intervals and compare results.", "skills": [],
@@ -232,7 +232,7 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
     import asyncio
     import json
     from types import SimpleNamespace
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import MAX_SUB_RUN_TOOLS, execute_sub_run
     import cli_agent.runtime.agent_loop as agent_loop
 
@@ -249,7 +249,7 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
     agent = SimpleNamespace(
         max_tool_calls=15,
         _sub_runs=[],
-        _evidence_state=EvidenceState(),
+        _evidence_state=ProductEvidenceSession(),
         _active_servers=set(),
         _server_instructions={},
         _tool_routes={},
@@ -273,10 +273,10 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
 
 
 def test_delegated_evidence_context_resolves_only_trusted_live_artifacts() -> None:
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import _delegated_evidence_context
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("data-call", tool_name="data__resample_data",
                           artifact_metadata={"workspace_path": ".cli-agent/real.json",
                                              "records_path": "/rows", "row_count": 8})
@@ -317,7 +317,7 @@ def test_sub_run_retries_invalid_response_using_same_context_and_budget(monkeypa
     import json
     from types import SimpleNamespace
 
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
     import cli_agent.runtime.agent_loop as agent_loop
 
@@ -338,7 +338,7 @@ def test_sub_run_retries_invalid_response_using_same_context_and_budget(monkeypa
 
     monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
     agent = SimpleNamespace(
-        max_tool_calls=15, _sub_runs=[], _evidence_state=EvidenceState(),
+        max_tool_calls=15, _sub_runs=[], _evidence_state=ProductEvidenceSession(),
         _active_servers=set(), _server_instructions={}, _tool_routes={},
         _model_tools=lambda: [],
         _build_reference_context_message=lambda **kwargs: None,
@@ -361,7 +361,7 @@ def test_sub_run_stops_after_bounded_invalid_json_retries(monkeypatch) -> None:
     from types import SimpleNamespace
     import pytest
 
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
     from cli_agent.runtime.agent_conversation import MAX_RESPONSE_FORMAT_REPAIRS
     import cli_agent.runtime.agent_loop as agent_loop
@@ -374,7 +374,7 @@ def test_sub_run_stops_after_bounded_invalid_json_retries(monkeypatch) -> None:
 
     monkeypatch.setattr(agent_loop, "run_model_loop", invalid_response)
     agent = SimpleNamespace(
-        _sub_runs=[], _evidence_state=EvidenceState(),
+        _sub_runs=[], _evidence_state=ProductEvidenceSession(),
         _active_servers=set(), _server_instructions={}, _tool_routes={},
         _model_tools=lambda: [],
         _build_reference_context_message=lambda **kwargs: None,
@@ -506,35 +506,30 @@ def test_completed_sub_run_requires_new_source_backed_evidence() -> None:
     )["evidence_ids"] == []
 
 
-def test_sub_run_evidence_tools_ignore_plan_ids_and_hide_schema_field() -> None:
-    from cli_agent.state.evidence_state import EvidenceState
+def test_sub_run_evidence_tools_are_plan_independent() -> None:
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import _delegated_evidence_context, SUB_RUN_RULES
 
-    parent = EvidenceState()
+    parent = ProductEvidenceSession()
     parent.register_result("call-one", tool_name="sensor")
     parent.update_plan({"goal": "Investigate", "steps": [
         {"id": "step-1", "description": "Analyze", "status": "in_progress"}
     ]})
     parent.add_evidence({"id": "existing", "type": "observation",
-                         "statement": "Original finding.", "source_refs": ["S1"],
-                         "plan_step_id": "step-1"})
+                         "statement": "Original finding.", "source_refs": ["S1"]})
     inherited = _delegated_evidence_context(parent, ["existing"])
     assert "plan_step_id" not in inherited["existing_evidences"][0]
 
-    child = EvidenceState()
-    child._sub_run_no_plan = True
+    child = ProductEvidenceSession()
     child.register_result("child-call", tool_name="sensor")
     child.evidences["existing"] = dict(parent.evidences["existing"])
-    child.evidences["existing"].pop("plan_step_id")
     tools = child.tool_definitions()
     for tool in tools[1:]:
         assert "plan_step_id" not in tool["function"]["parameters"]["properties"]
     child.add_evidence({"id": "new", "type": "observation",
-                        "statement": "Child finding.", "source_refs": ["S1"],
-                        "plan_step_id": "step-1"})
+                        "statement": "Child finding.", "source_refs": ["S1"]})
     assert "plan_step_id" not in child.evidences["new"]
-    child.update_evidence({"id": "new", "statement": "Updated finding.",
-                           "plan_step_id": "step-1"})
+    child.update_evidence({"id": "new", "statement": "Updated finding."})
     assert "plan_step_id" not in child.evidences["new"]
     child.register_result("child-call-two", tool_name="sensor")
     assert all("plan_step_id" not in tool["function"]["parameters"]["properties"]
@@ -560,7 +555,7 @@ def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> N
     import asyncio
     from types import SimpleNamespace
     from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.settings.config import LoggingConfig
 
     class Model:
@@ -571,7 +566,7 @@ def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> N
                 for i in range(4)
             ]}
 
-    evidence = EvidenceState()
+    evidence = ProductEvidenceSession()
     evidence._sub_run_inherited_ids = {"old"}
     evidence.register_result("source-call", tool_name="external__read")
     evidence.add_evidence({"id": "new-finding", "type": "observation",

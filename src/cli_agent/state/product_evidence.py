@@ -8,12 +8,52 @@ from __future__ import annotations
 
 import copy
 import json
+from typing import Any
 
 from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
 from cli_agent.evidence.core import EvidenceInputError, visible_evidence_state
-from cli_agent.state.evidence_tools import MODEL_TOOLS, source_artifacts_from_evidences
 from cli_agent.state.product_sources import ProductSourceRegistry
-from cli_agent.state.plan import PlanState
+from cli_agent.state.plan import PLAN_TOOL, PlanState
+
+
+def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
+    """Expose only live, backend-verified artifacts cited by saved evidences.
+
+    Each source_ref appears at most once, regardless of how many findings cite
+    it. No model-supplied paths or unrelated tool results enter this mapping.
+    """
+    artifacts: dict[str, dict[str, Any]] = {}
+    for evidence in entries.values():
+        for source in evidence["tool_calls"]:
+            ref = source.get("source_ref")
+            path = source.get("workspace_path")
+            if not isinstance(ref, str) or source.get("artifact_expired"):
+                continue
+            entry: dict[str, Any] = {}
+            sandbox_artifacts = source.get("sandbox_artifacts")
+            if isinstance(sandbox_artifacts, list) and sandbox_artifacts:
+                entry["artifacts"] = copy.deepcopy(sandbox_artifacts)
+            if not isinstance(path, str) or not path:
+                if entry:
+                    artifacts[ref] = entry
+                continue
+            entry["workspace_path"] = path
+            records_path = source.get("records_path")
+            if isinstance(records_path, str):
+                entry["records_path"] = records_path
+            record_sets = source.get("record_sets")
+            if isinstance(record_sets, list):
+                pointers = [
+                    {"records_path": item["records_path"]}
+                    for item in record_sets
+                    if isinstance(item, dict)
+                    and isinstance(item.get("records_path"), str)
+                ]
+                if pointers:
+                    entry["record_sets"] = pointers
+            artifacts[ref] = entry
+    return artifacts
+
 
 
 class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
@@ -93,7 +133,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
                 "compacted_tool_call_ids": sorted(self.compacted)}
 
     def tool_definitions(self):
-        return [copy.deepcopy(MODEL_TOOLS[0]), *[
+        return [copy.deepcopy(PLAN_TOOL), *[
             {"type": "function", "function": {"name": tool.name,
              "description": tool.description, "parameters": copy.deepcopy(tool.parameters_json_schema)}}
             for tool in EvidenceCapability.tool_definitions()

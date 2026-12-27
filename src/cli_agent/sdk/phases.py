@@ -45,7 +45,7 @@ def configured_phase_agent(
         KNOWLEDGE_COVERAGE_PROMPT,
     )
     from cli_agent.runtime.image_extraction import IMAGE_EXTRACTION_PROMPT
-    from cli_agent.state.evidence_validation import VALIDATION_SYSTEM_PROMPT
+    from cli_agent.evidence.validation import VALIDATION_SYSTEM_PROMPT
     from cli_agent.state.sub_runs import SUB_RUN_RULES
     base = _resolve_base_system_prompt(workspace.resolve(), config.agent.system_prompt,
                                        system_prompt_override, ()) or BASE_SYSTEM_PROMPT

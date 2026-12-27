@@ -10,13 +10,13 @@ import pytest
 from cli_agent.interfaces.agent_api import AgentApiService, create_app
 from cli_agent.interfaces.session_persistence import SessionPersistence
 from cli_agent.interfaces.web_ui_sessions import BrowserSessionRegistry
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 
 
 class FakeAgent:
     def __init__(self):
         self.history = []
-        self._evidence_state = EvidenceState()
+        self._evidence_state = ProductEvidenceSession()
 
     async def __aenter__(self):
         return self
@@ -173,7 +173,7 @@ def test_restored_context_preview_uses_current_policy_and_saved_history():
             {"role": "user", "content": "Earlier question"},
             {"role": "assistant", "content": "Earlier answer"},
         ]
-        _evidence_state = EvidenceState()
+        _evidence_state = ProductEvidenceSession()
 
         def _build_system_prompt(self):
             return "Current configured policy"

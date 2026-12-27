@@ -5,8 +5,8 @@ import copy
 
 import pytest
 
-from cli_agent.state.evidence_state import EvidenceState
-from cli_agent.state.evidence_tools import EvidenceInputError
+from cli_agent.state.product_evidence import ProductEvidenceSession
+from cli_agent.evidence.core import EvidenceInputError
 
 
 def _plan():
@@ -17,7 +17,7 @@ def _plan():
 
 
 def test_short_source_refs_are_stable_and_verified():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     assert state.register_result("very-long-tool-call-1", tool_name="energy__history",
                                  artifact_metadata={"workspace_path": "mcp-data-a/r.json",
                                                     "records_path": "/points",
@@ -29,7 +29,7 @@ def test_short_source_refs_are_stable_and_verified():
     state.update_plan(_plan())
     state.add_evidence({"id": "measure", "type": "calculation",
                         "statement": "Resampled power values.",
-                        "source_refs": ["S1", "S2"], "plan_step_id": "compute"})
+                        "source_refs": ["S1", "S2"]})
     refs = state.evidences["measure"]["tool_calls"]
     assert [x["source_ref"] for x in refs] == ["S1", "S2"]
     assert [x["call_id"] for x in refs] == ["very-long-tool-call-1", "long-call-2"]
@@ -38,24 +38,23 @@ def test_short_source_refs_are_stable_and_verified():
     assert refs[0]["row_count"] == 20
     assert state.compacted == {"very-long-tool-call-1", "long-call-2"}
     source_schema = state.tool_definitions()[1]["function"]["parameters"]["properties"]["source_refs"]["items"]
-    assert source_schema["enum"] == ["S1", "S2"]
+    assert "enum" not in source_schema
     snapshot = copy.deepcopy(state.snapshot())
     with pytest.raises(EvidenceInputError, match="Unbekannte"):
         state.add_evidence({"id": "bad", "type": "observation",
-                            "statement": "Wrong source.", "source_refs": ["S999"],
-                            "plan_step_id": "read"})
+                            "statement": "Wrong source.", "source_refs": ["S999"]})
     assert state.snapshot() == snapshot
 
 
 def test_new_task_preserves_evidence_but_not_plan_or_expired_paths():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("first-run", tool_name="sensor",
                           artifact_metadata={"workspace_path": "mcp-data/r1.json",
                                              "records_path": "/rows"})
     state.update_plan(_plan())
     state.add_evidence({"id": "fact", "type": "observation",
                         "statement": "A result worth remembering.",
-                        "source_refs": ["S1"], "plan_step_id": "read"})
+                        "source_refs": ["S1"]})
     state.begin_task()
     assert state.plan is None
     assert state.evidences["fact"]["statement"] == "A result worth remembering."
@@ -68,41 +67,37 @@ def test_new_task_preserves_evidence_but_not_plan_or_expired_paths():
         {"id": "read", "status": "in_progress", "description": "Different task"},
     ]})
     state.add_evidence({"id": "new", "type": "observation",
-                        "statement": "New session finding.", "source_refs": ["S2"],
-                        "plan_step_id": "read"})
+                        "statement": "New session finding.", "source_refs": ["S2"]})
     assert set(state.evidences) == {"fact", "new"}
     assert state.evidences["fact"]["tool_calls"][0]["call_id"] == "first-run"
     assert state.evidences["new"]["tool_calls"][0]["call_id"] == "second-run"
 
 
 def test_plan_and_evidence_updates_are_independent():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.update_plan(_plan())
     state.update_plan({"steps": [{"id": "read", "status": "completed"}]})
     assert state.plan["steps"][0]["description"] == "Read data"
     assert state.plan["steps"][0]["status"] == "completed"
     state.register_result("call-a", tool_name="sensor")
     state.add_evidence({"id": "note", "type": "observation", "statement": "Initial",
-                        "source_refs": ["S1"], "plan_step_id": "read"})
+                        "source_refs": ["S1"]})
     state.update_evidence({"id": "note", "statement": "Revised"})
     assert state.evidences["note"]["statement"] == "Revised"
     assert state.evidences["note"]["tool_calls"][0]["source_ref"] == "S1"
     before = copy.deepcopy(state.snapshot())
     with pytest.raises(EvidenceInputError, match="existiert"):
         state.add_evidence({"id": "note", "type": "observation",
-                            "statement": "Duplicate", "source_refs": ["S1"],
-                            "plan_step_id": "read"})
+                            "statement": "Duplicate", "source_refs": ["S1"]})
     assert state.snapshot() == before
-    with pytest.raises(EvidenceInputError, match="Planschritt"):
-        state.update_plan({"remove_step_ids": ["read"]})
-    assert state.snapshot() == before
-    state.update_evidence({"id": "note", "remove": True})
     state.update_plan({"remove_step_ids": ["read"]})
+    assert state.evidences["note"]["statement"] == "Revised"
+    state.update_evidence({"id": "note", "remove": True})
     assert state.plan["steps"][0]["id"] == "compute"
 
 
 def test_source_registry_is_session_bounded_and_ids_never_reused():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     for i in range(1003):
         ref = state.register_result(f"call-{i}", tool_name="sensor")
         assert ref == f"S{i + 1}"
@@ -155,7 +150,7 @@ def test_main_loop_routes_new_evidence_revisions_and_removals():
             assert "old" not in state.evidences
             return {"role": "assistant", "content": "Done"}
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("sensor-call", tool_name="sensor")
     state.add_evidence({"id": "old", "type": "observation",
                         "statement": "Original", "source_refs": ["S1"]})
@@ -201,7 +196,7 @@ def test_server_owned_tool_takes_precedence_even_if_frontend_dict_is_poisoned():
             assert state.plan is not None
             return {"role": "assistant", "content": "Done"}
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     agent = SimpleNamespace(
         _evidence_state=state, model_client=Model(),
         _agui_frontend_tools={"agent__update_plan": {"function": {}}},
@@ -244,7 +239,7 @@ def test_provider_id_reused_across_questions_receives_new_registered_id():
                 meta=None, isError=False,
             )
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     assert state.register_result("reused-provider-id", tool_name="old_sensor") == "S1"
     state.add_evidence({"id": "old", "type": "observation",
                         "statement": "Previous reading", "source_refs": ["S1"]})
@@ -282,24 +277,15 @@ def test_provider_id_reused_across_questions_receives_new_registered_id():
     assert state.evidences["old"]["tool_calls"][0]["call_id"] == "reused-provider-id"
 
 
-def test_cited_refs_remain_in_both_model_tool_enums_after_96_new_results():
-    state = EvidenceState()
+def test_cited_refs_remain_usable_after_96_new_results():
+    state = ProductEvidenceSession()
     state.register_result("first", tool_name="sensor")
     state.add_evidence({"id": "fact", "type": "observation",
                         "statement": "Old relevant source", "source_refs": ["S1"]})
     for n in range(2, 111):
         state.register_result(f"call-{n}", tool_name="sensor")
-    for tool in state.tool_definitions()[1:]:
-        if tool["function"]["name"] == "agent__remove_evidence":
-            continue
-        offered = tool["function"]["parameters"]["properties"]["source_refs"]["items"]["enum"]
-        assert "S1" in offered
-        assert "S110" in offered
-        assert "S2" not in offered
-        assert len(offered) == 97
     state.update_evidence({"id": "fact", "source_refs": ["S1", "S110"]})
     assert [s["source_ref"] for s in state.evidences["fact"]["tool_calls"]] == ["S1", "S110"]
-
 
 def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
     import asyncio

@@ -12,7 +12,8 @@ from cli_agent.runtime import agent_loop, product_phase
 from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.product_evidence import ProductEvidenceSession
-from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME, PLAN_TOOL_NAME
+from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
+from cli_agent.state.plan import PLAN_TOOL_NAME
 from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
 

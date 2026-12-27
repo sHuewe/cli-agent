@@ -21,10 +21,9 @@ from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.knowledge_diagnostics import knowledge_stage
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
 from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
-from cli_agent.state.evidence_state import EvidenceError
-from cli_agent.state.evidence_tools import (
-    PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME,
-    REMOVE_EVIDENCE_TOOL_NAME, EvidenceInputError,
+from cli_agent.state.plan import PLAN_TOOL_NAME
+from cli_agent.evidence.capability import (
+    ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
 )
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
 from cli_agent.platform.telemetry import traced_model_loop
@@ -186,7 +185,7 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
         try:
             args = parse_tool_arguments(internal_call["function"].get("arguments"))
             result_text = json.dumps(evidence.update_plan(args), ensure_ascii=False)
-        except (EvidenceError, EvidenceInputError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        except (TypeError, ValueError) as exc:
             status = "error"
             result_text = json.dumps({"status": "error", "error": str(exc)[:1800],
                                       "plan": evidence.compact_plan(evidence.plan)}, ensure_ascii=False)

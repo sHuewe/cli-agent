@@ -81,5 +81,4 @@ def apply_cleanup_delta(state: Any, delta: Any) -> bool:
     if candidate == before:
         return False
     state.evidences = candidate
-    state.refresh_model_tools()
     return True

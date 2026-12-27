@@ -4,7 +4,7 @@ import copy
 import json
 from types import SimpleNamespace
 
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 
 
 def _plan():
@@ -15,7 +15,7 @@ def _plan():
 
 
 def test_plan_creation_update_and_noop_feedback():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     created = state.update_plan(_plan())
     assert created["status"] == "created"
     assert created["plan"]["steps"][0] == {"id": "s1", "status": "in_progress"}
@@ -36,7 +36,7 @@ def test_plan_creation_update_and_noop_feedback():
 
 
 def test_compact_projection_retains_internal_provenance():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("opaque-tool-id", tool_name="sensor", artifact_metadata={
         "workspace_path": "mcp-data/abc.json",
         "records_path": "/points", "row_count": 101,
@@ -48,6 +48,7 @@ def test_compact_projection_retains_internal_provenance():
     assert state.model_snapshot() == {"evidences": [{
         "id": "fact", "type": "observation",
         "statement": "Observed 17 W", "source_refs": ["S1"],
+        "validation_status": "not_validated",
     }], "source_artifacts": {
         "S1": {"workspace_path": "mcp-data/abc.json", "records_path": "/points"}
     }}
@@ -77,7 +78,7 @@ def test_plan_feedback_is_model_visible():
                 }]}
             return {"role": "assistant", "content": "done"}
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     agent = SimpleNamespace(
         _evidence_state=state, model_client=Model(),
         _agui_frontend_tools={}, logging_config=LoggingConfig(),
@@ -96,7 +97,7 @@ def test_plan_feedback_is_model_visible():
 
 
 def test_model_projection_appends_single_snapshot_after_completed_tool_results():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.update_plan(_plan())
     messages = [
         {"role": "system", "content": "rules"},
@@ -120,7 +121,7 @@ def test_model_projection_appends_single_snapshot_after_completed_tool_results()
 
 
 def test_validation_rejection_tracking_is_task_local_and_preserves_protocol():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     ref = state.register_result("source", tool_name="sensor", content="17 W")
     messages = [
         {"role": "assistant", "content": "", "tool_calls": [
@@ -138,7 +139,10 @@ def test_validation_rejection_tracking_is_task_local_and_preserves_protocol():
     ]
     original = copy.deepcopy(messages)
     state.note_evidence_validation_result("finding", "reject-1")
-    assert state.project(messages) == messages
+    projected = state.project(messages)
+    assert [m["tool_call_id"] for m in projected if m["role"] == "tool"] == ["source", "reject-1", "reject-2", "other"]
+    assert projected[1]["content"] == "[Quelle S1: sensor]\n17 W"
+    assert projected[2]["content"] == "first rejection"
     state.note_evidence_validation_result("finding", "reject-2")
     state.note_evidence_validation_result("different", "other")
     projected = state.project(messages)
@@ -167,7 +171,7 @@ def test_model_loop_compacts_only_same_id_semantic_rejections_after_revalidation
     from cli_agent.runtime.agent_loop import run_model_loop
     from cli_agent.settings.config import LoggingConfig
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     ref = state.register_context("file", "ratings", "Schmidt 1134")
     # Start with a valid finding to exercise the update path too.
     state.add_evidence({"id": "existing", "type": "observation",

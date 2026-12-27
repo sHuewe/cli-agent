@@ -345,9 +345,9 @@ def test_session_artifact_store_rejects_forbidden_directories(tmp_path: Path) ->
 
 @pytest.mark.parametrize("mode", ["no-access", "no-store", "declined", "exception", "unexpected-exception"])
 def test_metadata_only_is_never_forwarded_to_model_or_evidence(tmp_path, monkeypatch, mode):
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     agent = _agent(tmp_path, access="none" if mode == "no-access" else "read")
-    agent._evidence_state = EvidenceState()
+    agent._evidence_state = ProductEvidenceSession()
     if mode == "no-store":
         agent._result_artifacts = None
     elif mode == "declined":

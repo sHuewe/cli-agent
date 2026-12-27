@@ -12,6 +12,8 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Removed
 
+- Remove the obsolete internal evidence state, tool schemas, validation and cleanup paths now replaced by the shared Evidence Capability. Preserve session migration, independent product planning, and product diagnostic history.
+
 - Remove the obsolete direct OpenAI chat client, separate standalone workspace Vision HTTP transport and their unused message/response conversions. Deprecated Vision environment configuration uses the shared native provider, including administrative TLS/credentials and a bounded response. Keep token/context limits, retry policy, telemetry, audit and AI output labeling; share the native tool-definition projection across product toolsets and provider requests.
 
 ### Added

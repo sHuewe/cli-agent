@@ -24,7 +24,7 @@ from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_C
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS
 from cli_agent.state.plan import validate_plan
-from cli_agent.state.evidence_tools import PLAN_TOOL_NAME
+from cli_agent.state.plan import PLAN_TOOL_NAME
 from cli_agent.state.message_visibility import messages_for_model
 
 logger = logging.getLogger(__name__)

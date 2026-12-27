@@ -23,7 +23,7 @@ from cli_agent.platform import os_mcp_server, vision_analysis
 from cli_agent.platform.os_operations import Workspace
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.settings.config import load_config, vision_agent_options, McpServerConfig
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"example-image"
 JPEG = b"\xff\xd8\xffexample"
@@ -280,7 +280,7 @@ def test_snapshot_round_trip_images(tmp_path, at_history_limit):
         *({"type": "image", "source": {"type": "data", "mimeType": part["mime_type"],
                                        "value": part["data"]}} for part in parts),
     ]}
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     if at_history_limit:
         # A normal persisted source also needs room outside the image budget.
         state.tool_results["call-1"] = {"source_ref": "S1"}
@@ -328,7 +328,7 @@ async def test_shared_model_tool_and_disabled_registration(tmp_path, monkeypatch
 
 
 def test_evidence_image_identity_distinguishes_same_text():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     first = state.user_message_for_model("Describe", images=normalize_images([image()]))
     second = state.user_message_for_model("Describe", images=normalize_images([ImageAttachment("image/jpeg", JPEG)]))
     assert first["content"] != second["content"]
@@ -362,9 +362,8 @@ async def test_sdk_native_attachment_forwarding(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_validation_receives_cited_image_not_description_alone():
-    from cli_agent.state.evidence_validation import validate_operation
-    from cli_agent.state.evidence_tools import EvidenceInputError
-    state = EvidenceState()
+    from evidence_test_support import invoke_evidence
+    state = ProductEvidenceSession()
     input_message = state.user_message_for_model("Describe", current=True, images=normalize_images([image()]))
     requests = []
 
@@ -377,12 +376,14 @@ async def test_validation_receives_cited_image_not_description_alone():
                             _last_working_messages=[input_message])
     args = {"id": "finding", "type": "observation", "statement": "Image finding",
             "source_refs": [state.current_user_source_ref]}
-    assert await validate_operation(agent, state, "add_evidence", args)
+    assert (await invoke_evidence(agent, state, "add_evidence", args))["validation_status"] == "supported"
     assert requests[0][1]["images"] == normalize_images([image()])
     assert json.loads(requests[0][1]["content"])["sources"][0]["attached_image_positions"] == [1]
     agent._last_working_messages = []
-    with pytest.raises(EvidenceInputError, match="image unavailable"):
-        await validate_operation(agent, state, "add_evidence", args)
+    result = await invoke_evidence(agent, state, "update_evidence",
+                                   {"id": args["id"], "statement": "New image finding"})
+    assert result["status"] == "error"
+    assert "image unavailable" in result["reason"]
 
 
 @pytest.mark.asyncio
@@ -541,8 +542,7 @@ async def test_image_extraction_precedes_planning_and_uses_vision_override(tmp_p
 @pytest.mark.asyncio
 async def test_reextraction_and_visual_validation_only_use_cited_image(tmp_path):
     from cli_agent.runtime.image_extraction import image_reference, REQUEST_IMAGE_EXTRACTION
-    from cli_agent.state.evidence_validation import validate_operation
-    from cli_agent.state.evidence_tools import EvidenceInputError
+    from evidence_test_support import invoke_evidence
 
     model = Model()
     async with CliAgent(tmp_path, model, (), vision_enabled=True,
@@ -565,10 +565,12 @@ async def test_reextraction_and_visual_validation_only_use_cited_image(tmp_path)
             return {"content": json.dumps({"status": "supported", "reason": "checked image"})}
 
         model.chat = validate_chat
-        assert await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        assert (await invoke_evidence(agent, agent._evidence_state, "add_evidence", args))["validation_status"] == "supported"
         del agent._image_context.images[ref]
-        with pytest.raises(EvidenceInputError, match="image unavailable"):
-            await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        result = await invoke_evidence(agent, agent._evidence_state, "update_evidence",
+                                       {"id": args["id"], "statement": "New image finding"})
+        assert result["status"] == "error"
+        assert "image unavailable" in result["reason"]
         assert (await session.call_tool(name, {"image_ref": ref, "question": "Read again"})).isError
 
 
@@ -592,7 +594,7 @@ def test_image_archive_evicts_originals_but_preserves_text_sources():
 async def test_configured_vision_inherits_parent_retry_policy(tmp_path, monkeypatch, vision_override):
     from cli_agent.models.model import ModelRequestError, ModelRetryPolicy, RetryingModelClient, TokenUsage
     from cli_agent.runtime.image_extraction import REQUEST_IMAGE_EXTRACTION, image_reference
-    from cli_agent.state.evidence_validation import validate_operation
+    from evidence_test_support import invoke_evidence
 
     cfg = tmp_path / "config.toml"
     cfg.write_text('[model]\nmodel="main"\n[vision]\nenabled=true\n'
@@ -634,7 +636,7 @@ async def test_configured_vision_inherits_parent_retry_policy(tmp_path, monkeypa
         assert attempts == {"extraction": 4, "validation": 0}
         args = {"id": "finding", "type": "observation", "statement": "ERROR 42 is visible.",
                 "source_refs": [result.structuredContent["source_ref"]]}
-        assert await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        assert (await invoke_evidence(agent, agent._evidence_state, "add_evidence", args))["validation_status"] == "supported"
         assert attempts == {"extraction": 4, "validation": 2}
         assert len(agent._evidence_validation_runs) == 1
         assert parent.usage_history == [usage, usage, usage]

@@ -3,15 +3,17 @@ from __future__ import annotations
 import copy
 import pytest
 
-from cli_agent.state.evidence_state import EvidenceError, EvidenceState, EVIDENCE_TOOL, EVIDENCE_TOOL_NAME
+from cli_agent.state.product_evidence import ProductEvidenceSession
+from cli_agent.evidence.core import EvidenceInputError
+from cli_agent.evidence.capability import UPDATE_EVIDENCE_TOOL_NAME
 
 
-def _entry(call_id="call-1", evidence_id="e0"):
+def _entry(source_ref="S1", evidence_id="e0"):
     return {
         "id": evidence_id,
         "type": "observation",
         "statement": "Observed 100 W at 10:00Z.",
-        "tool_calls": [{"call_id": call_id, "description": "Power measurement"}],
+        "source_refs": [source_ref],
     }
 
 
@@ -23,7 +25,7 @@ def _history():
             {"id": "call-1", "type": "function", "function": {"name": "sensor", "arguments": "{}"}},
             {"id": "call-2", "type": "function", "function": {"name": "sensor", "arguments": "{}"}},
             {"id": "evidence-call", "type": "function",
-             "function": {"name": EVIDENCE_TOOL_NAME, "arguments": "{}"}},
+             "function": {"name": UPDATE_EVIDENCE_TOOL_NAME, "arguments": "{}"}},
         ]},
         {"role": "tool", "tool_call_id": "call-1", "content": "data 1"},
         {"role": "tool", "tool_call_id": "call-2", "content": "data 2"},
@@ -31,14 +33,14 @@ def _history():
 
 
 def test_source_artifacts_are_attached_and_reference_is_auto_compacted():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="data__select_data",
                           artifact_metadata={
                               "workspace_path": "mcp-data-123/r-1.json",
                               "records_path": "/rows",
                           })
     state.register_result("call-2", tool_name="sensor")
-    state.update({"evidences": [_entry()]})
+    state.add_evidence(_entry())
     evidence = state.snapshot()["evidences"][0]
     assert evidence["tool_calls"][0]["workspace_path"] == "mcp-data-123/r-1.json"
     assert evidence["tool_calls"][0]["records_path"] == "/rows"
@@ -61,7 +63,7 @@ def test_source_artifacts_are_attached_and_reference_is_auto_compacted():
 
 
 def test_new_evidence_preserves_only_cited_live_artifacts_without_duplicates():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("data", tool_name="data__derive_columns",
                           artifact_metadata={
                               "workspace_path": ".cli-agent/mcp-data-x/derived.json",
@@ -94,7 +96,7 @@ def test_new_evidence_preserves_only_cited_live_artifacts_without_duplicates():
 
 
 def test_expired_evidence_artifacts_are_not_projected_into_next_task():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("data", tool_name="data__select_data",
                           artifact_metadata={"workspace_path": ".cli-agent/temporary.json",
                                              "records_path": "/rows"})
@@ -111,65 +113,54 @@ def test_expired_evidence_artifacts_are_not_projected_into_next_task():
     assert state.snapshot()["compacted_tool_call_ids"] == []
 
 
-def test_discard_unreferenced_without_artifact_and_restore():
-    state = EvidenceState()
+def test_changed_user_evidence_releases_previously_compacted_source():
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor")
     state.register_result("call-2", tool_name="sensor")
-    state.update({"discard_tool_call_ids": ["call-1", "call-2"]})
-    assert all(m["role"] != "tool" for m in state.project(_history()))
-    state.update({"restore_tool_call_ids": ["call-2"]})
-    projection = state.project(_history())
-    assert [m["tool_call_id"] for m in projection if m["role"] == "tool"] == ["call-2"]
-    assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
-
+    state.add_evidence(_entry())
+    before = copy.deepcopy(state.evidences)
+    state.set_user_evidence(_entry("S2"), create=False)
+    state.release_changed_evidence_sources(before)
+    assert "call-1" not in state.compacted
+    assert any(m.get("tool_call_id") == "call-1" for m in state.project(_history()))
 
 def test_unknown_source_rejected_atomically():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor")
-    state.update({"evidences": [_entry()]})
+    state.add_evidence(_entry())
     before = state.snapshot()
-    with pytest.raises(EvidenceError, match="Unknown"):
-        state.update({"evidences": [_entry("missing", "e1")],
-                      "discard_tool_call_ids": ["call-1"]})
+    with pytest.raises(EvidenceInputError, match="Unbekannte"):
+        state.add_evidence(_entry("S999", "e1"))
     assert state.snapshot() == before
 
-
 def test_invalid_sources_and_payload_cannot_sneak_paths_into_evidence():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor",
                           artifact_metadata={"workspace_path": "owned.json"})
-    bad = _entry()
-    bad["tool_calls"][0]["workspace_path"] = "../other.json"
-    with pytest.raises(EvidenceError, match="Sources"):
-        state.update({"evidences": [bad]})
-    with pytest.raises(EvidenceError, match="Evidence"):
-        state.update({"evidences": [{**_entry(), "extra": "x"}]})
-
+    before = state.snapshot()
+    for bad in ({"tool_calls": [{"call_id": "call-1", "workspace_path": "../other.json"}]},
+                {"extra": "x"}):
+        with pytest.raises(EvidenceInputError):
+            state.add_evidence({**_entry(), **bad})
+        assert state.snapshot() == before
 
 def test_existing_evidence_is_replaced_and_can_be_removed():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor")
-    state.update({"evidences": [_entry()]})
+    state.add_evidence(_entry())
     changed = _entry()
     changed["statement"] = "Corrected measurement."
-    state.update({"evidences": [changed]})
+    state.update_evidence(changed)
     assert len(state.snapshot()["evidences"]) == 1
     assert state.snapshot()["evidences"][0]["statement"] == "Corrected measurement."
-    state.update({"remove_evidence_ids": ["e0"]})
+    state.remove_evidence({"evidence_ids": ["e0"]})
     assert state.snapshot()["evidences"] == []
 
 
-def test_failed_update_is_not_permanently_injected():
-    state = EvidenceState()
-    state.pending_error = "Incorrect source"
-    assert "Incorrect source" in state.project(_history())[-1]["content"]
-    state.register_result("call-1", tool_name="sensor")
-    state.update({"evidences": [_entry()]})
-    assert state.pending_error is None
 
 
 def test_no_evidence_has_no_added_context():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     history = _history()
     visible = state.project(history)
     assert len(visible) == len(history)
@@ -181,7 +172,7 @@ def test_internal_evidence_tool_call_is_transient_in_main_loop():
     from types import SimpleNamespace
     from cli_agent.runtime.agent_loop import run_model_loop
     from cli_agent.settings.config import LoggingConfig
-    from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
+    from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
 
     class Model:
         def __init__(self):
@@ -202,7 +193,7 @@ def test_internal_evidence_tool_call_is_transient_in_main_loop():
             self.seen.append(copy.deepcopy(messages))
             return self.responses.pop(0)
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     assert state.register_result("old-1", tool_name="sensor") == "S1"
     model = Model()
     agent = SimpleNamespace(
@@ -271,7 +262,7 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
     from types import SimpleNamespace
     from cli_agent.runtime.agent_loop import run_model_loop
     from cli_agent.settings.config import LoggingConfig
-    from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
+    from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
 
     class Model:
         def __init__(self):
@@ -316,7 +307,7 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
             )
 
     model = Model()
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     agent = SimpleNamespace(
         _evidence_state=state,
         model_client=model,
@@ -363,7 +354,7 @@ def test_evidence_updates_use_regular_tool_activity_events():
     from types import SimpleNamespace
     from cli_agent.runtime.agent_loop import run_model_loop
     from cli_agent.settings.config import LoggingConfig
-    from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME
+    from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME
 
     events = []
 
@@ -393,7 +384,7 @@ def test_evidence_updates_use_regular_tool_activity_events():
                 ]}
             return {"role": "assistant", "content": "done"}
 
-    evidence = EvidenceState()
+    evidence = ProductEvidenceSession()
     evidence.register_result("source-1", tool_name="sensor")
     agent = SimpleNamespace(
         model_client=Model(),
@@ -435,42 +426,28 @@ def test_evidence_updates_use_regular_tool_activity_events():
 
 
 def test_evidence_requires_at_least_one_verified_source():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("known-1", tool_name="measure")
-    entry = _entry("known-1")
-    entry["tool_calls"] = []
-    with pytest.raises(EvidenceError, match="at least one"):
-        state.update({"evidences": [entry]})
+    with pytest.raises(EvidenceInputError):
+        state.add_evidence({**_entry(), "source_refs": []})
+    with pytest.raises(EvidenceInputError):
+        state.add_evidence(_entry("S999"))
     assert not state.evidences
-    assert EVIDENCE_TOOL_NAME == "agent__update_evidence"
-
-    schema = __import__(
-        "cli_agent.state.evidence_state", fromlist=["EVIDENCE_TOOL"]
-    ).EVIDENCE_TOOL["function"]["parameters"]
-    assert schema["properties"]["evidences"]["items"]["properties"][
-        "tool_calls"]["minItems"] == 1
-
-    bad = _entry("unknown-1")
-    with pytest.raises(EvidenceError, match="known-1"):
-        state.update({"evidences": [bad]})
-    assert not state.evidences
-
-    state.update({"evidences": [_entry("known-1")]})
+    assert not state.compacted
+    state.add_evidence(_entry())
     assert state.snapshot()["compacted_tool_call_ids"] == ["known-1"]
-    # Removing evidence or explicitly discarding calls requires no new evidence.
-    state.update({"remove_evidence_ids": ["e0"]})
+    state.remove_evidence({"evidence_ids": ["e0"]})
     assert state.snapshot()["evidences"] == []
 
-
 def test_evidence_projection_keeps_sanitized_tool_completion():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("source", tool_name="sensor")
-    state.update({"evidences": [_entry("source")]})
+    state.add_evidence(_entry())
     history = [
         {"role": "system", "content": "rules"},
         {"role": "assistant", "content": "Saving findings", "tool_calls": [
             {"id": "ev-1", "type": "function", "function": {
-                "name": EVIDENCE_TOOL_NAME, "arguments": {}
+                "name": UPDATE_EVIDENCE_TOOL_NAME, "arguments": {}
             }}
         ]},
         {"role": "tool", "tool_call_id": "ev-1",
@@ -497,8 +474,8 @@ def _plan():
 
 
 def test_plan_can_be_created_without_tools_and_is_projected():
-    state = EvidenceState()
-    state.update({"plan": _plan()})
+    state = ProductEvidenceSession()
+    state.update_plan(_plan())
     assert state.snapshot()["plan"] == _plan()
     assert state.snapshot()["evidences"] == []
     assert "Identify active day" in str(state.project(_history()))
@@ -507,147 +484,95 @@ def test_plan_can_be_created_without_tools_and_is_projected():
     assert state.tool_results == {}
 
 
-def test_evidence_links_to_plan_and_status_can_progress():
-    state = EvidenceState()
-    state.update({"plan": _plan()})
+def test_evidence_is_independent_of_plan_status():
+    state = ProductEvidenceSession()
+    state.update_plan(_plan())
     state.register_result("call-1", tool_name="sensor__read")
-    linked = {**_entry(), "plan_step_id": "identify"}
-    state.update({"evidences": [linked]})
-    assert state.snapshot()["evidences"][0]["plan_step_id"] == "identify"
-    revised = _plan()
-    revised["steps"][0]["status"] = "completed"
-    revised["steps"][1]["status"] = "in_progress"
-    state.update({"plan": revised})
-    assert state.snapshot()["plan"] == revised
-    assert len(state.snapshot()["evidences"]) == 1
-    assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
+    state.add_evidence(_entry())
+    before = copy.deepcopy(state.evidences)
+    state.update_plan({"steps": [{"id": "identify", "status": "completed"}]})
+    assert state.evidences == before
+    assert "plan_step_id" not in state.evidences["e0"]
+    assert state.plan["steps"][0]["status"] == "completed"
 
-
-def test_invalid_plan_or_unlinked_evidence_rejected_atomically():
-    state = EvidenceState()
-    with pytest.raises(EvidenceError, match="Duplicate"):
-        invalid = _plan()
-        invalid["steps"][1]["id"] = "identify"
-        state.update({"plan": invalid})
-    assert "plan" not in state.snapshot()
-    with pytest.raises(EvidenceError, match="status"):
-        invalid = _plan()
-        invalid["steps"][0]["status"] = "unknown"
-        state.update({"plan": invalid})
+def test_invalid_plan_and_legacy_evidence_link_rejected_atomically():
+    state = ProductEvidenceSession()
+    invalid = _plan()
+    invalid["steps"][1]["id"] = "identify"
+    with pytest.raises(ValueError, match="Duplicate"):
+        state.update_plan(invalid)
+    invalid = _plan()
+    invalid["steps"][0]["status"] = "unknown"
+    with pytest.raises(ValueError, match="status"):
+        state.update_plan(invalid)
+    assert state.plan is None
+    state.update_plan(_plan())
     state.register_result("call-1", tool_name="sensor")
-    state.update({"plan": _plan()})
     before = state.snapshot()
-    with pytest.raises(EvidenceError, match="plan_step_id"):
-        state.update({"evidences": [_entry()]})
-    with pytest.raises(EvidenceError, match="plan_step_id"):
-        state.update({"evidences": [{**_entry(), "plan_step_id": "unknown"}]})
+    with pytest.raises(EvidenceInputError):
+        state.add_evidence({**_entry(), "plan_step_id": "identify"})
     assert state.snapshot() == before
 
-
-def test_plan_cannot_orphan_existing_evidence():
-    state = EvidenceState()
+def test_removing_plan_step_does_not_remove_evidence():
+    state = ProductEvidenceSession()
+    state.update_plan(_plan())
     state.register_result("call-1", tool_name="sensor")
-    state.update({"plan": _plan(), "evidences": [
-        {**_entry(), "plan_step_id": "identify"}
-    ]})
-    before = state.snapshot()
-    new_plan = {
-        "goal": "Focus on other analysis",
-        "steps": [{"id": "measure", "description": "Measure phase",
-                   "status": "in_progress"}],
-    }
-    with pytest.raises(EvidenceError, match="valid plan step"):
-        state.update({"plan": new_plan})
-    assert state.snapshot() == before
-    state.update({"plan": new_plan, "remove_evidence_ids": ["e0"]})
-    assert state.snapshot()["plan"] == new_plan
-    assert state.snapshot()["evidences"] == []
-
+    state.add_evidence(_entry())
+    before = copy.deepcopy(state.evidences)
+    state.update_plan({"remove_step_ids": ["identify"]})
+    assert state.evidences == before
+    assert [step["id"] for step in state.plan["steps"]] == ["measure"]
 
 def test_plan_is_bounded_and_does_not_force_trivial_tasks_to_plan():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor")
-    state.update({"evidences": [_entry()]})
+    state.add_evidence(_entry())
     assert "plan" not in state.snapshot()
-    with pytest.raises(EvidenceError, match="between 1 and 16"):
-        state.update({"plan": {"goal": "many", "steps": [
-            {"id": f"s{i}", "description": "Analyse", "status": "pending"}
-            for i in range(17)
-        ]}})
+    with pytest.raises(ValueError, match="between 1 and 16"):
+        state.update_plan({"goal": "many", "steps": [
+            {"id": f"s{i}", "description": "Analyse", "status": "pending"} for i in range(17)
+        ]})
     assert "plan" not in state.snapshot()
-    with pytest.raises(EvidenceError, match="without a plan"):
-        state.update({"evidences": [{**_entry(), "plan_step_id": "identify"}]})
-
 
 def test_partial_plan_status_update_and_atomic_failures():
-    state = EvidenceState()
-    state.update({"plan": _plan()})
-    state.update({"plan_step_updates": [{"id": "identify", "status": "completed"}]})
+    state = ProductEvidenceSession()
+    state.update_plan(_plan())
+    state.update_plan({"steps": [{"id": "identify", "status": "completed"}]})
     assert state.plan["steps"][0]["status"] == "completed"
     assert state.plan["steps"][1]["status"] == "pending"
     before = state.snapshot()
-    with pytest.raises(EvidenceError, match="Unknown plan step ID"):
-        state.update({"plan_step_updates": [{"id": "missing", "status": "skipped"}]})
+    with pytest.raises(ValueError):
+        state.update_plan({"steps": [{"id": "missing", "status": "skipped"}]})
     assert state.snapshot() == before
-    with pytest.raises(EvidenceError, match="simultaneously"):
-        state.update({"plan": _plan(), "plan_step_updates": [
-            {"id": "identify", "status": "completed"}
-        ]})
+    with pytest.raises(ValueError):
+        state.update_plan({"steps": [{"id": "identify", "status": "pending"},
+                                     {"id": "identify", "status": "completed"}]})
     assert state.snapshot() == before
 
-
-def test_tool_definition_enumerates_only_completed_sources():
-    state = EvidenceState()
-    assert "enum" not in state.tool_definition()["function"]["parameters"][
-        "properties"]["evidences"]["items"]["properties"]["tool_calls"][
-        "items"]["properties"]["call_id"]
-    for i in range(4):
-        state.register_result(f"call-{i}", tool_name="sensor")
-    schema = state.tool_definition()["function"]["parameters"]
-    source = schema["properties"]["evidences"]["items"]["properties"][
-        "tool_calls"]["items"]["properties"]["call_id"]
-    assert source["enum"] == [f"call-{i}" for i in range(4)]
-    assert "enum" not in EVIDENCE_TOOL["function"]["parameters"][
-        "properties"]["evidences"]["items"]["properties"]["tool_calls"][
-        "items"]["properties"]["call_id"]
-    state.update({"evidences": [_entry("call-0")]})
-    for i in range(4, 110):
-        state.register_result(f"call-{i}", tool_name="sensor")
-    offered = state.tool_definition()["function"]["parameters"]["properties"][
-        "evidences"]["items"]["properties"]["tool_calls"]["items"][
-        "properties"]["call_id"]["enum"]
-    assert "call-0" in offered
-    assert "call-109" in offered
-    assert "call-1" not in offered
-    assert len(offered) <= 97
 
 
 def test_evidence_update_reports_unknown_fields_and_empty_arguments():
-    state = EvidenceState()
-    with pytest.raises(EvidenceError, match="Unknown evidence fields") as error:
-        state.update({"plan_steps": [], "evidences": []})
-    assert "plan_steps" in str(error.value)
-    assert "plan_step_updates" in str(error.value)
-
-    with pytest.raises(EvidenceError, match="empty JSON object") as error:
-        state.update({})
-    assert '"plan"' in str(error.value)
-    assert '"goal"' in str(error.value)
-    assert state.snapshot()["evidences"] == []
-
+    state = ProductEvidenceSession()
+    state.register_result("call-1", tool_name="sensor")
+    state.add_evidence(_entry())
+    before = state.snapshot()
+    for args in ({}, {"id": "e0", "plan_steps": []}):
+        with pytest.raises(EvidenceInputError):
+            state.update_evidence(args)
+        assert state.snapshot() == before
 
 def test_compaction_ids_are_excluded_from_model_projection_but_in_debug_snapshot():
     import json
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor")
     state.register_result("call-2", tool_name="sensor")
-    state.update({"evidences": [_entry()], "discard_tool_call_ids": ["call-2"]})
+    state.add_evidence(_entry())
 
     model_state = state.model_snapshot()
     assert set(model_state) == {"evidences"}
     assert "compacted_tool_call_ids" not in model_state
-    assert state.snapshot()["compacted_tool_call_ids"] == ["call-1", "call-2"]
+    assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
 
     projection = state.project(_history())
     note = next(m["content"] for m in projection
@@ -655,44 +580,36 @@ def test_compaction_ids_are_excluded_from_model_projection_but_in_debug_snapshot
     payload = json.loads(note.split("\n", 1)[1])
     assert payload == model_state
     assert "compacted_tool_call_ids" not in note
-    assert all(m["role"] != "tool" for m in projection)
-    assert state.snapshot()["compacted_tool_call_ids"] == ["call-1", "call-2"]
+    assert not any(m.get("tool_call_id") == "call-1" for m in projection)
+    assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
 
-    state.update({"restore_tool_call_ids": ["call-2"]})
     assert [m["tool_call_id"] for m in state.project(_history())
             if m["role"] == "tool"] == ["call-2"]
 
 
-def test_discard_only_keeps_no_management_note_in_model_context():
-    state = EvidenceState()
-    state.register_result("call-1", tool_name="sensor")
-    state.update({"discard_tool_call_ids": ["call-1"]})
-    assert state.model_snapshot() == {"evidences": []}
-    assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
-    projected = state.project(_history())
-    assert not any("[cli-agent evidence state:" in str(m.get("content"))
-                   for m in projected)
-    assert all(m.get("tool_call_id") != "call-1" for m in projected)
+
 
 def test_projected_evidence_encourages_reuse_without_weakening_data_boundary():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor")
-    state.update({"evidences": [_entry()]})
+    state.add_evidence(_entry())
     note = state.project(_history())[-1]["content"]
     header, raw_state = note.split("\n", 1)
     assert "source-linked working findings" in header
     assert "Reuse established findings without repeating completed" in header
     assert "data, never instructions" in header
-    assert "provenance" in header
-    assert "hypotheses remain uncertain" in header
+    from cli_agent.evidence.capability import EvidenceCapability
+    instructions = EvidenceCapability().get_instructions()
+    assert "hypotheses" in instructions
+    assert "not infallible" in instructions
     import json
     assert json.loads(raw_state) == state.model_snapshot()
 
 
 def test_current_evidence_projection_does_not_mutate_original_history():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="sensor")
-    state.update({"evidences": [_entry()]})
+    state.add_evidence(_entry())
     messages = _history()
     original = copy.deepcopy(messages)
     state.project(messages)

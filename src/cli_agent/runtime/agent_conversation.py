@@ -218,7 +218,7 @@ class ConversationMixin:
         self._request_tool_calls = 0
         if getattr(self, "_evidence_state", None) is not None:
             self._evidence_state.begin_task()
-        from cli_agent.state.evidence_cleanup import reset_cleanup_tracking
+        from cli_agent.state.evidence_diagnostics import reset_cleanup_tracking
         reset_cleanup_tracking(self, prompt)
         self._image_reentry_calls = 0
         extraction, planning_handoff, knowledge = await self._run_preparation_phases(
