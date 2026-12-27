@@ -18,18 +18,19 @@ from pydantic import TypeAdapter
 from pydantic_ai import ModelRetry, RunContext, DeferredToolRequests, DeferredToolResults, ToolFailed
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from cli_agent.native.factory import AgentFactory
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, UserPromptPart
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.models import Model
-from cli_agent.native.provider import native_tool_definition
+from cli_agent.native.provider import native_tool_definition, native_messages, product_messages, product_response, product_tool_definition
+from cli_agent.native.model_io import request_model, admitted_graph_response
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, ExternalToolset
-from pydantic_ai.usage import RequestUsage, UsageLimits
+from pydantic_ai.usage import UsageLimits
 
 from cli_agent.context.agent_knowledge import (
     _fallback_knowledge_selection, _validate_knowledge_selection,
     MAX_KNOWLEDGE_SELECTION_RETRIES, MAX_PREMATURE_KNOWLEDGE_RETRIES, KNOWLEDGE_SELECTION_SCHEMA,
 )
-from cli_agent.runtime.agent_loop import _assign_tool_call_ids, dispatch_batch
-from cli_agent.runtime.debug_trace import traced_chat
+from cli_agent.runtime.product_phase import _assign_tool_call_ids, dispatch_batch
 from cli_agent.runtime.knowledge_diagnostics import (
     start_knowledge_model_request, finish_knowledge_model_request,
 )
@@ -77,43 +78,12 @@ class ProjectedModel(Model):
         return "cli-agent"
 
     async def request(self, messages, model_settings, model_request_parameters):
-        # The native toolset is authoritative: do not advertise tools merely
-        # because a caller has supplied a route or an administrative name.
-        names = {t.name for t in model_request_parameters.function_tools}
+        # Pass the graph's effective typed definitions, not a reconstruction
+        # of the earlier candidate catalog. Still intersect with the trusted
+        # product offer list (including native evidence tool filters).
         native_names = getattr(self.phase, "native_evidence_names", frozenset())
-        definitions = [t for t in self.phase.offered if t["function"]["name"] in names and t["function"]["name"] not in native_names]
-        definitions.extend({"type": "function", "function": {"name": t.name, "description": t.description,
-                            "parameters": copy.deepcopy(t.parameters_json_schema)}}
-                           for t in model_request_parameters.function_tools if t.name in native_names)
-        if native_names:
-            from cli_agent.native.provider import product_messages
-            message = await self.phase.request(definitions, projected=product_messages(messages))
-        else:
-            message = await self.phase.request(definitions)
-        parts = []
-        if message.get("content") and not message.get("tool_calls"):
-            parts.append(TextPart(str(message["content"])))
-        for call in message.get("tool_calls") or ():
-            function = call.get("function") or {}
-            # This is only a graph projection, never the arguments for an
-            # effect. Even for decoded SDK dictionaries, the native graph
-            # must not share mutable objects with the product-owned call.
-            # An invalid envelope gets an inert placeholder for routing its
-            # rejection; product admission rejects the original arguments.
-            try:
-                parsed = parse_tool_arguments(function.get("arguments"))
-            except ValueError:
-                projected = {}
-            else:
-                projected = copy.deepcopy(parsed)
-            parts.append(ToolCallPart(
-                str(function.get("name") or ""), projected, call["id"],
-            ))
-        usage = getattr(self.phase.agent.model_client, "last_usage", None)
-        return ModelResponse(parts=parts, model_name=self.model_name, usage=RequestUsage(
-            input_tokens=getattr(usage, "input_tokens", 0) or 0,
-            output_tokens=getattr(usage, "output_tokens", 0) or 0,
-        ))
+        definitions = [t for t in model_request_parameters.function_tools if t.name in self.phase.offered_names]
+        return await self.phase.request(definitions, projected=messages if native_names else None)
 
 
 class ProductToolset(AbstractToolset):
@@ -127,9 +97,10 @@ class ProductToolset(AbstractToolset):
         return "cli-agent-policy"
 
     async def get_tools(self, ctx: RunContext):
-        self.phase.offered = self.phase.get_tools()
+        offered = self.phase.get_tools()
+        self.phase.offered_names = {t["function"]["name"] for t in offered}
         result = {}
-        for entry in self.phase.offered:
+        for entry in offered:
             definition = native_tool_definition(entry, sequential=True, require_schema=False)
             result[definition.name] = ToolsetTool(
                 toolset=self, tool_def=definition, max_retries=2, args_validator=_ARGS,
@@ -153,9 +124,10 @@ class DeferredProductToolset(ExternalToolset):
         self.phase = phase
 
     async def get_tools(self, ctx: RunContext):
-        self.phase.offered = self.phase.get_tools()
+        offered = self.phase.get_tools()
+        self.phase.offered_names = {t["function"]["name"] for t in offered}
         native_names = getattr(self.phase, "native_evidence_names", frozenset())
-        self.tool_defs = [native_tool_definition(entry, require_schema=False) for entry in self.phase.offered
+        self.tool_defs = [native_tool_definition(entry, require_schema=False) for entry in offered
                           if entry["function"]["name"] not in native_names]
         return await super().get_tools(ctx)
 
@@ -175,7 +147,7 @@ class ProductPhase:
         self.max_concept_reads = max_concept_reads
         self.state = state
         self.reserved_tool_call_ids = set(reserved_tool_call_ids or ())
-        self.offered = []
+        self.offered_names: set[str] = set()
         self.pending = None
         self.accepted = []
         self.results = {}
@@ -260,7 +232,7 @@ class ProductPhase:
             self.native_evidence_names = EVIDENCE_TOOL_NAMES
             self._native_evidence_active = True
 
-    async def request(self, tools, *, projected=None):
+    async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None) -> ModelResponse:
         agent, phase, messages = self.agent, self.phase, self.messages
         if phase == "knowledge" and self.knowledge_state is not None:
             k = self.knowledge_state
@@ -293,22 +265,24 @@ class ProductPhase:
         if projected is None:
             await self.pause_before_main_request()
             await self.prepare_main_prompt()
-            projected = messages_for_model(messages)
+            projected = native_messages(messages)
         # Capture the actual definitions at the model boundary, not the
         # candidate catalog (get_tools may also be called for policy checks).
+        tool_view = [product_tool_definition(t) for t in tools]
         if phase == "main":
-            agent._last_working_tools = copy.deepcopy(tools)
+            agent._last_working_tools = tool_view
         elif phase == "sub":
             for run in reversed(getattr(agent, "_sub_runs", [])):
                 if run["messages"] is messages:
-                    run["tools"] = copy.deepcopy(tools)
+                    run["tools"] = tool_view
                     break
         if phase == "knowledge" and self.knowledge_state is not None:
             k = self.knowledge_state
             if k.use_navigation_refs and k.rejected_navigation and not self.selection_only:
-                projected += [{"role": "user", "content": "Host navigation recovery state: " + json.dumps({
-                    "recent_failed_calls": k.rejected_navigation, "unvisited": k.remaining_navigation(),
-                }, ensure_ascii=False)}]
+                projected = [*projected, ModelRequest(parts=[UserPromptPart(
+                    "Host navigation recovery state: " + json.dumps({
+                        "recent_failed_calls": k.rejected_navigation, "unvisited": k.remaining_navigation(),
+                    }, ensure_ascii=False))])]
         callback = getattr(agent, "event_callback", None) if getattr(agent, "_sdk_event_reporting", False) else None
         event_id = "model_" + uuid.uuid4().hex
         if callback is not None:
@@ -324,10 +298,9 @@ class ProductPhase:
                         and not self.structured_selection_rejected):
                     schema = KNOWLEDGE_SELECTION_SCHEMA
                 if phase == "knowledge":
-                    start_knowledge_model_request(agent, projected, tools, **({"response_schema": schema} if schema else {}))
+                    start_knowledge_model_request(agent, product_messages(projected), tool_view, **({"response_schema": schema} if schema else {}))
                 try:
-                    message = await traced_chat(agent, phase, messages=projected, tools=tools,
-                                                **({"response_schema": schema} if schema else {}))
+                    response = await request_model(agent, phase, projected, tools, response_schema=schema)
                 except ModelRequestError as exc:
                     cause = exc.__cause__
                     http_status = getattr(cause, "status_code", None) or getattr(getattr(cause, "response", None), "status_code", None)
@@ -335,8 +308,9 @@ class ProductPhase:
                         raise
                     finish_knowledge_model_request(agent, error=exc)
                     self.structured_selection_rejected = True
-                    start_knowledge_model_request(agent, projected, tools)
-                    message = await traced_chat(agent, phase, messages=projected, tools=tools)
+                    start_knowledge_model_request(agent, product_messages(projected), tool_view)
+                    response = await request_model(agent, phase, projected, tools)
+                message = product_response(response)
                 if phase == "knowledge":
                     finish_knowledge_model_request(agent, response=message)
                 usage = getattr(agent.model_client, "last_usage", None)
@@ -354,9 +328,10 @@ class ProductPhase:
             for assistant, call, result in self.rejections:
                 agent._discard_rejected_tool_call(messages, assistant, call, result)
             self.rejections.clear()
-        return self.admit_response(message, tools)
+        admitted = self.admit_response(message, {t.name for t in tools})
+        return admitted_graph_response(response, admitted)
 
-    def admit_response(self, message, tools):
+    def admit_response(self, message: dict, permitted: set[str]) -> dict:
         """Apply product batch reservation before executing native effects."""
         agent, phase, messages = self.agent, self.phase, self.messages
         evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
@@ -400,7 +375,6 @@ class ProductPhase:
         # Reserve the full model batch before any backend or approval runs.
         if self.state.tool_calls + len(calls) > self.max_tool_calls and self.request_limit is None:
             raise RuntimeError(f"Abbruch in Phase {phase!r} nach {self.max_tool_calls} Tool-Aufrufen.")
-        permitted = {t["function"]["name"] for t in tools}
         remaining = (max(0, self.request_limit - getattr(agent, "_request_tool_calls", 0))
                      if self.request_limit is not None else len(calls))
         if self.request_limit is not None:
@@ -537,7 +511,7 @@ class ProductPhase:
             {"id": c.tool_call_id, "type": "function", "function": {"name": c.tool_name, "arguments": copy.deepcopy(c.args)}}
             for c in requests.calls
         ]}
-        self.admit_response(message, offered)
+        self.admit_response(message, names)
         if ids != [c["id"] for c in message["tool_calls"]]:
             raise RuntimeError("SDK phase agent reused a product tool call ID.")
         results = await self.resolve_deferred(ctx, requests)

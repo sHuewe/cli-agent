@@ -5,7 +5,7 @@ import json
 from types import SimpleNamespace
 
 from cli_agent.context.agent_knowledge import _KnowledgeRunState
-from cli_agent.runtime.agent_loop import run_model_loop
+from cli_agent.runtime.product_phase import run_product_phase
 from cli_agent.settings.config import LoggingConfig
 
 
@@ -50,7 +50,7 @@ class LoopAgent:
 
 def _run(agent, *, phase="main", state=None, tools=None, routes=None, max_concept_reads=10):
     return asyncio.run(
-        run_model_loop(
+        run_product_phase(
             agent,
             messages=[{"role": "system", "content": "system"}],
             tools=tools or [],
@@ -107,7 +107,7 @@ def test_knowledge_loop_retries_invalid_selection_then_accepts_correction() -> N
             },
         ]
     )
-    tools = [{"type": "function", "function": {"name": "okf__knowledge_read"}}]
+    tools = [{"type": "function", "function": {"name": "okf__knowledge_read", "description": None, "parameters": {}}}]
     result = json.loads(_run(agent, phase="knowledge", state=state, tools=tools))
     assert result["selected_okf_tokens"] == [token]
     assert agent.model_client.tool_sets[0] == tools
@@ -200,7 +200,7 @@ def test_knowledge_concept_limit_disables_tools_on_next_model_request() -> None:
         ]
     )
     agent._requires_approval = lambda *args, **kwargs: False
-    tools = [{"type": "function", "function": {"name": "okf__knowledge_read"}}]
+    tools = [{"type": "function", "function": {"name": "okf__knowledge_read", "description": None, "parameters": {}}}]
     routes = {"okf__knowledge_read": (KnowledgeSession(), "knowledge_read", server_config)}
 
     result = json.loads(
@@ -321,7 +321,7 @@ def test_knowledge_selection_only_mode_rejects_tools_then_falls_back() -> None:
     tools = [
         {
             "type": "function",
-            "function": {"name": "okf__knowledge_read"},
+            "function": {"name": "okf__knowledge_read", "description": None, "parameters": {}},
         }
     ]
 
@@ -409,7 +409,7 @@ def test_model_usage_diagnostics_marks_missing_usage_unknown(caplog):
 
 
 def test_request_tool_limit_trims_batch_and_finalizes(monkeypatch):
-    from cli_agent.runtime import agent_loop, product_phase
+    from cli_agent.runtime import product_phase
     seen = []
 
     async def dispatch(agent, *, tool_calls, calls, **kwargs):
@@ -417,7 +417,7 @@ def test_request_tool_limit_trims_batch_and_finalizes(monkeypatch):
         return calls + len(tool_calls), False
 
     monkeypatch.setattr(product_phase, "process_tool_calls", dispatch)
-    tool = {"type": "function", "function": {"name": "os_read_file"}}
+    tool = {"type": "function", "function": {"name": "os_read_file", "description": None, "parameters": {}}}
     call = lambda n: {"id": str(n), "type": "function", "function": {"name": "os_read_file", "arguments": {}}}
     agent = LoopAgent([
         {"role": "assistant", "tool_calls": [call(1), call(2), call(3)]},
@@ -440,10 +440,10 @@ def test_zero_request_tool_limit_hides_all_tools():
 
 
 def test_additional_knowledge_limit_hides_only_reentry(monkeypatch):
-    from cli_agent.runtime import agent_loop, product_phase
+    from cli_agent.runtime import product_phase
     name = "knowledge_reentry__request_additional_knowledge"
-    reentry = {"function": {"name": name}}
-    other = {"function": {"name": "os_analyze_image"}}
+    reentry = {"type": "function", "function": {"name": name, "description": None, "parameters": {}}}
+    other = {"type": "function", "function": {"name": "os_analyze_image", "description": None, "parameters": {}}}
 
     async def dispatch(agent, *, tool_calls, calls, **kwargs):
         agent._knowledge_reentry_calls += 1

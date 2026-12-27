@@ -204,7 +204,7 @@ def test_sub_run_invalid_source_refs_receive_actionable_feedback() -> None:
 def test_sub_run_prompt_includes_coordinator_session_timezone(monkeypatch, tmp_path: Path) -> None:
     import asyncio
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     seen = []
 
@@ -215,7 +215,7 @@ def test_sub_run_prompt_includes_coordinator_session_timezone(monkeypatch, tmp_p
             "evidence_ids": [], "confidence": "low", "uncertainties": [],
         })
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     agent = _agent(tmp_path, agent_timezone="Europe/Berlin")
     agent._sub_runs = []
     asyncio.run(execute_sub_run(agent, {
@@ -234,7 +234,7 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
     from types import SimpleNamespace
     from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import MAX_SUB_RUN_TOOLS, execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     seen = []
 
@@ -245,7 +245,7 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
             "evidence_ids": [], "confidence": "low", "uncertainties": [],
         })
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     agent = SimpleNamespace(
         max_tool_calls=15,
         _sub_runs=[],
@@ -319,7 +319,7 @@ def test_sub_run_retries_invalid_response_using_same_context_and_budget(monkeypa
 
     from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     seen = []
 
@@ -336,7 +336,7 @@ def test_sub_run_retries_invalid_response_using_same_context_and_budget(monkeypa
             })
         )
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     agent = SimpleNamespace(
         max_tool_calls=15, _sub_runs=[], _evidence_state=ProductEvidenceSession(),
         _active_servers=set(), _server_instructions={}, _tool_routes={},
@@ -364,7 +364,7 @@ def test_sub_run_stops_after_bounded_invalid_json_retries(monkeypatch) -> None:
     from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
     from cli_agent.runtime.agent_conversation import MAX_RESPONSE_FORMAT_REPAIRS
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     invocations = []
 
@@ -372,7 +372,7 @@ def test_sub_run_stops_after_bounded_invalid_json_retries(monkeypatch) -> None:
         invocations.append((id(messages), id(run_state)))
         return "Still not JSON."
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", invalid_response)
+    monkeypatch.setattr(product_phase, "run_product_phase", invalid_response)
     agent = SimpleNamespace(
         _sub_runs=[], _evidence_state=ProductEvidenceSession(),
         _active_servers=set(), _server_instructions={}, _tool_routes={},
@@ -396,7 +396,7 @@ def test_sub_run_context_limit_does_not_poison_coordinator(monkeypatch, tmp_path
     import pytest
     from cli_agent.models.model import ContextLimitReachedError
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     class Client:
         def __init__(self):
@@ -422,7 +422,7 @@ def test_sub_run_context_limit_does_not_poison_coordinator(monkeypatch, tmp_path
         child.usage_history.append("child-usage")
         raise ContextLimitReachedError("Child context full")
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     with pytest.raises(ContextLimitReachedError, match="Child context full"):
         asyncio.run(execute_sub_run(coordinator, {
             "task": "Investigate enough events to exceed the delegated context window.", "skills": [],
@@ -440,7 +440,7 @@ def test_retry_wrapped_sub_run_isolates_underlying_context_limit(monkeypatch, tm
     import pytest
     from cli_agent.models.model import ModelRetryPolicy, RetryingModelClient, ContextLimitReachedError
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     class Provider:
         model = "test"
@@ -472,7 +472,7 @@ def test_retry_wrapped_sub_run_isolates_underlying_context_limit(monkeypatch, tm
         delegated.usage_history.append("child-usage")
         raise ContextLimitReachedError("Delegated context exceeded")
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     with pytest.raises(ContextLimitReachedError, match="Delegated context exceeded"):
         asyncio.run(execute_sub_run(agent, {
             "task": "Investigate a large dataset without poisoning the coordinator.", "skills": [],
@@ -554,7 +554,7 @@ def test_delegation_warns_about_fanout_and_soft_budget(tmp_path: Path) -> None:
 def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> None:
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
+    from cli_agent.runtime.product_phase import PhaseRunState, run_product_phase
     from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.settings.config import LoggingConfig
 
@@ -576,8 +576,8 @@ def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> N
         logging_config=LoggingConfig(),
 
     )
-    state = ModelLoopRunState(tool_calls=118)
-    output = asyncio.run(run_model_loop(
+    state = PhaseRunState(tool_calls=118)
+    output = asyncio.run(run_product_phase(
         agent, messages=[{"role": "system", "content": "test"}],
         tools=[], routes={}, enabled_server_names=set(),
         max_tool_calls=200, phase="sub", run_state=state,

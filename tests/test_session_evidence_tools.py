@@ -123,7 +123,7 @@ def test_reset_history_explicitly_clears_session_evidence(tmp_path):
 def test_main_loop_routes_new_evidence_revisions_and_removals():
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
 
     class Model:
@@ -161,7 +161,7 @@ def test_main_loop_routes_new_evidence_revisions_and_removals():
         _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
-    answer = asyncio.run(run_model_loop(
+    answer = asyncio.run(run_product_phase(
         agent, messages=messages, tools=state.tool_definitions(),
         routes={}, enabled_server_names=None, max_tool_calls=5, phase="main",
     ))
@@ -175,7 +175,7 @@ def test_main_loop_routes_new_evidence_revisions_and_removals():
 def test_server_owned_tool_takes_precedence_even_if_frontend_dict_is_poisoned():
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
 
     class Model:
@@ -205,7 +205,7 @@ def test_server_owned_tool_takes_precedence_even_if_frontend_dict_is_poisoned():
         _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
-    answer = asyncio.run(run_model_loop(
+    answer = asyncio.run(run_product_phase(
         agent, messages=messages, tools=state.tool_definitions(),
         routes={}, enabled_server_names=None, max_tool_calls=5, phase="main",
     ))
@@ -216,7 +216,7 @@ def test_server_owned_tool_takes_precedence_even_if_frontend_dict_is_poisoned():
 def test_provider_id_reused_across_questions_receives_new_registered_id():
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
 
     class Model:
@@ -254,7 +254,7 @@ def test_provider_id_reused_across_questions_receives_new_registered_id():
         _requires_approval=lambda *a, **kw: False,
     )
     messages = [{"role": "system", "content": "rules"}]
-    assert asyncio.run(run_model_loop(
+    assert asyncio.run(run_product_phase(
         agent, messages=messages,
         tools=[{"type": "function", "function": {
             "name": "sensor__read", "parameters": {"type": "object"},
@@ -290,7 +290,7 @@ def test_cited_refs_remain_usable_after_96_new_results():
 def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
 
     class Model:
@@ -329,7 +329,7 @@ def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
         _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
-    assert asyncio.run(run_model_loop(
+    assert asyncio.run(run_product_phase(
         agent, messages=messages, tools=state.tool_definitions(),
         routes={}, enabled_server_names=None, max_tool_calls=4, phase="main",
     )) == "done"

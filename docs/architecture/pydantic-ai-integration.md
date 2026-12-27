@@ -99,9 +99,8 @@ flowchart TD
     PHASE --> GRAPH["Core: Agent.run()<br/>UsageLimits / output_validator / ModelRetry"]:::core
     GRAPH <-->|native ModelRequest / ModelResponse| PROJ["Extension: ProjectedModel : Model"]:::extension
     OWNER -->|authorized history / native EvidenceCapability projection| PROJ
-    PROJ --> CHAT["Extension: ModelClient.chat()<br/>NativeOpenAIClient / NativeOllamaClient"]:::extension
-    CHAT --> CONVERT["Core: native message parts,<br/>ToolDefinition / ModelRequestParameters"]:::core
-    CONVERT --> MODEL["Core: OpenAIChatModel or OllamaModel<br/>OpenAIProvider / OllamaProvider"]:::core
+    PROJ <-->|native messages / ToolDefinition| CHAT["Extension: request_model() / request_native()<br/>NativeOpenAIClient / NativeOllamaClient"]:::extension
+    CHAT <-->|native ModelRequestParameters / ModelResponse| MODEL["Core: OpenAIChatModel or OllamaModel<br/>OpenAIProvider / OllamaProvider"]:::core
     MODEL <-->|provider SDK| HTTP["Extension: AsyncOpenAI + guarded<br/>bounded httpx2 transport"]:::extension
     POLICY["Product: admin host, credential,<br/>TLS and endpoint policy"]:::product -.-> HTTP
     HTTP <-->|POST /chat/completions| LLM["External: approved /v1-compatible model endpoint"]:::external
@@ -115,15 +114,19 @@ flowchart TD
     classDef external fill:#ede9fe,stroke:#7c3aed,color:#2e1065
 ```
 
-The graph drives iteration, not `agent_loop.py`. `ProjectedModel` subclasses
-Core `Model`: it selects the model-visible product history and effective native
-tool definitions, calls the shared product `ModelClient` protocol, and projects
-the result back into native `ModelResponse` parts. In the actual provider,
-`native_messages()` and `native_tool_definition()` convert the canonical data
-to Core message/definition objects; the provider's `model.request()` performs
-the inference. This explicit adapter preserves trace, evidence, approval,
-usage and persistence contracts; the graph is not directly given unrestricted
-provider credentials or the entire raw user history.
+The native graph drives iteration. `ProjectedModel` subclasses Core `Model`:
+it selects the effective native tool definitions and authorized model-visible
+history. The shared `native/model_io.py` boundary sends native
+`ModelMessage`, `ToolDefinition` and `ModelRequestParameters` directly to
+the configured guarded provider (including request-only retry policy).
+Provider responses are native `ModelResponse` objects. Product admission
+records the original raw calls in the existing transcript, assigns IDs,
+and validates/reserves the batch before native effects can run. No
+dictionary-to-native-to-dictionary transport loop is needed. A chat-only
+injected SDK `ModelClient` is adapted at that boundary, and diagnostic
+JSON views are produced without changing the saved session format.
+The graph is not directly given unrestricted provider credentials or the
+entire raw user history.
 
 The normal factory selects `NativeOpenAIClient` or `NativeOllamaClient`.
 Both use native model/provider classes and guarded HTTP; Ollama chat/Vision
@@ -143,6 +146,7 @@ checks and evidence acceptance remain authoritative.
 **Code:** [AgentFactory](../../src/cli_agent/native/factory.py),
 [ProductPhase, ProjectedModel and toolsets](../../src/cli_agent/native/runtime.py),
 [model factory](../../src/cli_agent/models/model_factory.py),
+[native model exchange](../../src/cli_agent/native/model_io.py),
 [native provider](../../src/cli_agent/native/provider.py),
 [tool-free phase adapter](../../src/cli_agent/native/isolated_phase.py).
 
@@ -252,7 +256,7 @@ An approved tool, external MCP, SDK host or container is not automatically
 contained by the native graph.
 
 **Code:** [deferred identity resolver](../../src/cli_agent/native/deferred.py),
-[batch dispatcher](../../src/cli_agent/runtime/agent_loop.py),
+[batch dispatcher](../../src/cli_agent/runtime/product_phase.py),
 [effect authorization](../../src/cli_agent/runtime/agent_tool_calls.py),
 [workspace extension](../../src/cli_agent/native/workspace.py),
 [OS MCP](../../src/cli_agent/platform/os_mcp_server.py),

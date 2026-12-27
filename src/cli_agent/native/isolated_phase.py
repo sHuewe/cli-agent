@@ -7,14 +7,14 @@ path; this run's messages are discarded rather than attached to the main agent.
 from __future__ import annotations
 
 
-from pydantic_ai.messages import BinaryContent, ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
+from pydantic_ai.messages import BinaryContent, ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
 from cli_agent.models.image_input import ImageAttachment
 from cli_agent.native.factory import AgentFactory
 from cli_agent.native.provider import native_messages
-from cli_agent.runtime.debug_trace import traced_chat
+from cli_agent.native.model_io import request_model
 
 
 class IsolatedPhaseModel(Model):
@@ -35,34 +35,27 @@ class IsolatedPhaseModel(Model):
     async def request(self, messages, model_settings, model_request_parameters):
         if model_request_parameters.function_tools or model_request_parameters.output_tools:
             raise RuntimeError("Isolated phases must never have tools.")
-        request = []
         for message in messages:
             if not isinstance(message, ModelRequest):
                 raise ValueError("Isolated phases cannot continue a prior model run.")
             for part in message.parts:
-                if isinstance(part, SystemPromptPart):
-                    request.append({"role": "system", "content": part.content})
-                elif isinstance(part, UserPromptPart):
+                if isinstance(part, UserPromptPart):
                     content = [part.content] if isinstance(part.content, str) else part.content
-                    texts, images = [], []
                     for item in content:
-                        if isinstance(item, str):
-                            texts.append(item)
-                        elif isinstance(item, BinaryContent):
-                            images.append(ImageAttachment(item.media_type, item.data).to_message_part())
-                        else:
+                        if isinstance(item, BinaryContent):
+                            # Keep the stricter user-image policy of isolated phases
+                            # without serializing to an intermediate base64 message.
+                            ImageAttachment(item.media_type, item.data)
+                        elif not isinstance(item, str):
                             raise ValueError("Unsupported isolated-phase input.")
-                    entry = {"role": "user", "content": "\n".join(texts)}
-                    if images:
-                        entry["images"] = images
-                    request.append(entry)
-                else:
+                elif not isinstance(part, SystemPromptPart):
                     raise ValueError("Unexpected isolated-phase message part.")
-        response = await traced_chat(self.agent, self.phase, client=self.client, messages=request, tools=[])
-        if (not isinstance(response, dict) or response.get("tool_calls")
-                or not isinstance(response.get("content"), str) or not response["content"].strip()):
+        response = await request_model(self.agent, self.phase, messages, [], client=self.client,
+                                       require_role=False)
+        text = "".join(part.content for part in response.parts if isinstance(part, TextPart))
+        if any(isinstance(part, ToolCallPart) for part in response.parts) or not text.strip():
             raise ValueError("Invalid tool-free phase response.")
-        return ModelResponse(parts=[TextPart(response["content"])], model_name=self.model_name)
+        return ModelResponse(parts=[TextPart(text)], model_name=self.model_name, usage=response.usage)
 
 
 async def run_isolated_phase(agent, phase, *, client, messages):

@@ -108,18 +108,32 @@ class RetryingModelClient:
         think: bool | None = None,
         response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        if think is not None:
+            kwargs["think"] = think
+        if response_schema is not None:
+            kwargs["response_schema"] = response_schema
+        return await self._request(self._client.chat, messages, tools, **kwargs)
+
+    @property
+    def supports_native_requests(self) -> bool:
+        return callable(getattr(self._client, "request_native", None)) and getattr(
+            self._client, "supports_native_requests", True)
+
+    async def request_native(self, messages, model_settings, params):
+        """Apply the same request-only retry policy to a guarded native client."""
+        if not self.supports_native_requests:
+            raise TypeError("Wrapped model client does not support native requests.")
+        return await self._request(self._client.request_native, messages, model_settings, params)
+
+    async def _request(self, request, *args, **kwargs):
         delay = min(
             self._policy.initial_delay_seconds,
             self._policy.max_delay_seconds,
         )
         for attempt in range(1, self._policy.max_attempts + 1):
             try:
-                kwargs: dict[str, Any] = {}
-                if think is not None:
-                    kwargs["think"] = think
-                if response_schema is not None:
-                    kwargs["response_schema"] = response_schema
-                return await self._client.chat(messages, tools, **kwargs)
+                return await request(*args, **kwargs)
             except ModelRequestError as exc:
                 if not exc.retryable or attempt >= self._policy.max_attempts:
                     raise

@@ -98,7 +98,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
         })
         return _answer("completed", ["collision"])
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     result = await sub_runs.execute_sub_run(
         agent, {
             "task": "Calculate a verifiable, narrowly scoped source result", "skills": [],
@@ -143,7 +143,7 @@ async def test_blocked_or_failed_child_never_promotes_local_findings(monkeypatch
         })
         return _answer(status, ["child-only"])
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     result = await sub_runs.execute_sub_run(
         agent, {"task": "Inspect external source and report inability to verify", "skills": []},
     )
@@ -174,7 +174,7 @@ async def test_evidence_budget_rejection_is_atomic_and_restores_parent(monkeypat
         assert "child-fact" in candidate
         raise ValueError("Evidence budget exceeded")
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     monkeypatch.setattr(parent, "_check_budget", reject_budget)
     with pytest.raises(ValueError, match="Evidence budget exceeded"):
         await sub_runs.execute_sub_run(
@@ -198,7 +198,7 @@ async def test_model_exception_restores_parent_state_even_if_child_mutates_it(mo
         child_agent._evidence_state.register_result("uncommitted", tool_name="server__read")
         raise RuntimeError("model disconnected")
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     with pytest.raises(RuntimeError, match="model disconnected"):
         await sub_runs.execute_sub_run(
             agent, {"task": "Inspect one evidence source and provide a bounded result", "skills": []},
@@ -229,7 +229,7 @@ async def test_context_aliases_shared_but_sources_isolated_across_failed_child(m
         assert local.evidence_source_refs["child"] == "E1"
         return _answer("blocked", [])
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     result = await sub_runs.execute_sub_run(
         agent, {"task": "Review a narrowly scoped context and report a blocker", "skills": []},
     )
@@ -267,7 +267,7 @@ async def test_sub_run_receives_original_user_sources_not_generated_task(monkeyp
                             "source_refs": ["C2", "C3"]})
         return _answer("completed", ["child"])
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     result = await sub_runs.execute_sub_run(
         agent, {"task": "Generated task for the scoped analysis", "skills": [],
                 "plan_step_id": "read", "evidence_ids": ["pairing"]},
@@ -309,7 +309,7 @@ async def test_sub_run_receives_textual_image_extraction_without_original_pixels
                                                  "source_refs": [image_source_ref]})
         return _answer("completed", ["child"])
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     result = await sub_runs.execute_sub_run(agent, {
         "task": "Generated task for screenshot analysis", "skills": [],
         "plan_step_id": "read",

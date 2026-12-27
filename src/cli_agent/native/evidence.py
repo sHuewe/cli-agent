@@ -211,7 +211,7 @@ class EvidenceProductBridge(AbstractCapability):
                 raise ModelRetry("Evidence tool is not authorized in this phase.")
             message = {"role": "assistant", "content": "", "tool_calls": [
                 {"id": call_id, "type": "function", "function": {"name": name, "arguments": copy.deepcopy(call.args)}}]}
-            phase.admit_response(message, offered)
+            phase.admit_response(message, {t["function"]["name"] for t in offered})
             if message["tool_calls"][0]["id"] != call_id:
                 raise ModelRetry("Evidence tool call ID was reused.")
         if not any(c["id"] == call_id and c["function"]["name"] == name for c in phase.accepted):

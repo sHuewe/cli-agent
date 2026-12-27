@@ -150,7 +150,7 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
     from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
     from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     permitted = {"os__read_file", START_SUB_RUN}
     if allowed_evidence:
@@ -181,7 +181,7 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
             "uncertainties": ["Delegated test"],
         })
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_loop)
     result = asyncio.run(execute_sub_run(agent, {"task": "Inspect the selected artifact only", "skills": []}))
     assert result["status"] == "partial"
     names = {entry["function"]["name"] for entry in captured[0]}
@@ -299,7 +299,7 @@ def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
     import json
 
     from cli_agent.context.agent_knowledge import _KnowledgeRunState
-    from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
+    from cli_agent.runtime.product_phase import PhaseRunState, run_product_phase
 
     class Model:
         def __init__(self):
@@ -332,7 +332,7 @@ def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
 
     model = Model()
     messages = [{"role": "user", "content": "Find related material"}]
-    state = ModelLoopRunState()
+    state = PhaseRunState()
 
     def append_error(history, call, name, reason):
         result = {
@@ -351,7 +351,7 @@ def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
         _append_tool_error=append_error,
         _discard_rejected_tool_call=lambda *args, **kwargs: None,
     )
-    result = asyncio.run(run_model_loop(
+    result = asyncio.run(run_product_phase(
         agent, messages=messages, tools=[], routes={},
         enabled_server_names=None, max_tool_calls=5,
         phase="knowledge", knowledge_state=_KnowledgeRunState(),

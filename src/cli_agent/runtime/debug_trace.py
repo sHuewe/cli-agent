@@ -191,24 +191,34 @@ def trace_event(agent: Any, kind: str, **payload: Any) -> None:
 async def traced_chat(agent: Any, phase: str, *args: Any, client: Any = None, **kwargs: Any) -> Any:
     """Capture logical model requests/responses, never HTTP credentials or wire headers."""
     client = agent.model_client if client is None else client
+    return await trace_model_request(
+        agent, phase, client, lambda: client.chat(*args, **kwargs),
+        lambda: {
+            "messages": args[0] if args else kwargs.get("messages"),
+            "tools": args[1] if len(args) > 1 else kwargs.get("tools"),
+            "response_schema": kwargs.get("response_schema"),
+        },
+        lambda result: result,
+    )
+
+
+async def trace_model_request(agent, phase, client, send, request_view, response_view):
+    """Generate detached diagnostic views only when debug tracing is enabled."""
     trace = getattr(agent, "_debug_trace", None)
     if not isinstance(trace, DebugTrace) or trace.stopped:
-        return await client.chat(*args, **kwargs)
+        return await send()
     call_id = uuid.uuid4().hex
     start = time.monotonic()
-    messages = args[0] if args else kwargs.get("messages")
-    tools = args[1] if len(args) > 1 else kwargs.get("tools")
     trace.emit("llm.request", phase=phase, call_id=call_id,
-               model=getattr(client, "model", None), messages=messages,
-               tools=tools, response_schema=kwargs.get("response_schema"))
+               model=getattr(client, "model", None), **request_view())
     try:
-        result = await client.chat(*args, **kwargs)
+        result = await send()
     except BaseException as exc:
         trace.emit("llm.error", phase=phase, call_id=call_id,
                    error_type=type(exc).__name__, duration_ms=round((time.monotonic()-start)*1000))
         raise
     usage = getattr(client, "last_usage", None)
-    trace.emit("llm.response", phase=phase, call_id=call_id, message=result,
+    trace.emit("llm.response", phase=phase, call_id=call_id, message=response_view(result),
                duration_ms=round((time.monotonic()-start)*1000),
                usage={key: getattr(usage, key, None) for key in ("input_tokens", "output_tokens", "total_tokens")})
     return result

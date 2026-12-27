@@ -170,7 +170,7 @@ def test_no_evidence_has_no_added_context():
 def test_internal_evidence_tool_call_is_transient_in_main_loop():
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
     from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
 
@@ -213,7 +213,7 @@ def test_internal_evidence_tool_call_is_transient_in_main_loop():
         ]},
         {"role": "tool", "tool_call_id": "old-1", "content": "100 W"},
     ]
-    answer = asyncio.run(run_model_loop(
+    answer = asyncio.run(run_product_phase(
         agent, messages=messages, tools=state.tool_definitions(),
         routes={}, enabled_server_names=None, max_tool_calls=5,
         phase="main",
@@ -260,7 +260,7 @@ def test_evidence_is_available_by_default_with_tools(tmp_path):
 def test_idless_ollama_tool_calls_support_evidence_compaction():
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
     from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
 
@@ -323,7 +323,7 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
     )
     server = SimpleNamespace(name="sensor", compress_result=False)
     messages = [{"role": "system", "content": "rules"}]
-    result = asyncio.run(run_model_loop(
+    result = asyncio.run(run_product_phase(
         agent, messages=messages,
         tools=[{"type": "function", "function": {
             "name": "sensor__read", "parameters": {"type": "object"},
@@ -352,7 +352,7 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
 def test_evidence_updates_use_regular_tool_activity_events():
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
     from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME
 
@@ -396,7 +396,7 @@ def test_evidence_updates_use_regular_tool_activity_events():
         _trace_diagnostic=lambda *a, **k: None,
     )
     messages = [{"role": "system", "content": "rules"}]
-    result = asyncio.run(run_model_loop(
+    result = asyncio.run(run_product_phase(
         agent, messages=messages, tools=evidence.tool_definitions(), routes={},
         enabled_server_names=None, max_tool_calls=5, phase="main",
     ))

@@ -20,7 +20,7 @@ IMPLEMENTATIONS = {
         "model", "model_factory", "model_http",
         "prompt_template",
     ),
-    "native": ("provider", "runtime", "evidence"),
+    "native": ("provider", "runtime", "evidence", "model_io"),
     "evidence": ("capability", "core", "cleanup", "validation", "source_aliases"),
     "context": (
         "file_context", "web_context", "web_context_agent",
@@ -41,7 +41,7 @@ IMPLEMENTATIONS = {
         "flow_json_grouping", "flow_json_operations", "flow_json_validation",
     ),
     "runtime": (
-        "agent", "agent_conversation", "agent_loop", "agent_mcp",
+        "agent", "agent_conversation", "product_phase", "agent_mcp",
         "agent_tool_calls", "agent_prompts",
     ),
     "interfaces": (

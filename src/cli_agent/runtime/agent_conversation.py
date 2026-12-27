@@ -26,7 +26,7 @@ from cli_agent.context.agent_knowledge import (
     tool_result_text,
 )
 from cli_agent.platform.telemetry import traced_agent_question, traced_agent_resume
-from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
+from cli_agent.runtime.product_phase import PhaseRunState, run_product_phase
 from cli_agent.runtime.knowledge_trace import trace_observe
 from cli_agent.runtime.planning import (
     run_planning, build_planning_handoff, clear_planning_context, planning_context_snapshot,
@@ -267,7 +267,7 @@ class ConversationMixin:
         # Native model requests record the actual, policy-filtered definitions.
         routes = self._tool_routes
         enabled_server_names = set(self._active_servers)
-        main_run_state = ModelLoopRunState()
+        main_run_state = PhaseRunState()
         self._agui_pending_json_repairs = 0
         from cli_agent.interfaces.ag_ui_frontend_tools import FrontendToolHandoff
         try:
@@ -314,7 +314,7 @@ class ConversationMixin:
         tools: list[dict[str, Any]],
         routes: dict[str, ToolRoute],
         enabled_server_names: set[str],
-        run_state: ModelLoopRunState,
+        run_state: PhaseRunState,
     ) -> str:
         """Validate and repair JSON with a single budget across UI handoffs.
 
@@ -386,7 +386,7 @@ class ConversationMixin:
         self._agui_pending_original_images = []
         run_state = getattr(self, "_agui_pending_run_state", None)
         if run_state is None:
-            run_state = ModelLoopRunState()
+            run_state = PhaseRunState()
         # AG-UI responses have already been validated against the pending
         # frontend batch by checked_frontend_results. Only register results
         # corresponding to calls in the trusted server-owned checkpoint.
@@ -1163,9 +1163,9 @@ class ConversationMixin:
         phase: str,
         knowledge_state: _KnowledgeRunState | None = None,
         max_concept_reads: int | None = None,
-        run_state: ModelLoopRunState | None = None,
+        run_state: PhaseRunState | None = None,
     ) -> str:
-        return await run_model_loop(
+        return await run_product_phase(
             self,
             messages=messages,
             tools=tools,

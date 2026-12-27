@@ -59,7 +59,7 @@ def test_compact_projection_retains_internal_provenance():
 
 
 def test_plan_feedback_is_model_visible():
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
 
     class Model:
@@ -86,7 +86,7 @@ def test_plan_feedback_is_model_visible():
         _trace_diagnostic=lambda *a, **kw: None,
     )
     messages = [{"role": "system", "content": "rules"}]
-    assert asyncio.run(run_model_loop(
+    assert asyncio.run(run_product_phase(
         agent, messages=messages, tools=state.tool_definitions(),
         routes={}, enabled_server_names=None, max_tool_calls=4, phase="main",
     )) == "done"
@@ -168,7 +168,7 @@ def test_validation_rejection_tracking_is_task_local_and_preserves_protocol():
 
 
 def test_model_loop_compacts_only_same_id_semantic_rejections_after_revalidation():
-    from cli_agent.runtime.agent_loop import run_model_loop
+    from cli_agent.runtime.product_phase import run_product_phase
     from cli_agent.settings.config import LoggingConfig
 
     state = ProductEvidenceSession()
@@ -227,7 +227,7 @@ def test_model_loop_compacts_only_same_id_semantic_rejections_after_revalidation
         _trace_diagnostic=lambda *a, **kw: None,
     )
     messages = [{"role": "system", "content": "rules"}]
-    assert asyncio.run(run_model_loop(
+    assert asyncio.run(run_product_phase(
         agent, messages=messages, tools=state.tool_definitions(),
         routes={}, enabled_server_names=None, max_tool_calls=12, phase="main",
     )) == "done"
