@@ -223,6 +223,24 @@ class VectorKnowledgeConfig:
 
 
 @dataclass(frozen=True)
+class KnowledgeConfig:
+    mcp_servers: tuple[str, ...]
+    max_tool_calls: int = DEFAULT_OKF_MAX_TOOL_CALLS
+    max_context_chars: int = 100_000
+
+    def __post_init__(self):
+        if (not isinstance(self.mcp_servers, tuple)
+                or any(not isinstance(n, str) or not n.strip() or n != n.strip()
+                       for n in self.mcp_servers)
+                or len(set(self.mcp_servers)) != len(self.mcp_servers)):
+            raise ValueError("knowledge.mcp_servers requires unique nonempty server names.")
+        if type(self.max_tool_calls) is not int or not 1 <= self.max_tool_calls <= 200:
+            raise ValueError("knowledge.max_tool_calls must be between 1 and 200.")
+        if type(self.max_context_chars) is not int or not 1 <= self.max_context_chars <= 1_000_000:
+            raise ValueError("knowledge.max_context_chars must be between 1 and 1000000.")
+
+
+@dataclass(frozen=True)
 class McpServerConfig:
     name: str
     transport: str = "stdio"
@@ -237,6 +255,8 @@ class McpServerConfig:
     compress_min_chars: int = 8000
     built_in: bool = False
     required_workspace_access: str = "none"
+    main_enabled: bool = True
+    builtin_kind: str | None = None
 
     def allow_write_files(self) -> bool:
         return self.config.get("allow_write_files", False) is True
@@ -409,6 +429,7 @@ class AppConfig:
     mcp_servers: tuple[McpServerConfig, ...] = ()
     okf: OkfConfig | None = None
     knowledge_vector: VectorKnowledgeConfig | None = None
+    knowledge: KnowledgeConfig | None = None
     max_pdf_pages: int = 100
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     output_ai_label: str = "none"
@@ -679,18 +700,22 @@ def _mcp_server_config(values: dict[str, Any]) -> McpServerConfig:
         raise ValueError("Every [[mcp_servers]] entry requires a name.")
     if name.casefold() == "knowledge_reentry":
         raise ValueError("MCP server name 'knowledge_reentry' is reserved for an internal agent tool.")
+    if "builtin" in values:
+        from cli_agent.settings.knowledge_sources import builtin_knowledge_config
+        return builtin_knowledge_config(values)
+    main_enabled = _bool_value(values, "main_enabled", True, section=f"MCP server {name!r}")
     if transport not in {"stdio", "streamable_http"}:
         raise ValueError(f"Unsupported MCP transport for {name!r}: {transport!r}.")
 
     if transport == "stdio":
-        extra_keys = set(values) - {"name"}
+        extra_keys = set(values) - {"name", "main_enabled"}
         if extra_keys:
             raise ValueError(
                 f"The stdio MCP server {name!r} may be referenced in user configuration only "
                 "by name. Launch configuration is defined exclusively "
                 "in [[mcp.trusted_servers]] of admin policy."
             )
-        return McpServerConfig(name=name)
+        return McpServerConfig(name=name, main_enabled=main_enabled)
 
     raw_args = values.get("args", [])
     if not isinstance(raw_args, list) or not all(isinstance(value, str) for value in raw_args):
@@ -729,6 +754,7 @@ def _mcp_server_config(values: dict[str, Any]) -> McpServerConfig:
         config=raw_config,
         compress_result=compress_result,
         compress_min_chars=compress_min_chars,
+        main_enabled=main_enabled,
     )
 
 
@@ -939,17 +965,37 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
             "Der MCP-Servername 'okf' ist reserviert, wenn [okf] konfiguriert ist."
         )
     knowledge_values = values.get("knowledge", {})
-    if not isinstance(knowledge_values, dict) or set(knowledge_values) - {"vector"}:
+    if not isinstance(knowledge_values, dict) or set(knowledge_values) - {
+        "vector", "mcp_servers", "max_tool_calls", "max_context_chars",
+    }:
         raise ValueError("[knowledge] contains unknown options.")
     vector_values = knowledge_values.get("vector")
     if vector_values is not None and not isinstance(vector_values, dict):
         raise ValueError("[knowledge.vector] muss eine Tabelle sein.")
     knowledge_vector = _vector_config(vector_values, has_okf=okf is not None) if vector_values is not None else None
+    knowledge = None
+    if "mcp_servers" in knowledge_values:
+        if okf is not None or knowledge_vector is not None:
+            raise ValueError("Use either named Knowledge MCP servers or legacy [okf]/[knowledge.vector], not both.")
+        names = knowledge_values["mcp_servers"]
+        if not isinstance(names, list):
+            raise ValueError("knowledge.mcp_servers must be an array of server names.")
+        knowledge = KnowledgeConfig(
+            tuple(names),
+            knowledge_values.get("max_tool_calls", DEFAULT_OKF_MAX_TOOL_CALLS),
+            knowledge_values.get("max_context_chars", 100_000),
+        )
+        unknown = set(knowledge.mcp_servers) - {s.name for s in mcp_servers} - {"os", "data"}
+        if unknown:
+            raise ValueError(f"Unknown Knowledge MCP servers: {sorted(unknown)}")
+    elif set(knowledge_values) - {"vector"}:
+        raise ValueError("Knowledge limits require knowledge.mcp_servers.")
     from cli_agent.settings.output_labels import parse_output_policy, parse_output_position
     return AppConfig(
         output_ai_label=parse_output_policy(values.get("output", {}), "ai_label"),
         output_ai_label_position=parse_output_position(values.get("output", {})),
         knowledge_vector=knowledge_vector,
+        knowledge=knowledge,
         agent=_agent_config(values.get("agent", {})),
         ui=_ui_config(values.get("ui", {})),
         model=_model_config(model_values),

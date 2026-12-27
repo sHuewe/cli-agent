@@ -286,9 +286,14 @@ async def deliver_mcp_result(call, route, arguments, result, event_id, event_cal
         "tool_result phase=%s name=%s is_error=%s raw_length=%d final_length=%d compressed=%s",
         phase, exposed_name, is_error, len(projection.raw), len(projection.visible), projection.compressed,
     )
+    visible = projection.visible
+    if knowledge_batch.generic is not None:
+        visible = knowledge_batch.generic.project(
+            exposed_name, visible, success=not is_error and not projection.artifact_failed,
+        )
     trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id,
-                result=projection.visible, is_error=is_error)
-    tool_message = {"role": "tool", "content": projection.visible}
+                result=visible, is_error=is_error)
+    tool_message = {"role": "tool", "content": visible}
     tool_call_id = call.tool_call.get("id")
     if tool_call_id:
         tool_message["tool_call_id"] = tool_call_id

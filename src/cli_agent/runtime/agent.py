@@ -44,7 +44,7 @@ from cli_agent.runtime.agent_prompts import (
 )
 from cli_agent.context.knowledge_vector import VectorKnowledgeSession, source_root, db_path
 from cli_agent.state.agent_types import ApprovalCallback, EffectToolSession, ServerConfig, ToolRoute, UserMessageCallback
-from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig
+from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig, KnowledgeConfig
 from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
@@ -160,7 +160,7 @@ must be relative to this workspace; never use absolute file paths.
 """
 
 class CliAgent(McpLifecycleMixin, ConversationMixin):
-    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, trace_step: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = (), vision_enabled: bool | None = None, vision_model_config: ModelConfig | None = None) -> None:
+    def __init__(self, workspace_directory: Path, model_client: ModelClient, mcp_servers: tuple[McpServerConfig, ...], *, max_tool_calls: int = 200, mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS, planning_enabled: bool = False, max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS, logging_config: LoggingConfig | None = None, config_file: Path | None = None, trace_step: str | None = None, network: NetworkConfig | None = None, mcp_policy: McpPolicy | None = None, approval_callback: ApprovalCallback | None = None, user_message_callback: UserMessageCallback | None = None, okf: OkfConfigLike | str | Path | None = None, knowledge_vector=None, knowledge_config: KnowledgeConfig | None = None, model_credential_rules=(), response_format: str = "text", output_schema: dict[str, Any] | None = None, workspace_access: str | None = None, agent_timezone: str | None = None, system_prompt: str | None = None, sdk_configless: bool = False, tool_allowlist: tuple[str, ...] | None = None, request_tool_limit: int | None = None, max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS, evidence_enabled: bool = True, sub_runs_enabled: bool = True, evidence_validation_enabled: bool = False, skills: SkillsConfig | None = None, initial_skills: tuple[str, ...] = (), automatic_skills: bool = True, sandbox_policy: SandboxConfig | None = None, skill_resources: dict[str, tuple[str, ...]] | None = None, a2a_agents: tuple[A2AAgentConfig, ...] = (), a2a_credentials: tuple[A2ACredential, ...] = (), vision_enabled: bool | None = None, vision_model_config: ModelConfig | None = None) -> None:
         self.mcp_tool_timeout = validate_mcp_tool_timeout(mcp_tool_timeout)
         self.planning_enabled, self.max_planning_tool_calls = validate_planning_options(
             planning_enabled, max_planning_tool_calls,
@@ -199,6 +199,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
         self._image_model_client = None
         self._image_reentry_calls = 0
         self.mcp_servers = mcp_servers
+        if knowledge_config is not None and (not isinstance(knowledge_config, KnowledgeConfig)
+                or okf is not None or knowledge_vector is not None):
+            raise ValueError("Named and legacy Knowledge configurations cannot be combined.")
+        self._knowledge_config = knowledge_config
         for name, value in (("request_tool_limit", request_tool_limit),
                             ("max_additional_knowledge_calls", max_additional_knowledge_calls)):
             if value is None and name == "request_tool_limit":
@@ -471,6 +475,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
             (name, instructions)
             for name, instructions in self._server_instructions.items()
             if name in self._active_servers
+            and getattr(self._server_configs.get(name), "main_enabled", True)
         ]
 
         if available_tool_names:
@@ -614,6 +619,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
             or getattr(self, "_image_reentry_calls", 0) >= MAX_REEXTRACTIONS_PER_TURN
         ):
             return False
+        if (exposed_name == "knowledge_reentry__request_additional_knowledge"
+                and getattr(self, "_knowledge_config", None) is not None):
+            from cli_agent.runtime.generic_knowledge import knowledge_catalog
+            if not knowledge_catalog(self)[0]:
+                return False
         return (
             exposed_name not in self._disabled_tools
             and (policy is None or exposed_name in policy)
@@ -722,6 +732,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
             tool
             for server_name, server_tools in self._server_tools.items()
             if server_name in self._active_servers
+            and getattr(self._server_configs.get(server_name), "main_enabled", True)
             for tool in server_tools
             if str(tool.get("function", {}).get("name") or "")
             not in self._disabled_tools
@@ -760,7 +771,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin):
         return [tool for tool in tools if self._tool_is_enabled(str(tool["function"]["name"]))]
 
     def _tool_input_schema(self, exposed_name: str, *, phase: str) -> dict[str, Any] | None:
-        tools = self._knowledge_tools if phase == "knowledge" else self._model_tools()
+        if phase == "knowledge" and getattr(self, "_knowledge_config", None) is not None:
+            from cli_agent.runtime.generic_knowledge import knowledge_catalog
+            tools, _ = knowledge_catalog(self)
+        else:
+            tools = self._knowledge_tools if phase == "knowledge" else self._model_tools()
         for tool in tools:
             function = tool.get("function", {})
             if function.get("name") != exposed_name:

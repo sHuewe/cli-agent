@@ -49,12 +49,14 @@ def configured_phase_agent(
     from cli_agent.state.sub_runs import SUB_RUN_RULES
     base = _resolve_base_system_prompt(workspace.resolve(), config.agent.system_prompt,
                                        system_prompt_override, ()) or BASE_SYSTEM_PROMPT
-    knowledge_prompt = (CHROMA_KNOWLEDGE_PROMPT if config.knowledge_vector and config.knowledge_vector.mode == 'chroma'
+    from cli_agent.runtime.generic_knowledge import GENERIC_KNOWLEDGE_PROMPT
+    knowledge_prompt = (GENERIC_KNOWLEDGE_PROMPT if config.knowledge is not None
+                        else CHROMA_KNOWLEDGE_PROMPT if config.knowledge_vector and config.knowledge_vector.mode == 'chroma'
                         else HYBRID_OKF_KNOWLEDGE_PROMPT if config.knowledge_vector else KNOWLEDGE_SYSTEM_PROMPT)
     instructions = {
         'main': base,
         'planning': PLANNING_PROMPT + '\n\nConfigured domain guidance (preparation only):\n' + base,
-        'knowledge': knowledge_prompt + '\n\n' + KNOWLEDGE_COVERAGE_PROMPT,
+        'knowledge': knowledge_prompt if config.knowledge is not None else knowledge_prompt + '\n\n' + KNOWLEDGE_COVERAGE_PROMPT,
         'sub': SUB_RUN_RULES,
         'image_extraction': IMAGE_EXTRACTION_PROMPT,
         'evidence_validation': VALIDATION_SYSTEM_PROMPT,

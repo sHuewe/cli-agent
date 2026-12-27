@@ -290,8 +290,10 @@ def remember_knowledge_sources(agent: Any, result: str | None) -> None:
     sources = getattr(agent, "_knowledge_selected_sources", None)
     if sources is None:
         sources = agent._knowledge_selected_sources = {}
-    backend = "chroma" if payload.get("backend") == "chroma" else "okf"
-    field = "id" if backend == "chroma" else "concept"
+    backend = payload.get("backend", "okf")
+    if backend not in {"generic", "chroma"}:
+        backend = "okf"
+    field = "id" if backend in {"generic", "chroma"} else "concept"
     for record in records:
         if not isinstance(record, dict):
             continue

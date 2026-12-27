@@ -10,6 +10,7 @@ def reference_context_catalog(state: Any, payload: dict) -> list[dict]:
         "mcp_server_instructions": "mcp_instructions",
         "retrieved_okf_knowledge": "okf_knowledge",
         "retrieved_chroma_knowledge": "chroma_knowledge",
+        "retrieved_knowledge": "knowledge",
         "planning_skill_resources": "skill_resource",
         "local_reference_file": "file",
         "local_reference_files": "file",
@@ -24,7 +25,7 @@ def reference_context_catalog(state: Any, payload: dict) -> list[dict]:
             result.append({"source_ref": ref, "path": path, "kind": kind})
 
     for key, value in payload.items():
-        if key == "available_image_refs":
+        if key in {"available_image_refs", "knowledge_assessment"}:
             continue  # Archive metadata is not evidence.
         kind = kinds.get(key, key)
         if key == "mcp_server_instructions":

@@ -743,6 +743,7 @@ def prepare_agent(
         user_message_callback=options.user_message_callback,
         okf=config.okf,
         knowledge_vector=config.knowledge_vector,
+        **({"knowledge_config": config.knowledge} if getattr(config, "knowledge", None) is not None else {}),
         model_credential_rules=policy.model_credentials,
         file_contexts=file_contexts,
         response_format=response_format,

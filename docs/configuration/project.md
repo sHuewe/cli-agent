@@ -107,13 +107,28 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | TOML key | Type / default | Project behavior |
 | --- | --- | --- |
 | `mcp_servers` | array of tables; empty | Replaces entire user array when present. |
-| `mcp_servers[].name` | string; required | Field of a replacement array entry. For stdio use only the trusted profile name; no other keys. |
+| `mcp_servers[].name` | string; required | Field of a replacement array entry. For stdio use the admin trusted profile name; optional main_enabled only. |
 | `mcp_servers[].transport` | string; `stdio` | Field of a replacement array entry. For HTTP explicitly set `streamable_http`; omit for stdio. |
 | `mcp_servers[].url` | URL; required for HTTP | Field of a replacement array entry. HTTP endpoint; admin host allowlist applies. |
 | `mcp_servers[].headers` | table; empty | Field of a replacement array entry. HTTP headers, no static Authorization or routing overrides. |
 | `mcp_servers[].config` | table; empty | Field of a replacement array entry. HTTP server configuration metadata. |
 | `mcp_servers[].compress_result` | boolean; `false` | Field of a replacement array entry. Enable result compression for HTTP server. |
 | `mcp_servers[].compress_min_chars` | nonnegative integer; `8000` | Field of a replacement array entry. Minimum result length for compression. |
+
+
+## Named Knowledge MCPs
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `knowledge.mcp_servers` | array of unique names; empty | Explicit sources for Knowledge, including OS when independently granted. Empty disables generic Knowledge. |
+| `knowledge.max_tool_calls` | integer; `25` | 1–200 tool attempts per Knowledge run. |
+| `knowledge.max_context_chars` | integer; `100000` | 1–1000000 characters of delivered retrieval results per run. |
+| `mcp_servers[].builtin` | string; unset | Named built-in `okf`, `chromadb` or `lancedb`. Omit for external MCP. |
+| `mcp_servers[].main_enabled` | boolean; external true, named built-in false | Include this instance in Main as well as any explicitly selected Knowledge catalog. |
+| `mcp_servers[].config` | table; backend-specific | See all [named Knowledge source options](../knowledge/named-knowledge-mcps.md). |
+
+Named sources replace, rather than combine with, legacy `[okf]` and
+`[knowledge.vector]`. Project arrays replace inherited lists.
 
 ## A2A agents
 
