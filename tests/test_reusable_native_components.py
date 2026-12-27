@@ -113,24 +113,47 @@ async def test_native_edit_only_unique_utf8_and_scope(tmp_path):
 async def test_deferred_batch_checks_all_calls_before_first_effect(bad):
     called = []
 
-    async def execute(*args):
-        called.append(args)
+    async def dispatch():
+        called.append(True)
+        return {}
 
     with pytest.raises(RuntimeError, match="authorized response batch"):
         await resolve_effect_batch(DeferredToolRequests(calls=bad), accepted={"accepted": "write_file"},
-                                   rejected={"rejected": "read_file"}, execute=execute)
+                                   rejected={"rejected": "read_file"}, dispatch=dispatch)
     assert called == []
 
 
 async def test_deferred_native_matching_batch():
-    async def execute(*args):
-        return "effect" if args == ("accepted", "write_file") else "denied"
+    dispatched = []
+
+    async def dispatch():
+        dispatched.append(True)
+        return {"accepted": "effect", "rejected": "denied"}
 
     requests = DeferredToolRequests(calls=[ToolCallPart("write_file", {}, "accepted"),
                                            ToolCallPart("read_file", {}, "rejected")])
     result = await resolve_effect_batch(requests, accepted={"accepted": "write_file"},
-                                        rejected={"rejected": "read_file"}, execute=execute)
-    assert set(result.calls) == {"accepted", "rejected"}
+                                        rejected={"rejected": "read_file"}, dispatch=dispatch)
+    assert result.calls == {"accepted": "effect", "rejected": "denied"}
+    assert dispatched == [True]
+
+
+async def test_deferred_standalone_execute_hook_remains_compatible():
+    seen = []
+
+    async def execute(call_id, name):
+        seen.append((call_id, name))
+        return call_id
+
+    requests = DeferredToolRequests(calls=[ToolCallPart("read_file", {}, "one"),
+                                           ToolCallPart("write_file", {}, "two")])
+    result = await resolve_effect_batch(requests, accepted={"one": "read_file", "two": "write_file"},
+                                        rejected={}, execute=execute)
+    assert result.calls == {"one": "one", "two": "two"}
+    assert seen == [("one", "read_file"), ("two", "write_file")]
+    with pytest.raises(RuntimeError, match="authorized response batch"):
+        await resolve_effect_batch(requests, accepted={"one": "read_file"}, rejected={}, execute=execute)
+    assert seen == [("one", "read_file"), ("two", "write_file")]
 
 
 async def test_standalone_sandbox_native_tool_no_container_selection():
@@ -271,14 +294,14 @@ async def test_snapshot_skills_registered_with_native_agent():
 
 
 async def test_external_batch_rejects_native_approval_kind():
-    async def execute(*_args):
+    async def dispatch():
         pytest.fail("No effect may run")
 
     with pytest.raises(RuntimeError, match="approval kind"):
         await resolve_effect_batch(
             DeferredToolRequests(calls=[ToolCallPart("read_file", {}, "read")],
                                  approvals=[ToolCallPart("write_file", {}, "write")]),
-            accepted={"read": "read_file"}, rejected={}, execute=execute,
+            accepted={"read": "read_file"}, rejected={}, dispatch=dispatch,
         )
 
 

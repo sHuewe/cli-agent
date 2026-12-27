@@ -301,7 +301,10 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
         from cli_agent.models.image_input import user_message
         messages.append(user_message(prompt))
         # Native graph owns model iteration, tool dispatch and output retries.
-        from cli_agent.native.runtime import ProjectedModel, ProductToolset
+        from cli_agent.native.runtime import ProjectedModel
+        from cli_agent.native.toolsets import PolicyToolset
+        from cli_agent.native.deferred import resolve_effect_batch
+        from pydantic_ai.capabilities import HandleDeferredToolCalls
         from pydantic_ai import ModelRetry
         from cli_agent.native.factory import AgentFactory
         from pydantic_ai.usage import UsageLimits
@@ -313,6 +316,9 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
                 self.agent = agent
                 self.offered_names: set[str] = set()
                 self.pending = {}
+                self.rejected = {}
+                self.results = {}
+                self.external_resolved = False
                 self.invalid_final = 0
 
             def get_tools(self):
@@ -323,31 +329,63 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
                 if not tools:
                     messages[0]["content"] += "\nNo preparation tools are available. Finalize the plan now."
                 response, message = await _planning_chat(agent, messages, tools, run)
-                messages.append(message)
-                self.pending = {}
-                offered = {t.name: t for t in tools}
-                for call in message.get("tool_calls") or []:
-                    name = (call.get("function") or {}).get("name")
-                    if name not in offered or run["tool_calls"] >= budget:
-                        messages.append({"role": "tool", "tool_call_id": call["id"],
-                                         "content": json.dumps({"status": "limit_reached" if run["tool_calls"] >= budget else "error",
-                                                                "reason": "Tool not offered in planning or budget reached."})})
-                    else:
-                        run["tool_calls"] += 1
-                        self.pending[call["id"]] = (call, offered)
+                self.admit(message, {t.name: t for t in tools})
                 return admitted_graph_response(response, message)
 
-            async def execute(self, call_id, name):
-                item = self.pending.get(call_id)
-                if item is None:
-                    return "Tool not offered in planning or budget reached."
-                call, offered = item
-                if call["function"]["name"] != name:
-                    raise RuntimeError("Native tool request does not match the authorized planning call.")
-                del self.pending[call_id]
-                content = await _execute_planning_tool(agent, call, offered, result)
-                messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
-                return content
+            def admit(self, message, offered):
+                messages.append(message)
+                self.pending = {}
+                self.rejected = {}
+                self.results = {}
+                self.external_resolved = False
+                for call in message.get("tool_calls") or []:
+                    name = call["function"]["name"]
+                    call_id = call["id"]
+                    if name not in offered or run["tool_calls"] >= budget:
+                        content = json.dumps({
+                            "status": "limit_reached" if run["tool_calls"] >= budget else "error",
+                            "reason": "Tool not offered in planning or budget reached.",
+                        })
+                        messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+                        self.rejected[call_id] = name
+                        self.results[call_id] = content
+                    else:
+                        run["tool_calls"] += 1
+                        self.pending[call_id] = (call, offered)
+
+            async def dispatch(self):
+                if self.external_resolved:
+                    raise RuntimeError("The authorized planning batch was already resolved.")
+                self.external_resolved = True
+                for call_id, (call, offered) in self.pending.items():
+                    content = await _execute_planning_tool(agent, call, offered, result)
+                    messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+                    self.results[call_id] = content
+                return self.results
+
+            async def resolve_deferred(self, ctx, requests):
+                return await resolve_effect_batch(
+                    requests, accepted={i: call["function"]["name"] for i, (call, _) in self.pending.items()},
+                    rejected=self.rejected, dispatch=self.dispatch,
+                )
+
+            async def resolve_native(self, ctx, requests):
+                # SDK overrides and session-bound native agents must declare
+                # only product-offered calls within the full preparation budget.
+                if requests.approvals:
+                    raise RuntimeError("Unexpected foreign approval request.")
+                offered = {t.name: t for t in map(native_tool_definition, self.get_tools())}
+                if (len(requests.calls) + run["tool_calls"] > budget
+                        or any(c.tool_name not in offered for c in requests.calls)):
+                    raise RuntimeError("SDK planning call exceeds scope or budget.")
+                message = product_response(ModelResponse(parts=requests.calls))
+                calls = message.get("tool_calls", [])
+                original_ids = [c["id"] for c in calls]
+                _assign_tool_call_ids(message, messages)
+                if original_ids != [c["id"] for c in calls]:
+                    raise RuntimeError("SDK planning reused a tool call ID.")
+                self.admit(message, offered)
+                return await self.resolve_deferred(ctx, requests)
 
             def validate(self, output):
                 try:
@@ -366,44 +404,19 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
         preparation = PreparationPhase()
         from cli_agent.native.phase_agents import replacement, run_replacement
         if phase_runner is not None or replacement(agent, "planning") is not None:
-            from cli_agent.native.runtime import DeferredProductToolset
-            from pydantic_ai.capabilities import HandleDeferredToolCalls
-            from cli_agent.native.deferred import resolve_effect_batch
-
-            async def resolve(ctx, requests):
-                if requests.approvals:
-                    raise RuntimeError("Unexpected foreign approval request.")
-                offered = {t.name: t for t in map(native_tool_definition, preparation.get_tools())}
-                if (len(requests.calls) + run["tool_calls"] > budget
-                        or any(c.tool_name not in offered for c in requests.calls)):
-                    raise RuntimeError("SDK planning call exceeds scope or budget.")
-                calls = [{"id": c.tool_call_id, "type": "function", "function": {
-                    "name": c.tool_name, "arguments": copy.deepcopy(c.args),
-                }} for c in requests.calls]
-                message = {"role": "assistant", "content": "", "tool_calls": calls}
-                original_ids = [c["id"] for c in calls]
-                _assign_tool_call_ids(message, messages)
-                if original_ids != [c["id"] for c in calls]:
-                    raise RuntimeError("SDK planning reused a tool call ID.")
-                messages.append(message)
-                run["tool_calls"] += len(calls)
-                preparation.pending = {c["id"]: (c, offered) for c in calls}
-                return await resolve_effect_batch(requests,
-                    accepted={c["id"]: c["function"]["name"] for c in calls}, rejected={},
-                    execute=preparation.execute)
-
             messages[0]["content"] = await _planning_system_prompt(agent, preparation.get_tools())
             if phase_runner is not None:
-                output = await phase_runner(preparation, resolve, messages, budget)
+                output = await phase_runner(preparation, preparation.resolve_native, messages, budget)
             else:
                 output = await run_replacement(agent, "planning", messages, request_limit=budget + 3,
-                    tool_limit=budget, toolsets=[DeferredProductToolset(preparation)],
-                    capabilities=[HandleDeferredToolCalls(resolve)])
+                    tool_limit=budget, toolsets=[PolicyToolset(preparation)],
+                    capabilities=[HandleDeferredToolCalls(preparation.resolve_native)])
             result.plan = _parse_plan(output)
             messages.append({"role": "assistant", "content": output})
         else:
             native = AgentFactory(ProjectedModel(preparation)).create(
-                instructions="", deps_type=object, toolsets=[ProductToolset(preparation)],
+                instructions="", deps_type=object, toolsets=[PolicyToolset(preparation)],
+                capabilities=[HandleDeferredToolCalls(preparation.resolve_deferred)],
                 retries=2, end_strategy="exhaustive", max_tool_concurrency=1)
             native.output_validator(preparation.validate)
             await native.run("Prepare the authorized task.",

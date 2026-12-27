@@ -104,9 +104,11 @@ send full libraries, secrets, or live environment contents to an LLM.
   not durable execution, streaming resume, model-selected capabilities or built-in
   toolsets. Native partial deferral/final-output semantics do not provide a
   transactional all-or-nothing batch.
-- Product `native/runtime.py:397–437` and `native/deferred.py` check the full
-  accepted ID/name set/kind before dispatch, hold a phase lock and mark the batch
-  dispatched **before** awaiting it. Original product arguments, approvals, quotas
+- Product `ProductPhase.resolve_deferred` / `_dispatch_external` and
+  `native/deferred.py` check the full accepted ID/name set/kind before dispatch,
+  then claim the batch once **before** awaiting effects. Planning does the same
+  with its read-only handler. Repeated or concurrent resolution of the same
+  admitted batch fails closed without another effect. Original product arguments, approvals, quotas
   and actual effects never flow through a native local executable tool. Retain the
   external-only catalog and ProjectedModel validation. The native graph can affect
   availability and ordering; no OS sandbox or durable exactly-once guarantee.

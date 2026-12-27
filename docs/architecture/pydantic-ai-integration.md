@@ -89,8 +89,9 @@ no second production model/tool loop or engine selection switch.
 ## DFD 1.2 — Native graph, model adapter and network request
 
 This is the productive Main/Knowledge/Sub-run path in more detail.
-Planning uses the same model projection and factory with a separate
-`ProductToolset`; the tool-free phases use `IsolatedPhaseModel`.
+Planning uses the same model projection, factory and live `PolicyToolset`
+(native `ExternalToolset`) with its own restricted preparation handler; the
+tool-free phases use `IsolatedPhaseModel`.
 
 ```mermaid
 flowchart TD
@@ -144,7 +145,8 @@ Core output validators handle Planning/Knowledge retries; product output/schema
 checks and evidence acceptance remain authoritative.
 
 **Code:** [AgentFactory](../../src/cli_agent/native/factory.py),
-[ProductPhase, ProjectedModel and toolsets](../../src/cli_agent/native/runtime.py),
+[ProductPhase and ProjectedModel](../../src/cli_agent/native/runtime.py),
+[live external PolicyToolset](../../src/cli_agent/native/toolsets.py),
 [model factory](../../src/cli_agent/models/model_factory.py),
 [native model exchange](../../src/cli_agent/native/model_io.py),
 [native provider](../../src/cli_agent/native/provider.py),
@@ -158,7 +160,7 @@ ask for; it is not the final authority to execute an effect.
 ```mermaid
 flowchart TD
     GRAPH["Core: Agent.run() / ToolCallPart"]:::core
-    GRAPH --> SET["Extension: DeferredProductToolset<br/>(ExternalToolset)"]:::extension
+    GRAPH --> SET["Extension: PolicyToolset<br/>(ExternalToolset)"]:::extension
     SET --> HANDLE["Core: HandleDeferredToolCalls<br/>DeferredToolRequests"]:::core
     HANDLE --> MATCH["Extension: resolve_effect_batch()<br/>exact accepted/rejected IDs and names"]:::extension
     MATCH --> BUDGET["Product: dispatch_batch()<br/>batch budget and effect ordering"]:::product
@@ -202,8 +204,10 @@ route, enabled server, Flow scope and applicable approval. A denied effect
 does not run. In the managed product, `DeferredToolResults` delivers results
 or denials to the native graph; AG-UI frontend handoffs use the product's
 interrupt/resume mechanism (backend effects precede frontend handoff).
-Preparation instead uses the native `AbstractToolset` adapter
-`ProductToolset` and its explicitly limited read-only dispatcher.
+Preparation uses the same native deferred path and strict identity resolver,
+with its explicitly limited read-only dispatcher. Each authorized batch is
+dispatched once, not once per graph callback. Replays in the same batch fail
+closed; results come from the current batch, not a scan of session history.
 
 **Argument trust contract:** `ProjectedModel` provides a detached projection
 for the native graph; its tool arguments are not authoritative for schema
@@ -319,10 +323,10 @@ tools alongside the protected ones and expect the capability to constrain them.
 | Model/tool iteration | Core `Agent.run`, `UsageLimits`, output validators, `ModelRetry` | Native graphs for all model-driven phases | Ordering, scopes, cross-phase budgets, canonical transcript |
 | Model adaptation | Core `Model`, `ModelRequest`, `ModelResponse`, `ToolCallPart`, `ToolReturnPart`, `ToolDefinition` | `ProjectedModel`, `IsolatedPhaseModel`, shared conversion | SDK ModelClient contract, evidence visibility, trace/events, usage accounting |
 | Providers | Core `OpenAIChatModel`, `OllamaModel`, provider classes, `ModelRequestParameters`, `OutputObjectDefinition` | Guarded native request; native structured response schema where selected | TLS, endpoint/credentials, byte bounds, retry policy and context guard |
-| Planning | Core graph + `AbstractToolset`, output validator | `ProductToolset` read-only preparation | Plan schema, research/handoff and shared budget |
+| Planning | Core graph + `ExternalToolset`, deferred handler, output validator | `PolicyToolset` read-only preparation | Plan schema, research/handoff and shared budget |
 | Knowledge | Core graph and deferred tools | Separate initial or on-demand graph | OKF/Chroma retrieval, source selection/grounding, navigation and fallback |
 | Image Extraction / Evidence Validation | Core tool-free graph, `BinaryContent` | Isolated one-request graph | Archive, textual evidence, source references and validation/acceptance rules |
-| Tool dispatch / approval | Core `ExternalToolset`, `HandleDeferredToolCalls`, `DeferredToolRequests`/`DeferredToolResults` | `DeferredProductToolset`, strict effect resolver | Tool identity/arguments, batch budget, approvals, exact scope, backend effects |
+| Tool dispatch / approval | Core `ExternalToolset`, `HandleDeferredToolCalls`, `DeferredToolRequests`/`DeferredToolResults` | `PolicyToolset`, strict effect resolver | Tool identity/arguments, batch budget, approvals, exact scope, backend effects |
 | Filesystem | Core workspace interfaces; Harness `FileSystem` | Secure backend and native algorithms in built-in OS MCP | Path/sensitive-file/link policy, specialized tools, platform-specific secure reads |
 | MCP | Core `MCPToolset` | Built-in and external lifecycle/discovery on guarded streams | Transport and catalog policy, raw invocation/metadata |
 | Built-in tools | Core `FunctionToolset` | Shared OS/Data/OKF registration; direct pure calculator; guarded MCP export for file workers | Operation-specific policy, process boundary, artifact handoff and product authorization |

@@ -18,7 +18,8 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.toolsets import ExternalToolset
 
 from cli_agent.native.phase_contracts import PHASE_CONTRACTS, KnowledgeDependencies, SubAgentDependencies
-from cli_agent.native.provider import native_messages, native_tool_definition
+from cli_agent.native.provider import native_messages
+from cli_agent.native.toolsets import external_definitions
 
 BOUND_PHASES = frozenset({"main", "planning", "knowledge", "sub"})
 active_sdk_phases: ContextVar[tuple[object, ...]] = ContextVar("cli_agent_active_sdk", default=())
@@ -78,8 +79,7 @@ class PhaseLease:
                 continue
             try:
                 if operation == "tools":
-                    runner.offered = runner.get_tools()
-                    result = copy.deepcopy(runner.offered)
+                    result = copy.deepcopy(runner.get_tools())
                 elif operation == "evidence_projection":
                     capability = getattr(runner, "hosted_evidence", None)
                     if capability is None:
@@ -147,7 +147,7 @@ class SessionPhaseToolset(ExternalToolset):
         offered = await self.active_lease().call("tools")
         # Never mutate the shared definition: catalogs are per native run.
         return await ExternalToolset(
-            [native_tool_definition(t, require_schema=False) for t in offered], id=self.id,
+            external_definitions(offered), id=self.id,
         ).get_tools(ctx)
 
 
