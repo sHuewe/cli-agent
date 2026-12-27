@@ -36,7 +36,7 @@ IMPLEMENTATIONS = {
         "mcp_result_artifacts",
     ),
     "state": (
-        "product_evidence", "product_sources", "evidence_diagnostics", "plan", "sub_runs",
+        "product_evidence", "product_sources", "evidence_diagnostics", "plan", "sub_runs", "sub_run_evidence",
         "agent_permissions", "agent_types", "message_visibility",
     ),
     "workflows": (
@@ -45,7 +45,7 @@ IMPLEMENTATIONS = {
     ),
     "runtime": (
         "agent", "agent_conversation", "product_phase", "agent_mcp",
-        "agent_tool_calls", "agent_prompts",
+        "agent_tool_calls", "agent_prompts", "sub_run_scope",
     ),
     "interfaces": (
         "agent_api", "cli", "web_ui", "web_ui_api", "web_ui_sessions",

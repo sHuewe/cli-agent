@@ -12,7 +12,13 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Changed
 
+- Separate sub-run input preparation, temporary worker scope, bounded execution and Evidence promotion. Use the same isolated model-client helper for delegated runs, image extraction and Evidence validation/cleanup.
+
 - Separate managed Main, Sub, Knowledge and Planning phase policies from shared native graph construction and product effect admission; reuse phase-specific SDK prompt and validation policies without changing public phase contracts.
+
+### Fixed
+
+- Restore coordinator bindings and finalize sub-run diagnostics on cancellation or model-scope setup failure; reject recursive sub-run entry at the orchestration boundary.
 
 ### Removed
 

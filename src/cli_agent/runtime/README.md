@@ -8,6 +8,13 @@ The tool-bearing phases share native graph setup in `../native/phase_graph.py`.
 the phase-specific policies. `planning.py` handles read-only preparation
 independently of Main.
 
+`sub_run_scope.py` installs the delegated evidence, model, skills and sandbox
+bindings on the same exclusive session worker, then restores the coordinator
+even on cancellation or failure. Connections, approvals, request budgets and
+artifact registry remain shared. Evidence transfer is separate
+(`../state/sub_run_evidence.py`); per-model diagnostic isolation is also
+shared with Vision and Evidence validation (`../models/model.py`).
+
 The runtime integrates `models/`, `context/`, `state/` and `security/`. It enforces MCP authorization irrespective of CLI, HTTP or Flow callers. Keep tool side effects, evidence/plan updates, token budgets and sub-run isolation explicit and testable.
 
 `debug_trace.py` owns the sole admin-gated, bounded content diagnostic file format (JSONL).

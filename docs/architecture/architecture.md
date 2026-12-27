@@ -170,9 +170,16 @@ Evidence state tracks findings and references to context (C), tool results
 (S) and existing findings (E). Optional grounding validation uses a separate
 tool-free model call before accepting a finding; it validates support from
 sources, not the truth of those sources. Delegated sub-runs receive explicit
-task and evidence handoffs and constrained capabilities. The current model
-may still misuse legitimately granted tools, so these mechanisms are not
-proof of output correctness or complete prompt-injection protection.
+task and evidence handoffs and constrained capabilities. A delegated run
+uses a temporary child scope on the same exclusive session worker. Its
+evidence, model response diagnostics, delegated skills and sandbox scope
+are isolated; connections, approvals, request budgets, usage accounting and
+the authorized artifact registry remain shared. The coordinator bindings
+are restored before validated child findings are promoted. Failure or
+cancellation leaves a terminal diagnostic record without promoting findings.
+The current model may still misuse legitimately granted tools, so these
+mechanisms are not proof of output correctness or complete prompt-injection
+protection.
 
 See [project configuration](../configuration/workspace-project-config.md),
 [evidence validation](../knowledge/evidence-source-validation.md) and

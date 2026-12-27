@@ -242,8 +242,8 @@ async def analyze_image(
     try:
         # A fresh adapter per call avoids carrying a previous image task's
         # context-limit state into an independent image analysis.
-        from cli_agent.state.sub_runs import _isolated_sub_run_client
-        client = _isolated_sub_run_client(vision.client)
+        from cli_agent.models.model import isolated_model_client
+        client = isolated_model_client(vision.client)
         response = await client.chat(
             messages=[{"role": "user", "content": prompt,
                        "images": [{"mime_type": mime, "data": base64.b64encode(data).decode("ascii")}]}],

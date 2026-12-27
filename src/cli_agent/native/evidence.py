@@ -92,14 +92,14 @@ class EvidenceTransport:
                   record=None, attempt=1):
         from cli_agent.runtime.agent_conversation import _normalize_json_response
         from cli_agent.runtime.image_extraction import vision_client
-        from cli_agent.state.sub_runs import _isolated_sub_run_client
+        from cli_agent.models.model import isolated_model_client
         from cli_agent.models.model import log_model_call_diagnostics
         owner = self.owner
         request = [{"role": "system", "content": instructions}, user_message(payload)]
         if images:
             from pydantic_ai.messages import ModelRequest, UserPromptPart
             request[1] = product_messages([ModelRequest(parts=[UserPromptPart([payload, *images])])])[0]
-        client = vision_client(owner) if images else _isolated_sub_run_client(owner.model_client)
+        client = vision_client(owner) if images else isolated_model_client(owner.model_client)
         validation = phase == "evidence_validation"
         call_id = f"{'validation' if validation else 'cleanup'}-{uuid.uuid4().hex}"
         diagnostic = {
