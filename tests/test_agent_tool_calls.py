@@ -668,3 +668,62 @@ def test_native_evidence_capture_preserves_authorized_snapshot(tmp_path, mode):
         _, _, sources, _ = build_validation_payload(state, state.evidences["result"])
         assert sources[0]["content"] == state.source_payloads["call-1"]
         assert (secret in sources[0]["content"]) is (mode == "compressed")
+
+
+@pytest.mark.parametrize("change", ["disable-tool", "disable-server", "replace-route"])
+@pytest.mark.parametrize("when", ["approval", "tool_started"])
+def test_revocation_after_admission_never_dispatches_or_registers_source(change, when, capsys):
+    from cli_agent.security.audit import SecurityAudit
+
+    name = "external__run"
+    agent = ToolAgent()
+    agent._security_audit = SecurityAudit("revocation-test")
+    session, replacement = FakeSession(), FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    routes = {name: (session, "run", config)}
+    # Keep the admitted catalog separate from the live route map.
+    agent._tool_routes = dict(routes)
+    agent._active_servers = {"external"}
+    agent._tool_is_enabled = lambda _: True
+    events = []
+    agent._evidence_state = SimpleNamespace()
+
+    def revoke():
+        if change == "disable-tool":
+            agent._tool_is_enabled = lambda _: False
+        elif change == "disable-server":
+            agent._active_servers.clear()
+        else:
+            agent._tool_routes[name] = (replacement, "run", config)
+
+    async def approve(tool_name, arguments):
+        agent.approvals.append((tool_name, arguments))
+        if when == "approval":
+            revoke()
+        return True
+
+    async def callback(kind, payload):
+        events.append((kind, payload))
+        if when == "tool_started" and kind == "tool_started":
+            revoke()
+
+    agent._approve_tool_call = approve
+    agent.event_callback = callback
+    (_, _), messages, transient = _run(
+        agent=agent, routes=routes, enabled={"external"},
+        tool_calls=[_tool_call(name, {"value": "SYNTHETIC_SECRET"})],
+    )
+    assert agent.approvals == [(name, {"value": "SYNTHETIC_SECRET"})]
+    assert not session.calls and not replacement.calls
+    assert "no longer authorized" in messages[-1]["content"]
+    assert transient[0][2] is messages[-1]
+    assert not getattr(agent._evidence_state, "_pending_native_results", {})
+    assert events == [
+        ("tool_started", {"call_id": "call-1", "tool": name}),
+        ("tool_finished", {"call_id": "call-1", "tool": name, "status": "denied"}),
+    ]
+    output = capsys.readouterr().err
+    assert "SYNTHETIC_SECRET" not in output
+    records = [json.loads(line) for line in output.splitlines()
+               if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
+    assert [(r["event"], r["outcome"]) for r in records] == [("tool_rejected", "disabled")]
