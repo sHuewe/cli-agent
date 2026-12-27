@@ -52,7 +52,7 @@ without executing tools, reading live files or revalidating evidence. Images and
 binary attachments are not retrieved by this textual inspector. Source details
 are not included in the periodic list response or AG-UI state.
 
-When the session is idle or manually paused, users can add, edit or delete main-run findings. Existing IDs
+When the session is idle or manually paused in Main, users can add, edit or delete main-run findings. A paused Sub-run permits inspection only. Existing IDs
 remain stable on edit; additional source references are optional and must refer
 to registered session snapshots. Without references, the user's assertion is
 registered as a new immutable context source. A manually added or edited finding
@@ -64,13 +64,13 @@ resetting history clears them with the rest of the evidence state.
 
 During an active run the composer offers **Pause**. The request is cooperative:
 the current model request, tool batch, evidence validation and preparation
-phases finish before the next safe main-model request boundary. If the run
+phases finish before the next safe Main or Sub-run model request boundary. If the run
 finishes first, it completes normally. Once paused, the composer offers
-**Resume** and **End run**. Resume keeps the same agent turn and includes
+**Resume** and **End run**. Resume keeps the same agent turn and, for Main, includes
 the updated findings in the next model prompt; End run does not undo
 completed tool effects. Reloading the tab restores the paused controls.
 Writes remain rejected during execution, pending approvals and frontend
-tool handoffs; only a confirmed manual interruption permits editing.
+tool handoffs and delegated runs, even if a delegated run is manually paused.
 The read/write API is browser-authenticated and bound to the owning tab's lease,
 outside the AG-UI run protocol. The tab is hidden when evidence is disabled or when
 `ui.buttons.show_evidences = false` (presentation only). Its label override is retained.

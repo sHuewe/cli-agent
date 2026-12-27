@@ -31,6 +31,13 @@ class ConversationPhase(ProductPhase):
         super().__init__(agent, **kwargs)
         self.request_limit = getattr(agent, "_request_tool_limit", None)
 
+    async def prepare_model_input(self):
+        # Both managed conversation phases use the session's cooperative
+        # checkpoint before rebuilding their model-visible input.
+        checkpoint = getattr(self.agent, "_run_pause_checkpoint", None)
+        if checkpoint is not None:
+            await checkpoint()
+
     def dynamic_skill_tools(self):
         return self.agent._skill_tools() if hasattr(self.agent, "_skill_tools") else []
 
@@ -71,9 +78,7 @@ class MainPhase(ConversationPhase):
         return self.agent._skill_prompt_section(rendered_skills=rendered)
 
     async def prepare_model_input(self):
-        checkpoint = getattr(self.agent, "_run_pause_checkpoint", None)
-        if checkpoint is not None:
-            await checkpoint()
+        await super().prepare_model_input()
         if self.messages and self.messages[0].get("role") == "system" and hasattr(self.agent, "_skill_prompt_section"):
             section = await self.skill_section()
             system = self.messages[0]

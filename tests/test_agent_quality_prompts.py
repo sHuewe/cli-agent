@@ -274,7 +274,7 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
 
 def test_delegated_evidence_context_resolves_only_trusted_live_artifacts() -> None:
     from cli_agent.state.product_evidence import ProductEvidenceSession
-    from cli_agent.state.sub_runs import _delegated_evidence_context
+    from cli_agent.state.sub_run_evidence import _delegated_evidence_context
 
     state = ProductEvidenceSession()
     state.register_result("data-call", tool_name="data__resample_data",
@@ -508,7 +508,8 @@ def test_completed_sub_run_requires_new_source_backed_evidence() -> None:
 
 def test_sub_run_evidence_tools_are_plan_independent() -> None:
     from cli_agent.state.product_evidence import ProductEvidenceSession
-    from cli_agent.state.sub_runs import _delegated_evidence_context, SUB_RUN_RULES
+    from cli_agent.state.sub_run_evidence import _delegated_evidence_context
+    from cli_agent.state.sub_runs import SUB_RUN_RULES
 
     parent = ProductEvidenceSession()
     parent.register_result("call-one", tool_name="sensor")

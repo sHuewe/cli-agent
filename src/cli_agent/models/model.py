@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import dataclass
 import logging
 from typing import Any, Protocol
@@ -152,6 +153,24 @@ class RetryingModelClient:
                     self._policy.max_delay_seconds,
                 )
         raise AssertionError("unreachable")
+
+
+def isolated_model_client(client: Any) -> Any:
+    """Copy per-run diagnostics while retaining provider, retry policy and usage history."""
+    if isinstance(client, RetryingModelClient):
+        isolated = copy.copy(client)
+        isolated._client = isolated_model_client(client._client)
+        return isolated
+    isolated = copy.copy(client)
+    if "_context_limit_reached" in vars(isolated):
+        isolated._context_limit_reached = False
+    if "last_usage" in vars(isolated):
+        isolated.last_usage = None
+    if "last_finish_reason" in vars(isolated):
+        isolated.last_finish_reason = None
+    # Keep usage_history shared for aggregate usage reporting; do not share
+    # the mutable last-response diagnostics or context-limit latch.
+    return isolated
 
 
 @dataclass(frozen=True)

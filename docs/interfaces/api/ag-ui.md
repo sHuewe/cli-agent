@@ -97,12 +97,14 @@ execute merely by leaving a stale approval in memory.
 The cli-agent-specific control request (not a standard AG-UI input) is
 `POST /ag-ui` with `{"action":"pause","threadId":"…","runId":"…"}` and
 the usual authentication/thread ownership. HTTP 202 acknowledges the request,
-not a completed pause. At the next safe main-model request boundary following
-completed tool effects, the SSE segment ends with standard
+not a completed pause. At the next safe Main or delegated Sub-run model
+request boundary following completed local tool effects, the SSE segment ends with standard
 `RUN_FINISHED`, outcome `interrupt`, reason `user_pause`, a unique
 interrupt ID and an empty-object response schema (no tool call ID).
 An already finishing run may complete normally. Active model requests,
-preparation phases and tools are not preempted.
+preparation phases and tools are not preempted. When pausing a delegated
+run, the enclosing delegation's AG-UI tool declaration is closed before the
+interrupt; its result is emitted only after the actual work completes.
 
 Resume with a new run ID on the same thread, unchanged history, and
 `"resume":[{"interruptId":"…","status":"resolved","payload":{}}]`.
@@ -111,8 +113,9 @@ payload. The original worker resumes or ends only once the new SSE stream
 attaches; no new model turn is started. The existing immediate
 `action:"cancel"` control remains available to API clients.
 Manual pauses are distinct from approval interrupts: the browser's
-lease-bound Evidence API permits edits only while manually paused, not
-during approval waits or ordinary execution.
+lease-bound Evidence API permits edits while idle or manually paused in the
+Main phase, not during approval waits or ordinary execution. During a paused
+Sub-run, both the coordinator and child Evidence views remain read-only.
 
 ## Discoverable capabilities
 

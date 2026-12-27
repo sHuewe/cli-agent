@@ -1,6 +1,7 @@
 """Sub-run integration tests for coordinator state isolation and evidence promotion."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from types import SimpleNamespace
@@ -171,6 +172,9 @@ async def test_evidence_budget_rejection_is_atomic_and_restores_parent(monkeypat
         return _answer("completed", ["child-fact"])
 
     def reject_budget(candidate):
+        # The coordinator is restored before evidence is transferred.
+        assert agent._evidence_state is parent
+        assert agent.model_client is original_model
         assert "child-fact" in candidate
         raise ValueError("Evidence budget exceeded")
 
@@ -315,3 +319,111 @@ async def test_sub_run_receives_textual_image_extraction_without_original_pixels
         "plan_step_id": "read",
     }, coordinator_messages=[message])
     assert result["evidence_ids"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_cancelled_sub_run_restores_bindings_and_retains_terminal_diagnostics(monkeypatch, standalone):
+    agent = _coordinator_with_evidence()
+    parent = agent._evidence_state
+    model = agent.model_client
+    agent._skills = None  # preserve explicit None, unlike an absent attribute
+    agent._coordinator_evidence_state = None
+    prior_refs = agent._sub_run_artifact_refs = {"existing"}
+    agent._request_tool_calls = 2
+    before = copy.deepcopy(parent.snapshot())
+    entered = asyncio.Event()
+
+    async def child_loop(child_agent, **kwargs):
+        assert child_agent._coordinator_evidence_state is parent
+        assert child_agent.model_client is not model
+        assert child_agent._sub_run_artifact_refs == set()
+        child_agent._evidence_state.register_result("uncommitted", tool_name="server__read")
+        child_agent._skills = object()
+        child_agent._sandbox_tools = object()
+        child_agent._request_tool_calls += 1
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def standalone_runner(**kwargs):
+        return await child_loop(agent, **kwargs)
+
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
+    task = asyncio.create_task(sub_runs.execute_sub_run(
+        agent, {"task": "Investigate a source until the run is cancelled.", "skills": []},
+        phase_runner=standalone_runner if standalone else None,
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        record = agent._sub_runs[0]
+        assert record["status"] == "running"
+        assert record["evidence_state"] is agent._evidence_state
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert agent._evidence_state is parent
+    assert agent.model_client is model
+    assert agent._coordinator_evidence_state is None
+    assert agent._sub_run_artifact_refs is prior_refs
+    assert agent._skills is None
+    assert not hasattr(agent, "_sandbox_tools")
+    assert parent.snapshot() == before
+    assert agent._request_tool_calls == 3  # task-wide work is not rolled back
+    assert record["status"] == "failed"
+    assert "uncommitted" in record["evidence_state"].tool_results
+    assert "uncommitted" not in parent.tool_results
+
+
+@pytest.mark.asyncio
+async def test_sub_run_setup_failure_does_not_leave_running_record(monkeypatch):
+    agent = _coordinator_with_evidence()
+    parent = agent._evidence_state
+
+    class UncopyableModel:
+        def __copy__(self):
+            raise RuntimeError("model setup failed")
+
+    model = agent.model_client = UncopyableModel()
+
+    async def unexpected_run(*args, **kwargs):
+        pytest.fail("A failed scope setup must never run the child")
+
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", unexpected_run)
+    with pytest.raises(RuntimeError, match="model setup failed"):
+        await sub_runs.execute_sub_run(
+            agent, {"task": "Investigate a source with an unavailable model.", "skills": []},
+        )
+    assert agent.model_client is model
+    assert agent._evidence_state is parent
+    assert not hasattr(agent, "_coordinator_evidence_state")
+    assert not hasattr(agent, "_sub_run_artifact_refs")
+    assert agent._sub_runs[0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_sub_run_rejects_recursive_entry_without_disturbing_active_scope(monkeypatch):
+    agent = _coordinator_with_evidence()
+    parent = agent._evidence_state
+
+    async def child_loop(child_agent, **kwargs):
+        local = child_agent._evidence_state
+        with pytest.raises(ValueError, match="cannot delegate"):
+            await sub_runs.execute_sub_run(
+                child_agent,
+                {"task": "Attempt to start a second delegated work package.", "skills": []},
+            )
+        assert child_agent._evidence_state is local
+        assert child_agent._coordinator_evidence_state is parent
+        assert len(child_agent._sub_runs) == 1
+        return _answer("blocked", [])
+
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
+    result = await sub_runs.execute_sub_run(
+        agent, {"task": "Investigate one independently delegated work package.", "skills": []},
+    )
+    assert result["status"] == "blocked"
+    assert agent._evidence_state is parent
+    assert len(agent._sub_runs) == 1
+    assert agent._sub_runs[0]["status"] == "blocked"

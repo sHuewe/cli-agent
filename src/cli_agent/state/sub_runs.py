@@ -3,38 +3,22 @@ from __future__ import annotations
 
 import copy
 import datetime
+from dataclasses import dataclass
 import json
 import uuid
 from typing import Any
 
-from cli_agent.state.product_evidence import ProductEvidenceSession, source_artifacts_from_evidences
+from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.evidence.capability import (
     ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
 )
-from cli_agent.models.model import RetryingModelClient
 from cli_agent.settings.config import validate_skill_names
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name
 from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.platform.telemetry import traced_sub_run
-
-def _isolated_sub_run_client(client: Any) -> Any:
-    """Copy per-run model state without losing the configured retry adapter."""
-    if isinstance(client, RetryingModelClient):
-        delegated = copy.copy(client)
-        delegated._client = _isolated_sub_run_client(client._client)
-        return delegated
-    delegated = copy.copy(client)
-    if "_context_limit_reached" in vars(delegated):
-        delegated._context_limit_reached = False
-    if "last_usage" in vars(delegated):
-        delegated.last_usage = None
-    if "last_finish_reason" in vars(delegated):
-        delegated.last_finish_reason = None
-    # Keep usage_history shared for aggregate usage reporting; do not share
-    # the mutable last-response diagnostics or context-limit latch.
-    return delegated
-
+from cli_agent.runtime.sub_run_scope import sub_run_scope
+from cli_agent.state.sub_run_evidence import prepare_delegated_evidence, promote_delegated_evidence
 
 START_SUB_RUN = "agent__start_sub_run"
 MAX_SUB_RUN_TOOLS = 200
@@ -133,26 +117,6 @@ def sub_run_tool(agent: Any) -> dict[str, Any]:
     return tool
 
 
-def _delegated_evidence_context(parent: ProductEvidenceSession, ids: list[str]) -> dict[str, Any]:
-    """Expose selected findings and trusted, still-valid source artifact pointers.
-
-    Source refs are descriptive identifiers, not paths or instructions. The
-    registry was populated from verified artifact metadata; never resolve paths
-    from the model-supplied task or raw MCP response text.
-    """
-    selected = set(ids)
-    findings = [
-        {key: copy.deepcopy(value) for key, value in item.items()
-         if key != "plan_step_id"}
-        for item in parent.model_snapshot()["evidences"]
-        if item["id"] in selected
-    ]
-    artifacts = source_artifacts_from_evidences({
-        evidence_id: parent.evidences[evidence_id] for evidence_id in ids
-    })
-    return {"existing_evidences": findings, "source_artifacts": artifacts}
-
-
 SUB_RUN_RESULT_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -234,14 +198,19 @@ def validate_sub_result(answer: str, available: set[str]) -> dict[str, Any]:
     return result
 
 
-@traced_sub_run
-async def execute_sub_run(
-    agent: Any, args: dict[str, Any], *,
-    coordinator_messages: list[dict[str, Any]] | None = None,
-    phase_runner=None,
-) -> dict[str, Any]:
+@dataclass(frozen=True)
+class SubRunRequest:
+    task: str
+    plan_step_id: str | None
+    evidence_ids: list[str]
+    skills: tuple[str, ...]
+
+
+def _validate_request(agent: Any, args: dict[str, Any]) -> SubRunRequest:
     if not getattr(agent, "_sub_run_enabled", True) or getattr(agent, "_evidence_state", None) is None:
         raise ValueError("Sub-runs are disabled or require working memory.")
+    if getattr(agent, "_coordinator_evidence_state", None) is not None:
+        raise ValueError("Sub-runs cannot delegate further sub-runs.")
     if not isinstance(args, dict) or set(args) - {"task", "plan_step_id", "evidence_ids", "skills"}:
         raise ValueError("Invalid sub-run arguments.")
     task = args.get("task")
@@ -276,72 +245,24 @@ async def execute_sub_run(
     selected_skills = validate_skill_names(args["skills"], field="sub-run skills")
     if len(selected_skills) > 8:
         raise ValueError("Sub-run skills permits at most 8 active skills.")
+    return SubRunRequest(task, step, list(ids), selected_skills)
+
+
+def _delegated_resources(agent: Any, request: SubRunRequest):
+    """Select only already active skills and disable the generic interpreter."""
     parent_skills = getattr(agent, "_skills", None)
-    if selected_skills and parent_skills is None:
+    if request.skills and parent_skills is None:
         raise ValueError("No coordinator skills are active.")
-    child_skills = parent_skills.delegated(selected_skills) if parent_skills is not None else None
+    child_skills = parent_skills.delegated(request.skills) if parent_skills is not None else None
     parent_sandbox = getattr(agent, "_sandbox_tools", None)
     child_sandbox = copy.copy(parent_sandbox) if parent_sandbox is not None else None
     if child_sandbox is not None:
         child_sandbox.allow_interpreter = False
-    delegated_context = _delegated_evidence_context(parent, ids)
-    artifact_refs = set()
-    for entry in delegated_context["source_artifacts"].values():
-        if isinstance(entry.get("workspace_path"), str):
-            artifact_refs.add(entry["workspace_path"])
-        artifact_refs.update(item["artifact"] for item in entry.get("artifacts", []))
-    run_id = "sub-" + uuid.uuid4().hex[:12]
-    local = ProductEvidenceSession()
-    # Share only the session-wide identity-to-alias allocator, never source
-    # contents or visibility. Even an unsuccessful child reserves its aliases;
-    # neither parent nor subsequent children can assign them to other sources.
-    local.context_source_aliases = parent.context_source_aliases
-    local._sub_run_inherited_ids = set(ids)
-    # Do not advertise undelegated sandbox sources as candidate evidence.
-    delegated_source_calls = {source["call_id"] for i in ids
-                              for source in parent.evidences[i]["tool_calls"]}
-    # The current original user request is relevant to every delegated step.
-    # Older user messages are transferred only when cited by an explicitly
-    # delegated finding. Never register the generated task as user input.
-    from cli_agent.models.image_input import user_message
-    user_sources = []
-    for call_id, source in parent.tool_results.items():
-        if source.get("tool_name") != "user_message" or source.get("source_kind") != "context":
-            continue
-        if (source.get("source_ref") != parent.current_user_source_ref
-                and call_id not in delegated_source_calls):
-            continue
-        payload = parent.source_payloads.get(call_id)
-        if payload is None:
-            continue
-        content = json.loads(payload)
-        if isinstance(content, dict) and isinstance(content.get("text"), str):
-            # Legacy image-bearing user sources cannot be delegated as raw pixels.
-            # Their cited evidence remains available; text-phase inputs stay textual.
-            if content.get("image_digests"):
-                continue
-            content = content["text"]
-        if not isinstance(content, str):
-            continue
-        delegated_source_calls.add(call_id)
-        local.active_context_refs.add(source["source_ref"])
-        user_sources.append({"source_ref": source["source_ref"], "content": content})
-    if user_sources:
-        delegated_context["user_message_sources"] = user_sources
-    local.tool_results = {call_id: copy.deepcopy(source)
-                          for call_id, source in parent.tool_results.items()
-                          if call_id in delegated_source_calls or (
-                              "sandbox_exit_code" not in source
-                              and source.get("source_kind", "tool") == "tool")}
-    # Raw payloads of undelegated sources must not leak into child validation.
-    local.source_payloads = {key: value for key, value in parent.source_payloads.items()
-                             if key in delegated_source_calls}
-    local._next_source_number = parent._next_source_number
-    local.evidences = {i: copy.deepcopy(parent.evidences[i]) for i in ids}
-    for entry in local.evidences.values():
-        entry.pop("plan_step_id", None)
-    # A sub-run may read selected evidence, but cannot edit it.
-    inherited = set(local.evidences)
+    return child_skills, child_sandbox
+
+
+def _delegated_tools(agent: Any, local: ProductEvidenceSession, child_skills, child_sandbox):
+    """Offer the authorized subset, including local Evidence tools."""
     tools = [
         tool for tool in agent._model_tools()
         if tool["function"]["name"] not in {
@@ -368,6 +289,11 @@ async def execute_sub_run(
     permitted = getattr(agent, "_flow_tool_allowlist", None)
     if permitted is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in permitted]
+    return tools
+
+
+async def _delegated_messages(agent: Any, request: SubRunRequest, local: ProductEvidenceSession,
+                              delegated_context: dict[str, Any], tools, child_skills):
     # Build a distinct prompt from the delegated tool set. Preserve the same
     # trust boundary as the coordinator: administrator-approved MCP instructions
     # belong in the system prompt; server-provided untrusted instructions are
@@ -433,143 +359,115 @@ async def execute_sub_run(
     messages = [{"role": "system", "content": system}]
     if reference_context is not None:
         messages.append({"role": "user", "content": reference_context})
+    from cli_agent.models.image_input import user_message
     messages.append(user_message(json.dumps({
-        "task": task, "coordinator_plan_step_id": step,
+        "task": request.task, "coordinator_plan_step_id": request.plan_step_id,
         **delegated_context,
     }, ensure_ascii=False)))
-    # Retain the delegated evidence state for the UI's model-visible context
-    # projection, even after the coordinator's state is restored.
-    record = {"id": run_id, "task": task, "messages": messages, "tools": [],
-              "evidence_state": local, "status": "running"}
-    agent._sub_runs.append(record)
+    return messages
+
+
+def _reserved_tool_call_ids(coordinator_messages):
+    return {
+        call["id"]
+        for message in (coordinator_messages or [])
+        if message.get("role") == "assistant"
+        for call in message.get("tool_calls", [])
+        if isinstance(call, dict) and isinstance(call.get("id"), str)
+    } | {
+        message["tool_call_id"]
+        for message in (coordinator_messages or [])
+        if message.get("role") == "tool"
+        and isinstance(message.get("tool_call_id"), str)
+    }
+
+
+async def _run_child(agent: Any, local: ProductEvidenceSession, messages, tools,
+                     coordinator_messages, phase_runner):
+    """Run and validate the child, retaining call budget during output repairs."""
     from cli_agent.runtime.product_phase import PhaseRunState, run_product_phase
     from cli_agent.runtime.agent_conversation import MAX_RESPONSE_FORMAT_REPAIRS
-    previous = agent._evidence_state
-    previous_coordinator = getattr(agent, "_coordinator_evidence_state", None)
-    previous_artifact_refs = getattr(agent, "_sub_run_artifact_refs", None)
-    # Isolate model state even when the provider is wrapped in the retry
-    # adapter, whose usage diagnostics are read-only forwarding properties.
-    parent_model_client = agent.model_client
-    child_model_client = _isolated_sub_run_client(parent_model_client)
-    agent._coordinator_evidence_state = previous
+
+    inherited = frozenset(local._sub_run_inherited_ids)
+    loop_kwargs = {
+        "messages": messages, "tools": tools, "routes": agent._tool_routes,
+        "enabled_server_names": set(agent._active_servers),
+        "max_tool_calls": MAX_SUB_RUN_TOOLS, "phase": "sub",
+        "run_state": PhaseRunState(), "reserved_tool_call_ids": _reserved_tool_call_ids(coordinator_messages),
+    }
+
+    async def run():
+        if phase_runner is not None:
+            return await phase_runner(**loop_kwargs)
+        return await run_product_phase(agent, **loop_kwargs)
+
+    answer = await run()
+    # Use the same bounded response-format retry budget as the main agent.
+    # Crucially, keep both messages and run_state: completed analysis and
+    # tool-call limits must not be reset for a formatting correction.
+    for attempt in range(MAX_RESPONSE_FORMAT_REPAIRS + 1):
+        try:
+            return validate_sub_result(answer, set(local.evidences) - inherited)
+        except (ValueError, TypeError) as exc:
+            if phase_runner is not None:
+                raise ValueError("Invalid standalone sub-run result.") from exc
+            if attempt == MAX_RESPONSE_FORMAT_REPAIRS:
+                raise ValueError(
+                    "Sub-run failed even after "
+                    f"{MAX_RESPONSE_FORMAT_REPAIRS} correction attempts: "
+                    f"invalid result: {exc}"
+                ) from exc
+            messages.append({
+                "role": "user",
+                "content": (
+                    "Your last final answer is not a valid sub-run result. "
+                    "Correct it using existing results and evidence; do not "
+                    "repeat completed investigations. If you have a substantiated "
+                    "finding without your own evidence, save it using "
+                    "agent__add_evidence with verified source_refs and return "
+                    "its new ID. Never invent evidence or sources. Only if no "
+                    "defensible evidence is possible, return partial or blocked "
+                    "with specific uncertainties. Return only a JSON object "
+                    "with exactly: status (completed/partial/blocked/failed), "
+                    "summary (string), evidence_ids (newly saved evidence IDs), "
+                    "confidence (high/medium/low), and uncertainties "
+                    "(list of strings). No Markdown fences or commentary. "
+                    f"Validation error: {str(exc)[:500]}"
+                ),
+            })
+            answer = await run()
+
+
+@traced_sub_run
+async def execute_sub_run(
+    agent: Any, args: dict[str, Any], *,
+    coordinator_messages: list[dict[str, Any]] | None = None,
+    phase_runner=None,
+) -> dict[str, Any]:
+    request = _validate_request(agent, args)
+    parent = agent._evidence_state
+    child_skills, child_sandbox = _delegated_resources(agent, request)
+    delegated = prepare_delegated_evidence(parent, request.evidence_ids)
+    local = delegated.local
+    tools = _delegated_tools(agent, local, child_skills, child_sandbox)
+    messages = await _delegated_messages(agent, request, local, delegated.context, tools, child_skills)
+
+    run_id = "sub-" + uuid.uuid4().hex[:12]
+    # Keep the independent child state available for diagnostics after restore.
+    record = {"id": run_id, "task": request.task, "messages": messages, "tools": [],
+              "evidence_state": local, "status": "running"}
+    agent._sub_runs.append(record)
     try:
-        agent._evidence_state = local
-        agent._sub_run_artifact_refs = artifact_refs
-        agent.model_client = child_model_client
-        if child_skills is not None:
-            agent._skills = child_skills
-        if child_sandbox is not None:
-            agent._sandbox_tools = child_sandbox
-        run_state = PhaseRunState()
-        reserved_tool_call_ids = {
-            call["id"]
-            for message in (coordinator_messages or [])
-            if message.get("role") == "assistant"
-            for call in message.get("tool_calls", [])
-            if isinstance(call, dict) and isinstance(call.get("id"), str)
-        } | {
-            message["tool_call_id"]
-            for message in (coordinator_messages or [])
-            if message.get("role") == "tool"
-            and isinstance(message.get("tool_call_id"), str)
-        }
-        loop_kwargs = {
-            "messages": messages, "tools": tools, "routes": agent._tool_routes,
-            "enabled_server_names": set(agent._active_servers),
-            "max_tool_calls": MAX_SUB_RUN_TOOLS, "phase": "sub",
-            "run_state": run_state, "reserved_tool_call_ids": reserved_tool_call_ids,
-        }
-        answer = await (phase_runner(**loop_kwargs) if phase_runner is not None else run_product_phase(agent, **loop_kwargs))
-        # Use the same bounded response-format retry budget as the main agent.
-        # Crucially, keep both messages and run_state: completed analysis and
-        # tool-call limits must not be reset for a formatting correction.
-        for attempt in range(MAX_RESPONSE_FORMAT_REPAIRS + 1):
-            try:
-                result = validate_sub_result(
-                    answer, set(local.evidences) - inherited,
-                )
-                break
-            except (ValueError, TypeError) as exc:
-                if phase_runner is not None:
-                    raise ValueError("Invalid standalone sub-run result.") from exc
-                if attempt == MAX_RESPONSE_FORMAT_REPAIRS:
-                    raise ValueError(
-                        "Sub-run failed even after "
-                        f"{MAX_RESPONSE_FORMAT_REPAIRS} correction attempts: "
-                        f"invalid result: {exc}"
-                    ) from exc
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        "Your last final answer is not a valid sub-run result. "
-                        "Correct it using existing results and evidence; do not "
-                        "repeat completed investigations. If you have a substantiated "
-                        "finding without your own evidence, save it using "
-                        "agent__add_evidence with verified source_refs and return "
-                        "its new ID. Never invent evidence or sources. Only if no "
-                        "defensible evidence is possible, return partial or blocked "
-                        "with specific uncertainties. Return only a JSON object "
-                        "with exactly: status (completed/partial/blocked/failed), "
-                        "summary (string), evidence_ids (newly saved evidence IDs), "
-                        "confidence (high/medium/low), and uncertainties "
-                        "(list of strings). No Markdown fences or commentary. "
-                        f"Validation error: {str(exc)[:500]}"
-                    ),
-                })
-                answer = await run_product_phase(agent, **loop_kwargs)
-        if result["status"] in {"completed", "partial"}:
-            # Child IDs are local to the delegated context. Remap collisions
-            # deterministically and return the promoted IDs to the coordinator.
-            additions = {}
-            promoted_ids = []
-            for child_id in result["evidence_ids"]:
-                entry = copy.deepcopy(local.evidences[child_id])
-                promoted_id = child_id
-                if promoted_id in parent.evidences or promoted_id in additions:
-                    suffix = 1
-                    prefix = run_id + "-" + child_id
-                    promoted_id = prefix[:80]
-                    while promoted_id in parent.evidences or promoted_id in additions:
-                        suffix += 1
-                        promoted_id = (prefix[:76] + "-" + str(suffix))[:80]
-                entry["id"] = promoted_id
-                additions[promoted_id] = entry
-                promoted_ids.append(promoted_id)
-            result["evidence_ids"] = promoted_ids
-            candidate = {**parent.evidences, **additions}
-            parent._check_budget(candidate)
-            parent.evidences = candidate
-            for entry in additions.values():
-                parent.compact_sources(entry["tool_calls"])
-            for call_id, source in local.tool_results.items():
-                if call_id not in parent.tool_results:
-                    parent.tool_results[call_id] = copy.deepcopy(source)
-            for entry in additions.values():
-                for source in entry["tool_calls"]:
-                    call_id = source["call_id"]
-                    parent._remember_source_payload(call_id, local.source_payloads.get(call_id))
-            parent._next_source_number = max(parent._next_source_number, local._next_source_number)
-        else:
-            # No findings were imported for blocked/failed runs. Never return
-            # local IDs that cannot be resolved in the coordinator's state.
-            result["evidence_ids"] = []
+        # Keep the same worker, policy, budget and trusted dispatch boundary.
+        # Restore the coordinator before importing the validated output.
+        with sub_run_scope(agent, evidence=local, artifact_refs=delegated.artifact_refs,
+                           skills=child_skills, sandbox=child_sandbox):
+            result = await _run_child(agent, local, messages, tools, coordinator_messages, phase_runner)
+        promote_delegated_evidence(parent, local, run_id, result)
         record["status"] = result["status"]
         return result
-    except Exception:
-        record["status"] = "failed"
-        raise
     finally:
-        agent.model_client = parent_model_client
-        if parent_skills is not None:
-            agent._skills = parent_skills
-        if parent_sandbox is not None:
-            agent._sandbox_tools = parent_sandbox
-        agent._evidence_state = previous
-        if previous_artifact_refs is None:
-            agent.__dict__.pop("_sub_run_artifact_refs", None)
-        else:
-            agent._sub_run_artifact_refs = previous_artifact_refs
-        if previous_coordinator is None:
-            agent.__dict__.pop("_coordinator_evidence_state", None)
-        else:
-            agent._coordinator_evidence_state = previous_coordinator
+        # A cancelled task also leaves a terminal diagnostic record. Never
+        # swallow cancellation or turn it into a successful tool result.
+        if record["status"] == "running":
+            record["status"] = "failed"

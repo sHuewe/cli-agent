@@ -165,10 +165,10 @@ class ImageContext:
 
 def vision_client(agent: Any) -> Any:
     """Use the inherited effective Vision config, with the parent admin policy."""
-    from cli_agent.state.sub_runs import _isolated_sub_run_client
+    from cli_agent.models.model import isolated_model_client
     config = getattr(agent, "_vision_model_config", None)
     if config is None:
-        return _isolated_sub_run_client(agent.model_client)
+        return isolated_model_client(agent.model_client)
     # Lazy initialization: ordinary text turns need no Vision connection/client.
     client = getattr(agent, "_image_model_client", None)
     if client is None:
@@ -184,7 +184,7 @@ def vision_client(agent: Any) -> Any:
         if isinstance(agent.model_client, RetryingModelClient):
             client = RetryingModelClient(client, agent.model_client._policy)
         agent._image_model_client = client
-    return _isolated_sub_run_client(client)
+    return isolated_model_client(client)
 
 
 async def extract_images(agent: Any, parts: list[dict[str, str]], question: str, *,
