@@ -7,7 +7,7 @@ from pydantic_ai import DeferredToolRequests, ToolFailed
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.toolsets import ExternalToolset
 
-from cli_agent.native.runtime import ProductPhase
+from cli_agent.native.runtime import create_product_phase
 from cli_agent.native.toolsets import PolicyToolset
 from cli_agent.runtime.product_phase import PhaseRunState
 from cli_agent.runtime.agent_conversation import ConversationMixin
@@ -16,7 +16,7 @@ from cli_agent.runtime.agent_conversation import ConversationMixin
 def runner():
     agent = SimpleNamespace()
     agent._append_tool_error = ConversationMixin._append_tool_error.__get__(agent)
-    return ProductPhase(agent, messages=[], tools=[], routes={}, enabled_server_names=None,
+    return create_product_phase(agent, messages=[], tools=[], routes={}, enabled_server_names=None,
                         max_tool_calls=10, phase="main", knowledge_state=None,
                         max_concept_reads=None, state=PhaseRunState())
 

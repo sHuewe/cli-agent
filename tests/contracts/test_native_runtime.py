@@ -3,7 +3,8 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel
 
-from cli_agent.native.runtime import ProductPhase, ProjectedModel
+from cli_agent.native.runtime import ProductPhase
+from cli_agent.native.phase_graph import ProjectedModel
 from cli_agent.runtime.agent_mcp import CancellableClientSession
 
 from .harness import call, calls, offered, contains

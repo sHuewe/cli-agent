@@ -10,6 +10,10 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 - Require pypdf >=7.2.0 and <8 to address CVE-2026-150312 (excessive memory consumption during PDF CMap parsing).
 
+### Changed
+
+- Separate managed Main, Sub, Knowledge and Planning phase policies from shared native graph construction and product effect admission; reuse phase-specific SDK prompt and validation policies without changing public phase contracts.
+
 ### Removed
 
 - Unify managed and SDK preparation/effect dispatch on one native ExternalToolset and deferred batch path. Remove the separate Planning callback toolset and per-call replay/cache dispatcher; retain product-side approval, budget, identity checks and AG-UI handoff.

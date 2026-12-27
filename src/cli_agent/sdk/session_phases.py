@@ -311,9 +311,9 @@ def _standalone_task(runtime, prompt):
 
 async def run_session_phase(runtime, lease: PhaseLease):
     """Prepare a real phase, then serve the caller's native graph on the worker."""
-    from cli_agent.native.runtime import ProductPhase
+    from cli_agent.native.runtime import create_product_phase
     from cli_agent.runtime.product_phase import PhaseRunState
-    from cli_agent.runtime.planning import run_planning, _planning_system_prompt
+    from cli_agent.runtime.planning import run_planning
     from cli_agent.state.sub_runs import execute_sub_run
     from cli_agent.security.audit import record_security_event
 
@@ -324,39 +324,16 @@ async def run_session_phase(runtime, lease: PhaseLease):
         kwargs["state"] = kwargs.pop("run_state", None) or PhaseRunState()
         kwargs.setdefault("knowledge_state", None)
         kwargs.setdefault("max_concept_reads", None)
-        runner = ProductPhase(runtime, **kwargs)
+        runner = create_product_phase(runtime, **kwargs)
         messages = runner.messages
-        async def instructions():
-            if phase == "main":
-                from cli_agent.native.skill_snapshots import render_active_skills
-                manager = getattr(runtime, "_skills", None)
-                section = runtime._skill_prompt_section(rendered_skills=await render_active_skills(getattr(manager, "active", {})))
-                return messages[0]["content"] + ("\n\n" + section if section else "")
-            return messages[0]["content"]
-        def validate(output):
-            if phase == "main":
-                from pydantic_ai import ModelRetry
-                if not isinstance(output, str) or not output.strip():
-                    raise ModelRetry("Return a nonempty answer.")
-                if runtime.response_format == "json":
-                    from cli_agent.runtime.agent_conversation import _normalize_json_response
-                    from cli_agent.models.json_contract import json_contract_error
-                    output, error = _normalize_json_response(output)
-                    if error is None and runtime.output_schema is not None:
-                        error = json_contract_error(output, runtime.output_schema)
-                    if error is not None:
-                        raise ModelRetry("Return JSON satisfying the configured response contract: " + error)
-                return output
-            return runner.validate_native(output)
         output = await lease.serve(runner, runner.resolve_native, messages, runner.max_tool_calls,
-                                   validate=validate, instructions=instructions)
+                                   validate=runner.validate_exported, instructions=runner.session_instructions)
         messages.append({"role": "assistant", "content": output})
         return output
 
     async def planning_runner(preparation, resolve, messages, budget):
-        async def instructions():
-            return await _planning_system_prompt(runtime, preparation.get_tools())
-        return await lease.serve(preparation, resolve, messages, budget, instructions=instructions)
+        return await lease.serve(preparation, resolve, messages, budget,
+                                 instructions=preparation.session_instructions)
 
     with _standalone_task(runtime, prompt):
         if phase == "knowledge":

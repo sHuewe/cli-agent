@@ -423,7 +423,7 @@ async def test_sub_run_tool_snapshot_tracks_latest_request_after_soft_limit(tmp_
     from cli_agent.runtime.skills import READ_SKILL_RESOURCE
     from cli_agent.state.sub_runs import execute_sub_run
 
-    monkeypatch.setattr("cli_agent.native.runtime.SUB_RUN_SOFT_TOOL_LIMIT", 1)
+    monkeypatch.setattr("cli_agent.native.conversation_phase.SUB_RUN_SOFT_TOOL_LIMIT", 1)
     root, _, workspace = fixture_skill(tmp_path)
 
     class ChildModel(Model):

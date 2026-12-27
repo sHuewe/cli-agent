@@ -200,10 +200,13 @@ and [flow-python-script.md](../flow/flow-python-script.md).
 The production model/tool iteration is owned by Pydantic AI Core
 `Agent.run()`, not by the former custom loop. The product entry
 `runtime/product_phase.py::run_product_phase()` creates
-`native/runtime.py::ProductPhase`, which uses `AgentFactory` to run a graph
-with `ProjectedModel`, `PolicyToolset` (native `ExternalToolset`) and
-`HandleDeferredToolCalls`. Planning uses the same toolset/deferral mechanism
-with a separate read-only native graph and preparation effect handler;
+a concrete `MainPhase`, `SubPhase` or `KnowledgePhase` via
+`native/runtime.py::create_product_phase()`. The common `ProductPhase`
+owns effect admission and the product transcript; each phase owns its tool
+scope, prompt preparation and output policy. `native/phase_graph.py`
+configures the graph using `AgentFactory`, `ProjectedModel`,
+`PolicyToolset` (native `ExternalToolset`) and `HandleDeferredToolCalls`.
+Planning uses the same graph setup but its own read-only preparation policy;
 image extraction and evidence validation use isolated tool-free native graphs.
 
 ```text

@@ -252,9 +252,9 @@ The native ProductPhase owns model/tool iteration. This function is the
 product entry point that applies cli-agent's batch reservation, evidence,
 plan, sub-run, publish and budget rules before any side effect.
 """
-    from cli_agent.native.runtime import ProductPhase
+    from cli_agent.native.runtime import create_product_phase
 
-    runner = ProductPhase(
+    runner = create_product_phase(
         agent, messages=messages, tools=tools, routes=routes,
         enabled_server_names=enabled_server_names, max_tool_calls=max_tool_calls,
         phase=phase, knowledge_state=knowledge_state,
