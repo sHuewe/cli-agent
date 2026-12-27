@@ -8,6 +8,15 @@ The tool-bearing phases share native graph setup in `../native/phase_graph.py`.
 the phase-specific policies. `planning.py` handles read-only preparation
 independently of Main.
 
+The guarded backend executor in `agent_tool_calls.py` keeps admission
+(argument, route and schema checks), approvals, the last live-route check
+and the actual transport invocation in that order. `tool_result_delivery.py`
+owns the raw outcome reporting, fail-closed metadata-only projection,
+compression, evidence snapshots and user notices. The legacy Knowledge
+navigation/selection checks and retrieval limits are isolated in
+`knowledge_tool_calls.py`. Do not bypass these product guarantees by calling
+an unwrapped native toolset directly from a product phase.
+
 `sub_run_scope.py` installs the delegated evidence, model, skills and sandbox
 bindings on the same exclusive session worker, then restores the coordinator
 even on cancellation or failure. Connections, approvals, request budgets and
