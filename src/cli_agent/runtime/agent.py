@@ -50,7 +50,7 @@ from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 from cli_agent.state.message_visibility import messages_for_model
 from cli_agent.state.product_evidence import ProductEvidenceSession
-from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
+from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
 from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL
 from cli_agent.models.model import ModelClient

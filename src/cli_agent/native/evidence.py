@@ -24,9 +24,55 @@ from cli_agent.models.image_input import user_message
 from cli_agent.native.isolated_phase import run_isolated_phase
 from cli_agent.native.provider import native_messages, product_messages
 from cli_agent.runtime.debug_trace import trace_event
-from cli_agent.state.evidence_cleanup import conversation_history_for_cleanup, MAX_CLEANUP_DIAGNOSTIC_RUNS
-from cli_agent.state.evidence_validation import product_image_resolver, _bound_diagnostics
+from cli_agent.state.evidence_diagnostics import conversation_history_for_cleanup, MAX_CLEANUP_DIAGNOSTIC_RUNS
 from cli_agent.native.tool_results import take_trusted_tool_result
+
+
+MAX_VALIDATION_DIAGNOSTIC_BYTES = 8 * 1024 * 1024
+MAX_VALIDATION_DIAGNOSTIC_RUNS = 64
+
+
+def product_image_resolver(agent):
+    from cli_agent.models.image_input import image_digest
+    images_by_digest = {
+        image_digest(part): part
+        for message in [*getattr(agent, "history", []), *getattr(agent, "_last_working_messages", [])]
+        for part in message.get("images", [])
+    }
+    archived = getattr(getattr(agent, "_image_context", None), "images", {})
+    images_by_digest.update({image_digest(part): part for part in archived.values()})
+    def images_for_source(source, content, ref):
+        source_type = source.get("tool_name")
+        images = []
+        if source_type in {"user_message", "image_extraction", "agent__request_image_extraction"}:
+            try:
+                source_value = json.loads(content)
+            except ValueError:
+                source_value = None
+            if source_type == "agent__request_image_extraction" and isinstance(source_value, dict):
+                source_value = source_value.get("extraction")
+            if isinstance(source_value, dict):
+                image_keys = source_value.get("image_digests", []) if source_type == "user_message" else source_value.get("image_refs", [])
+                originals = images_by_digest if source_type == "user_message" else archived
+                for key in image_keys:
+                    if key not in originals or not getattr(agent, "vision_enabled", True):
+                        raise EvidenceInputError(f"insufficient_sources: image unavailable for {ref}.")
+                    part = originals[key]
+                    images.append(part)
+        return images
+
+    return images_for_source
+
+
+def _bound_diagnostics(records: list[dict]) -> None:
+    """Keep recent exact requests only; never put diagnostics into model history."""
+    if len(records) > MAX_VALIDATION_DIAGNOSTIC_RUNS:
+        del records[:-MAX_VALIDATION_DIAGNOSTIC_RUNS]
+    sizes = [len(json.dumps(record, ensure_ascii=False).encode("utf-8")) for record in records]
+    total = sum(sizes)
+    while len(records) > 1 and total > MAX_VALIDATION_DIAGNOSTIC_BYTES:
+        total -= sizes.pop(0)
+        records.pop(0)
 
 
 class EvidenceTransport:

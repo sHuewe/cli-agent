@@ -60,7 +60,6 @@ class ProductSourceRegistry:
         )
         ref = self._register_result(call_id, tool_name=tool_name, content=content,
                                     metadata=source)
-        self._refresh_live_tool_definition()
         return ref
     def user_message_for_model(self, content: str, *, current: bool = False, images: list[dict[str, str]] | None = None) -> dict[str, Any]:
         """Register actual user input; leave stored dialogue and its role intact."""

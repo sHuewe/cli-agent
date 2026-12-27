@@ -62,7 +62,6 @@ class EvidenceStore:
         self.compacted: set[str] = set()
         # Task-local latest semantic rejection per evidence ID; never a source.
         self.rejected_evidence_calls: dict[str, str] = {}
-        self.pending_error: str | None = None
 
 
     def register_result(self, call_id: str | None, *, tool_name: str,
@@ -90,12 +89,6 @@ class EvidenceStore:
     @property
     def source_limit(self) -> int:
         return MAX_SOURCE_CALLS
-
-    def refresh_model_tools(self) -> None:
-        """Product adapter may refresh live tool definitions."""
-
-    def _refresh_live_tool_definition(self) -> None:
-        """Product adapter may refresh legacy tool definitions."""
 
     def _register_result(
         self,
@@ -125,7 +118,6 @@ class EvidenceStore:
                        if k not in {"source_ref", "tool_name", "source_kind", "label"}})
         self.tool_results[call_id] = source
         self._remember_source_payload(call_id, content)
-        self.refresh_model_tools()
         return source_ref
 
 
@@ -172,7 +164,6 @@ class EvidenceStore:
             }
         self._remember_source_payload(call_id, content)
         self.active_context_refs.add(ref)
-        self.refresh_model_tools()
         return ref
 
 
@@ -190,7 +181,6 @@ class EvidenceStore:
             })
             if ref:
                 self.evidence_source_refs[evidence_id] = ref
-        self.refresh_model_tools()
 
 
     def note_evidence_validation_result(self, evidence_id: str, rejected_call_id: str | None) -> None:
@@ -222,8 +212,6 @@ class EvidenceStore:
             if source.get("source_kind", "tool") != "tool" and call_id not in cited:
                 self.tool_results.pop(call_id)
                 self.source_payloads.pop(call_id, None)
-        self.pending_error = None
-        self.refresh_model_tools()
 
     def _resolve_refs(self, value: Any) -> list[dict]:
         if (not isinstance(value, list) or not 1 <= len(value) <= 16
@@ -283,7 +271,6 @@ class EvidenceStore:
         self._check_budget(candidate)
         self.evidences = candidate
         self.compact_sources(record["tool_calls"])
-        self._refresh_live_tool_definition()
 
 
     def remove_evidence(self, args: dict) -> dict:
@@ -300,7 +287,6 @@ class EvidenceStore:
         candidate = {k: v for k, v in self.evidences.items() if k not in set(ids)}
         self._check_budget(candidate)
         self.evidences = candidate
-        self.refresh_model_tools()
         return {"removed": ids, "remaining": len(candidate)}
 
 
@@ -325,7 +311,6 @@ class EvidenceStore:
             if set(args) != {"id", "remove"}:
                 raise EvidenceInputError("remove=true erlaubt nur id und remove.")
             self.evidences = {k: v for k, v in self.evidences.items() if k != key}
-            self._refresh_live_tool_definition()
             return
         if "remove" in args:
             raise EvidenceInputError("remove darf nur true sein.")
@@ -352,7 +337,6 @@ class EvidenceStore:
         self._check_budget(candidate)
         self.evidences = candidate
         self.compact_sources(record["tool_calls"])
-        self._refresh_live_tool_definition()
 
 
     def _set_user_evidence(self, args: dict, *, create: bool) -> None:
@@ -385,8 +369,6 @@ class EvidenceStore:
         # Stage source registration and the record together; an invalid edit
         # must not consume aliases, evict snapshots or change compaction state.
         preview = copy.copy(self)
-        preview._live_tool_definition = None
-        preview._model_evidence_tools = None
         preview.tool_results = dict(self.tool_results)
         preview.source_payloads = dict(self.source_payloads)
         preview.active_context_refs = set(self.active_context_refs)
@@ -415,7 +397,6 @@ class EvidenceStore:
         if old_ref is not None:
             self.active_context_refs.discard(old_ref)
         # Do not compact tool results solely because a human selected them.
-        self.refresh_model_tools()
 
     def model_snapshot(self) -> dict[str, Any]:
         """Only task-relevant working memory; omit internal compaction IDs."""

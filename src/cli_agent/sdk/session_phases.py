@@ -270,7 +270,7 @@ def _standalone_task(runtime, prompt):
     from cli_agent.runtime.knowledge_diagnostics import clear_knowledge_contexts
     from cli_agent.runtime.planning import clear_planning_context
     from cli_agent.runtime.image_extraction import ImageContext
-    from cli_agent.state.evidence_cleanup import reset_cleanup_tracking
+    from cli_agent.state.evidence_diagnostics import reset_cleanup_tracking
     from cli_agent.state.product_evidence import ProductEvidenceSession
 
     names = (
@@ -279,8 +279,7 @@ def _standalone_task(runtime, prompt):
         "_knowledge_original_request", "_knowledge_selected_sources", "_knowledge_sources_truncated",
         "_knowledge_context_runs", "_active_knowledge_context", "_planning_context_run", "_planning_active",
         "_last_working_messages", "_last_working_tools", "_cleanup_question", "_cleanup_runs",
-        "_evidence_validation_runs", "_cleanup_run_sequence", "_cleanup_tool_call_count",
-        "_cleanup_last_tool_count", "_cleanup_plan_dirty", "_cleanup_last_evidences",
+        "_evidence_validation_runs",
     )
     missing = object()
     previous = {name: getattr(runtime, name, missing) for name in names}

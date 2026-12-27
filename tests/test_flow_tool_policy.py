@@ -147,8 +147,8 @@ def test_flow_policy_rejects_symlinked_parent_even_within_workspace(tmp_path, mo
 def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_evidence):
     import json
 
-    from cli_agent.state.evidence_state import EvidenceState
-    from cli_agent.state.evidence_tools import ADD_EVIDENCE_TOOL_NAME
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
     from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
     import cli_agent.runtime.agent_loop as agent_loop
 
@@ -158,7 +158,7 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
     tool = lambda name: {"type": "function", "function": {"name": name}}
     agent = SimpleNamespace(
         _sub_runs=[],
-        _evidence_state=EvidenceState(),
+        _evidence_state=ProductEvidenceSession(),
         _flow_tool_allowlist=frozenset(permitted),
         _model_tools=lambda: [tool("os__read_file"), tool(START_SUB_RUN)],
         _server_instructions={},
@@ -223,9 +223,9 @@ def test_flow_policy_skips_forbidden_knowledge_preflight(allowed_tools, source):
 
 def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
     from cli_agent.runtime.agent import CliAgent
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import START_SUB_RUN
-    from cli_agent.state.evidence_tools import PLAN_TOOL_NAME
+    from cli_agent.state.plan import PLAN_TOOL_NAME
 
     agent = CliAgent.__new__(CliAgent)
     agent._server_tools = {
@@ -234,7 +234,7 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
     agent._active_servers = {"os"}
     agent._disabled_tools = set()
     agent._sub_run_enabled = True
-    agent._evidence_state = EvidenceState()
+    agent._evidence_state = ProductEvidenceSession()
     agent._flow_tool_allowlist = frozenset({PLAN_TOOL_NAME, START_SUB_RUN})
 
     names = {tool["function"]["name"] for tool in agent._model_tools()}

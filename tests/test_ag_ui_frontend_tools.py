@@ -1014,11 +1014,11 @@ async def _project_resumed_evidence(agent, messages):
 @pytest.mark.asyncio
 async def test_frontend_evidence_source_registered_on_resume():
     from cli_agent.runtime.agent_conversation import ConversationMixin
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
 
     class Agent(ConversationMixin):
         def __init__(self):
-            self._evidence_state = EvidenceState()
+            self._evidence_state = ProductEvidenceSession()
             self.history = []
             self._agui_pending_original_prompt = "inspect"
             self._agui_pending_working_messages = [
@@ -1044,16 +1044,11 @@ async def test_frontend_evidence_source_registered_on_resume():
         async def _run_model_loop(self, **kwargs):
             assert not self._evidence_state.tool_results
             await _project_resumed_evidence(self, kwargs["messages"])
-            self._evidence_state.update({
-                "evidences": [{
-                    "id": "view_open",
-                    "type": "observation",
-                    "statement": "Frontend reports that the view was opened.",
-                    "tool_calls": [{
-                        "call_id": "front-1",
-                        "description": "Validated frontend response"
-                    }]
-                }]
+            self._evidence_state.add_evidence({
+                "id": "view_open",
+                "type": "observation",
+                "statement": "Frontend reports that the view was opened.",
+                "source_refs": [self._evidence_state.tool_results["front-1"]["source_ref"]],
             })
             self.projection = self._evidence_state.project(kwargs["messages"])
             return "done"
@@ -1076,12 +1071,13 @@ async def test_frontend_evidence_source_registered_on_resume():
 @pytest.mark.asyncio
 async def test_failed_frontend_result_cannot_be_used_as_evidence():
     from cli_agent.runtime.agent_conversation import ConversationMixin
-    from cli_agent.state.evidence_state import EvidenceState, EvidenceError
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    from cli_agent.evidence.core import EvidenceInputError
     from cli_agent.state.message_visibility import messages_for_model
 
     class Agent(ConversationMixin):
         def __init__(self):
-            self._evidence_state = EvidenceState()
+            self._evidence_state = ProductEvidenceSession()
             self.history = []
             self._agui_pending_original_prompt = "inspect"
             self._agui_pending_working_messages = [
@@ -1106,12 +1102,10 @@ async def test_failed_frontend_result_cannot_be_used_as_evidence():
             assert "front-fail" not in self._evidence_state.tool_results
             assert "ERROR: denied" in kwargs["messages"][-1]["content"]
             assert "_meta" not in messages_for_model(kwargs["messages"])[-1]
-            with pytest.raises(EvidenceError, match="Unknown"):
-                self._evidence_state.update({
-                    "evidences": [{
-                        "id": "invalid", "type": "observation", "statement": "Succeeded",
-                        "tool_calls": [{"call_id": "front-fail", "description": "not valid"}],
-                    }]
+            with pytest.raises(EvidenceInputError, match="Unbekannte"):
+                self._evidence_state.add_evidence({
+                    "id": "invalid", "type": "observation", "statement": "Succeeded",
+                    "source_refs": ["S1"],
                 })
             return "done"
 
@@ -1129,7 +1123,7 @@ async def test_failed_frontend_result_cannot_be_used_as_evidence():
 
 @pytest.mark.asyncio
 async def test_frontend_tool_cannot_shadow_internal_evidence_name():
-    from cli_agent.state.evidence_state import EVIDENCE_TOOL_NAME
+    from cli_agent.evidence.capability import UPDATE_EVIDENCE_TOOL_NAME
 
     service = AgentApiService(lambda session: FrontendFakeAgent(session))
     headers = {"Authorization": "Bearer " + service.token, "Accept": "text/event-stream"}
@@ -1142,7 +1136,7 @@ async def test_frontend_tool_cannot_shadow_internal_evidence_name():
                 "threadId": "collision", "runId": "run-1",
                 "protocolVersion": "1.0",
                 "messages": [{"id": "u", "role": "user", "content": "test"}],
-                "tools": [definition(EVIDENCE_TOOL_NAME)],
+                "tools": [definition(UPDATE_EVIDENCE_TOOL_NAME)],
             }
             response = await client.post("/ag-ui", json=request, headers=headers)
             assert response.status_code == 400
@@ -1155,12 +1149,12 @@ async def test_frontend_tool_cannot_shadow_internal_evidence_name():
 async def test_resumed_frontend_results_expose_verified_short_source_refs():
     import json
     from cli_agent.runtime.agent_conversation import ConversationMixin
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
 
     class Agent(ConversationMixin):
         def __init__(self):
             self.history = []
-            self._evidence_state = EvidenceState()
+            self._evidence_state = ProductEvidenceSession()
             self._agui_pending_original_prompt = "Use two frontend tools"
             self._agui_pending_working_messages = [
                 {"role": "system", "content": "rules"},

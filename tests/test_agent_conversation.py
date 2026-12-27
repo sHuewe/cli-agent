@@ -692,10 +692,10 @@ def test_collect_knowledge_fails_on_root_index_error() -> None:
 
 
 def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcript() -> None:
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
 
     agent = ConversationHarness()
-    evidence = EvidenceState()
+    evidence = ProductEvidenceSession()
     evidence.register_result("call-sub", tool_name="sensor__get_value")
     evidence.add_evidence({
         "id": "E1", "type": "observation", "statement": "Measured 100 W.",
@@ -724,16 +724,16 @@ def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcrip
 
 
 def test_live_main_snapshot_uses_coordinator_evidence_during_sub_run() -> None:
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
 
     agent = ConversationHarness()
-    parent = EvidenceState()
+    parent = ProductEvidenceSession()
     parent.register_result("parent-call", tool_name="sensor__parent")
     parent.add_evidence({
         "id": "parent-evidence", "type": "observation",
         "statement": "Coordinator observation.", "source_refs": ["S1"],
     })
-    child = EvidenceState()
+    child = ProductEvidenceSession()
     child.register_result("child-call", tool_name="sensor__child")
     child.add_evidence({
         "id": "child-evidence", "type": "observation",

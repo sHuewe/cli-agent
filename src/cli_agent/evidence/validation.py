@@ -57,8 +57,6 @@ def preview_state(state: Any) -> Any:
     preview = copy.copy(state)
     preview.evidences = copy.deepcopy(state.evidences)
     preview.compacted = set(state.compacted)
-    preview._live_tool_definition = None
-    preview._model_evidence_tools = None
     return preview
 
 

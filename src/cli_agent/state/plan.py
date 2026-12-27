@@ -136,3 +136,40 @@ class PlanState:
         result = self.plan_response(self.plan, candidate)
         self.plan = candidate
         return result
+
+
+PLAN_TOOL_NAME = "agent__update_plan"
+
+PLAN_TOOL = {
+    "type": "function",
+    "function": {
+        "name": PLAN_TOOL_NAME,
+        "description": (
+            "Create or patch only the current task's plan. Initially provide goal and "
+            "complete steps (id, description, status). On later calls patch steps by id "
+            "(e.g. only id and status); new steps need description and status. "
+            "Plan is reset for each new user task; evidences stay in this session."
+        ),
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": [],
+            "properties": {
+                "goal": {"type": "string", "maxLength": MAX_PLAN_GOAL_LENGTH},
+                "steps": {
+                    "type": "array", "minItems": 1, "maxItems": MAX_PLAN_STEPS,
+                    "items": {
+                        "type": "object", "additionalProperties": False,
+                        "required": ["id"],
+                        "properties": {
+                            "id": {"type": "string", "maxLength": 80},
+                            "description": {"type": "string", "maxLength": MAX_PLAN_DESCRIPTION_LENGTH},
+                            "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "skipped"]},
+                        },
+                    },
+                },
+                "remove_step_ids": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+}

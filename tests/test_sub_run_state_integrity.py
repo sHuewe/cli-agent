@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from cli_agent.state import sub_runs
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 
 
 class Coordinator:
     def __init__(self):
-        self._evidence_state = EvidenceState()
+        self._evidence_state = ProductEvidenceSession()
         self._sub_runs = []
         self._server_instructions = {}
         self._active_servers = set()
@@ -52,7 +52,7 @@ def _coordinator_with_evidence():
     )
     parent.add_evidence({
         "id": "inherited", "type": "observation", "statement": "Original",
-        "source_refs": ["S1"], "plan_step_id": "read",
+        "source_refs": ["S1"],
     })
     return agent
 
@@ -71,7 +71,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
     parent.register_result("other-parent-call", tool_name="server__read")
     parent.add_evidence({
         "id": "collision", "type": "observation", "statement": "Parent owns this ID",
-        "source_refs": ["S2"], "plan_step_id": "read",
+        "source_refs": ["S2"],
     })
     original_parent = copy.deepcopy(parent.evidences)
     original_model = agent.model_client
@@ -250,7 +250,7 @@ async def test_sub_run_receives_original_user_sources_not_generated_task(monkeyp
     parent.user_message_for_model("Earlier relevant pairing")
     parent.add_evidence({"id": "pairing", "type": "observation",
                          "statement": "User reported pairing",
-                         "source_refs": ["C2"], "plan_step_id": "read"})
+                         "source_refs": ["C2"]})
     parent.user_message_for_model("Current user request", current=True)
     async def child_loop(child_agent, **kwargs):
         local = child_agent._evidence_state
