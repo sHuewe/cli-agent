@@ -153,7 +153,9 @@ class AgentSession:
         self._pending_tool_id: str | None = None
         self._interrupt_tool_ids: set[str] = set()
         self._agui_seen_run_ids: set[str] = set()
-        self._opened_tool_calls: set[str] = set()
+        # Track the call name as well as identity: only the enclosing
+        # delegation call may remain open at a child model checkpoint.
+        self._opened_tool_calls: dict[str, str] = {}
         self.output_target = output_target
         self.id = uuid.uuid4().hex
         self._factory = factory
@@ -623,7 +625,7 @@ class AgentSession:
             run.emit({"type": "RUN_ERROR", "message": "Agentenlauf abgebrochen."})
 
     def request_pause(self, *, thread_id: str, run_id: str) -> None:
-        """Request a cooperative stop at the next safe main request boundary."""
+        """Request a cooperative stop at the next safe conversation request boundary."""
         run = self._run
         if (self._closed or self._closing or not self._busy or run is None
                 or not run.agui or run.thread_id != thread_id or run.id != run_id
@@ -632,12 +634,27 @@ class AgentSession:
         self._pause_requested = True
 
     async def pause_checkpoint(self) -> None:
-        """Called only by the owning worker, before projecting the next main request."""
+        """Called only by the owning worker, before projecting a Main or Sub request."""
         run = self._run
         if (not self._pause_requested or run is None or run.status != "running"
-                or run.cancel_requested or self._pending_interrupt is not None
-                or self._opened_tool_calls):
+                or run.cancel_requested or self._pending_interrupt is not None):
             return
+        if self._opened_tool_calls:
+            from cli_agent.state.sub_runs import START_SUB_RUN
+            # A Sub-run executes inside the coordinator's delegation tool.
+            # Its own tool effects must have settled, but the outer call
+            # cannot finish until the child completes. Allow ONLY that call
+            # at a checkpoint in an active child scope.
+            if (getattr(self.agent, "_coordinator_evidence_state", None) is None
+                    or len(self._opened_tool_calls) != 1
+                    or next(iter(self._opened_tool_calls.values())) != START_SUB_RUN):
+                return
+            call_id = next(iter(self._opened_tool_calls))
+            # AG-UI TOOL_CALL_END closes the call's declaration, not its
+            # execution. The resumed segment emits the actual RESULT when
+            # delegation returns, without repeating the call or its start.
+            run.emit({"type": "TOOL_CALL_END", "toolCallId": call_id})
+            self._opened_tool_calls.pop(call_id)
         self._pause_requested = False
         interrupt = {
             "id": uuid.uuid4().hex,
@@ -727,7 +744,7 @@ class AgentSession:
                 # The interrupt's preceding run already emitted the complete
                 # start/arguments/end trio for this call ID.
                 return
-            self._opened_tool_calls.add(tool_id)
+            self._opened_tool_calls[tool_id] = name
             run.emit({"type": "TOOL_CALL_START", "toolCallId": tool_id, "toolCallName": name})
             if run.agui:
                 # Arguments may be unavailable at start; they are supplied by
@@ -748,7 +765,7 @@ class AgentSession:
                 self._interrupt_tool_ids.discard(tool_id)
                 if tool_id in self._opened_tool_calls:
                     run.emit({"type": "TOOL_CALL_END", "toolCallId": tool_id})
-                    self._opened_tool_calls.discard(tool_id)
+                    self._opened_tool_calls.pop(tool_id, None)
                 if self._pending_tool_id == tool_id:
                     self._pending_tool_id = None
                 # Only publish safe status, never arbitrary MCP payload data.
@@ -837,7 +854,7 @@ class AgentSession:
                   "delta": argument_text if isinstance(argument_text, str)
                   else json.dumps(argument_text, ensure_ascii=False)})
         run.emit({"type": "TOOL_CALL_END", "toolCallId": call_id})
-        self._opened_tool_calls.discard(call_id)
+        self._opened_tool_calls.pop(call_id, None)
         self._pending_tool_id = call_id
         interrupt = {
             "id": payload["id"],

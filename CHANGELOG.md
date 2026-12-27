@@ -18,6 +18,8 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Fixed
 
+- Honor cooperative AG-UI pause requests at safe Sub-run model boundaries; retain read-only Evidence inspection and the same delegated execution on resume.
+
 - Restore coordinator bindings and finalize sub-run diagnostics on cancellation or model-scope setup failure; reject recursive sub-run entry at the orchestration boundary.
 
 ### Removed

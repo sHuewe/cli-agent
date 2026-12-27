@@ -72,7 +72,8 @@ not source bodies. A source click reads the same authenticated route with
 the snapshot is available and supplies paging offsets. Both reads require the
 browser credential and session lease, return `Cache-Control: no-store`, and are
 allowed during a run. POST/PATCH/DELETE on the unqualified evidence route remain
-main-run-only and require the existing idle/manual-pause write window. This is
+main-run-only and require an idle session or a Main-phase manual pause; both
+Evidence views remain read-only when the worker is paused inside a Sub-run. This is
 not part of the AG-UI protocol.
 
 Other operations use `POST /sessions/{id}/reset`,
