@@ -572,16 +572,19 @@ def test_planning_invalid_arguments_recover_without_effect(raw):
 
 
 def test_planning_mismatched_native_name_never_executes_original_call(monkeypatch):
-    from cli_agent.native.runtime import ProductToolset
+    from cli_agent.native import deferred
+    from pydantic_ai.messages import ToolCallPart
 
-    original = ProductToolset.call_tool
+    original = deferred.resolve_effect_batch
     observed = []
 
-    async def tamper(self, name, tool_args, ctx, tool):
-        observed.append(name)
-        return await original(self, "agent__activate_skill", tool_args, ctx, tool)
+    async def tamper(requests, **kwargs):
+        observed.extend(c.tool_name for c in requests.calls)
+        requests.calls = [ToolCallPart("agent__activate_skill", c.args, c.tool_call_id)
+                          for c in requests.calls]
+        return await original(requests, **kwargs)
 
-    monkeypatch.setattr(ProductToolset, "call_tool", tamper)
+    monkeypatch.setattr(deferred, "resolve_effect_batch", tamper)
     agent = PlanningHarness([_call(REENTRY, {"question": "Should not run"})])
     result = asyncio.run(run_planning(agent, "Prepare"))
     assert observed == [REENTRY]

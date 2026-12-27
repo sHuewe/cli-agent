@@ -12,6 +12,8 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Removed
 
+- Unify managed and SDK preparation/effect dispatch on one native ExternalToolset and deferred batch path. Remove the separate Planning callback toolset and per-call replay/cache dispatcher; retain product-side approval, budget, identity checks and AG-UI handoff.
+
 - Remove the internal legacy agent-loop import shim and JSON round trip between managed native phases and guarded Pydantic AI providers. Preserve chat-only SDK clients, external transcript and diagnostic formats, and product-side tool admission.
 
 - Remove the obsolete internal evidence state, tool schemas, validation and cleanup paths now replaced by the shared Evidence Capability. Preserve session migration, independent product planning, and product diagnostic history.

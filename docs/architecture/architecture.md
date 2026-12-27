@@ -201,8 +201,9 @@ The production model/tool iteration is owned by Pydantic AI Core
 `Agent.run()`, not by the former custom loop. The product entry
 `runtime/product_phase.py::run_product_phase()` creates
 `native/runtime.py::ProductPhase`, which uses `AgentFactory` to run a graph
-with `ProjectedModel`, `DeferredProductToolset` and
-`HandleDeferredToolCalls`. Planning uses a separate read-only native graph;
+with `ProjectedModel`, `PolicyToolset` (native `ExternalToolset`) and
+`HandleDeferredToolCalls`. Planning uses the same toolset/deferral mechanism
+with a separate read-only native graph and preparation effect handler;
 image extraction and evidence validation use isolated tool-free native graphs.
 
 ```text
@@ -221,6 +222,9 @@ Pydantic AI Agent.run()  <--> ProjectedModel -> guarded native model provider
              +-- DeferredToolResults -> native graph continues
 ```
 
+The deferred resolver matches the entire native call batch before invoking its
+product handler once. Only current-batch returns are collected, and the batch
+is marked resolved before effects await user or backend code.
 `product_phase.py` is the product batch/effect dispatcher; the canonical
 product transcript, exact approvals, budgets, evidence/Knowledge selection
 and source registry remain authoritative. There is no separate legacy

@@ -8,22 +8,19 @@ second copy of the user's session.
 """
 from __future__ import annotations
 
-import asyncio
-import copy
 import json
 import uuid
-from typing import Any
 
-from pydantic import TypeAdapter
 from pydantic_ai import ModelRetry, RunContext, DeferredToolRequests, DeferredToolResults, ToolFailed
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from cli_agent.native.factory import AgentFactory
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, UserPromptPart
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.models import Model
-from cli_agent.native.provider import native_tool_definition, native_messages, product_messages, product_response, product_tool_definition
+from cli_agent.native.provider import native_messages, product_messages, product_response, product_tool_definition
 from cli_agent.native.model_io import request_model, admitted_graph_response
-from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, ExternalToolset
+from cli_agent.native.toolsets import PolicyToolset
+from cli_agent.native.deferred import resolve_effect_batch
 from pydantic_ai.usage import UsageLimits
 
 from cli_agent.context.agent_knowledge import (
@@ -49,8 +46,6 @@ from cli_agent.security.audit import record_security_event
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
-
-_ARGS = TypeAdapter(dict[str, Any]).validator
 
 
 class PhaseFinished(Exception):
@@ -86,52 +81,6 @@ class ProjectedModel(Model):
         return await self.phase.request(definitions, projected=messages if native_names else None)
 
 
-class ProductToolset(AbstractToolset):
-    """Live native toolset over the already policy-checked product backends."""
-
-    def __init__(self, phase):
-        self.phase = phase
-
-    @property
-    def id(self):
-        return "cli-agent-policy"
-
-    async def get_tools(self, ctx: RunContext):
-        offered = self.phase.get_tools()
-        self.phase.offered_names = {t["function"]["name"] for t in offered}
-        result = {}
-        for entry in offered:
-            definition = native_tool_definition(entry, sequential=True, require_schema=False)
-            result[definition.name] = ToolsetTool(
-                toolset=self, tool_def=definition, max_retries=2, args_validator=_ARGS,
-            )
-        return result
-
-    async def call_tool(self, name, tool_args, ctx, tool):
-        return await self.phase.execute(ctx.tool_call_id, name)
-
-
-
-class DeferredProductToolset(ExternalToolset):
-    """Offer the live policy catalog as native external tools.
-
-    Effects (including interactive approvals) are resolved through the native
-    deferred-call hook, not from an arbitrary individual tool callback.
-    """
-
-    def __init__(self, phase):
-        super().__init__([], id="cli-agent-policy-effects")
-        self.phase = phase
-
-    async def get_tools(self, ctx: RunContext):
-        offered = self.phase.get_tools()
-        self.phase.offered_names = {t["function"]["name"] for t in offered}
-        native_names = getattr(self.phase, "native_evidence_names", frozenset())
-        self.tool_defs = [native_tool_definition(entry, require_schema=False) for entry in offered
-                          if entry["function"]["name"] not in native_names]
-        return await super().get_tools(ctx)
-
-
 class ProductPhase:
     def __init__(self, agent, *, messages, tools, routes, enabled_server_names,
                  max_tool_calls, phase, knowledge_state, max_concept_reads,
@@ -151,8 +100,7 @@ class ProductPhase:
         self.pending = None
         self.accepted = []
         self.results = {}
-        self.lock = asyncio.Lock()
-        self.dispatched = False
+        self.external_resolved = False
         self.rejections = []
         self.selection_only = False
         self.invalid_selections = 0
@@ -341,7 +289,7 @@ class ProductPhase:
         _assign_tool_call_ids(message, messages, reserved_ids=reserved)
         messages.append(message)
         self.pending = message
-        self.dispatched = False
+        self.external_resolved = False
         self.results = {}
         self.accepted = []
         calls = message.get("tool_calls") or []
@@ -406,54 +354,50 @@ class ProductPhase:
                 self.accepted.append(call)
         return message
 
-    async def execute(self, call_id, name):
-        async with self.lock:
-            # Require exact identity even for previously rejected/resolved
-            # calls. A native caller cannot retrieve or execute another call
-            # by presenting its ID with a different name.
-            if not any(c["id"] == call_id and c["function"]["name"] == name
-                       for c in (self.pending or {}).get("tool_calls", ())):
-                raise ModelRetry("Tool was not authorized in this phase.")
-            if call_id in self.results:
-                return self.results[call_id]
-            if not any(c["id"] == call_id and c["function"]["name"] == name for c in self.accepted):
-                raise ModelRetry("Tool was not authorized in this phase.")
-            if not self.dispatched:
-                self.dispatched = True
-                self.selection_only = await dispatch_batch(
-                    self.agent, message=self.pending, messages=self.messages,
-                    tool_calls=[c for c in self.accepted if c["function"]["name"] not in EVIDENCE_TOOL_NAMES], routes=self.routes,
-                    enabled_server_names=self.enabled_server_names, max_tool_calls=self.max_tool_calls,
-                    phase=self.phase, knowledge_state=self.knowledge_state,
-                    max_concept_reads=self.max_concept_reads, state=self.state,
-                    knowledge_selection_only_mode=self.selection_only,
-                    transient_rejections=self.rejections,
+    async def _dispatch_external(self):
+        """One external dispatch per admitted response, including SDK leases.
+
+        Native evidence is executed by its own capability. Collect only returns
+        appended for this batch; prior transcript entries cannot satisfy it.
+        """
+        if self.external_resolved:
+            raise RuntimeError("The authorized effect batch was already resolved.")
+        self.external_resolved = True
+        external = [c for c in self.accepted if c["function"]["name"] not in EVIDENCE_TOOL_NAMES]
+        start = len(self.messages)
+        if external:
+            self.selection_only = await dispatch_batch(
+                self.agent, message=self.pending, messages=self.messages,
+                tool_calls=external, routes=self.routes,
+                enabled_server_names=self.enabled_server_names, max_tool_calls=self.max_tool_calls,
+                phase=self.phase, knowledge_state=self.knowledge_state,
+                max_concept_reads=self.max_concept_reads, state=self.state,
+                knowledge_selection_only_mode=self.selection_only,
+                transient_rejections=self.rejections,
+            )
+        # Session-bound SDK agents keep the worker lease as their effect
+        # boundary. Invoke the same evidence capability behind that lease.
+        if not self._native_evidence_active and self.hosted_evidence is not None:
+            from cli_agent.native.evidence import invoke_hosted_evidence
+            for call in self.accepted:
+                if call["function"]["name"] in EVIDENCE_TOOL_NAMES:
+                    await invoke_hosted_evidence(self, call)
+        expected = {c["id"] for c in self.accepted
+                    if c["function"]["name"] not in self.native_evidence_names}
+        for m in self.messages[start:]:
+            call_id = m.get("tool_call_id")
+            if m.get("role") == "tool" and call_id in expected:
+                self.results[call_id] = (
+                    deferred_tool_result(m, getattr(self.agent, "_evidence_state", None))
+                    if self.phase in {"main", "sub"} else m.get("content", "")
                 )
-                # Session-bound SDK agents keep the worker lease as their
-                # effect boundary. Execute evidence via the same capability,
-                # never the generic backend dispatcher.
-                if not self._native_evidence_active and self.hosted_evidence is not None:
-                    from cli_agent.native.evidence import invoke_hosted_evidence
-                    for call in self.accepted:
-                        if call["function"]["name"] in EVIDENCE_TOOL_NAMES:
-                            await invoke_hosted_evidence(self, call)
-                for m in self.messages:
-                    if m.get("role") == "tool" and m.get("tool_call_id"):
-                        self.results[m["tool_call_id"]] = (
-                            deferred_tool_result(m, getattr(self.agent, "_evidence_state", None))
-                            if self.phase in {"main", "sub"}
-                            else m.get("content", "")
-                        )
-            if call_id in self.results:
-                return self.results[call_id]
+        for call_id in expected:
             error = "Tool did not return a result."
-            return ToolFailed(error) if self.phase in {"main", "sub"} else error
+            self.results.setdefault(call_id, ToolFailed(error) if self.phase in {"main", "sub"} else error)
+        return self.results
 
     async def resolve_deferred(self, ctx: RunContext, requests: DeferredToolRequests) -> DeferredToolResults:
-        # All authorization, including arguments and per-call approval, remains
-        # at the effect boundary. Match native IDs and names against the exact
-        # batch captured from the provider, before any effect is attempted.
-        from cli_agent.native.deferred import resolve_effect_batch
+        # Validate the exact native envelope before performing *any* effect.
         expected = {c["id"]: c["function"]["name"] for c in self.accepted
                     if c["function"]["name"] not in self.native_evidence_names}
         rejected = {c["id"]: c["function"]["name"]
@@ -461,7 +405,7 @@ class ProductPhase:
                     if c["function"]["name"] not in self.native_evidence_names
                     and c["id"] in self.results and c["id"] not in expected}
         return await resolve_effect_batch(
-            requests, accepted=expected, rejected=rejected, execute=self.execute,
+            requests, accepted=expected, rejected=rejected, dispatch=self._dispatch_external,
         )
 
     def fallback(self, selection, reason):
@@ -507,12 +451,9 @@ class ProductPhase:
         if any(c.tool_name not in names for c in requests.calls):
             raise RuntimeError("Unexpected external tool in SDK phase agent.")
         ids = [c.tool_call_id for c in requests.calls]
-        message = {"role": "assistant", "content": "", "tool_calls": [
-            {"id": c.tool_call_id, "type": "function", "function": {"name": c.tool_name, "arguments": copy.deepcopy(c.args)}}
-            for c in requests.calls
-        ]}
+        message = product_response(ModelResponse(parts=requests.calls))
         self.admit_response(message, names)
-        if ids != [c["id"] for c in message["tool_calls"]]:
+        if ids != [c["id"] for c in message.get("tool_calls", [])]:
             raise RuntimeError("SDK phase agent reused a product tool call ID.")
         results = await self.resolve_deferred(ctx, requests)
         for assistant, call, result in self.rejections:
@@ -566,7 +507,7 @@ class ProductPhase:
         output = await run_replacement(
             self.agent, self.phase, visible, deps=deps,
             request_limit=max(3, self.max_tool_calls + 8), tool_limit=self.max_tool_calls,
-            toolsets=[DeferredProductToolset(self)], trusted_tool_results=self.phase in {"main", "sub"},
+            toolsets=[PolicyToolset(self)], trusted_tool_results=self.phase in {"main", "sub"},
             capabilities=[HandleDeferredToolCalls(resolve), ValidateProductOutput(),
                           *evidence_capabilities(self, override=True, deps=deps)],
         )
@@ -593,7 +534,7 @@ class ProductPhase:
             # contract independently bounds syntax/schema and semantic errors.
             retries = {"tools": retries, "output": contract.retry_budget}
         native = AgentFactory(ProjectedModel(self)).create(
-            instructions="", deps_type=object, toolsets=[DeferredProductToolset(self)],
+            instructions="", deps_type=object, toolsets=[PolicyToolset(self)],
             capabilities=[HandleDeferredToolCalls(self.resolve_deferred), *evidence_capabilities(self)],
             retries=retries,
             end_strategy="exhaustive", max_tool_concurrency=1,

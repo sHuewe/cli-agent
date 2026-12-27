@@ -107,6 +107,81 @@ def _route_still_authorized(agent, exposed_name, route, routes, enabled_server_n
     return True
 
 
+async def _execute_skill_effect(agent, phase, name, arguments, call_id):
+    """Run a scoped skill resource or sandbox operation, not a generic tool."""
+    status = "success"
+    source = False
+    attributes = {}
+    try:
+        if phase == "sub" and (name == ACTIVATE_SKILL
+                or getattr(agent, "_sub_run_artifact_refs", None) is None):
+            raise ValueError("Skill tool is not available in this delegated scope.")
+        if phase not in {"main", "sub"} or name not in {
+            t["function"]["name"] for t in agent._skill_tools()
+        }:
+            raise ValueError("Skill tool is not available in this phase.")
+        if is_sandbox_tool_name(name):
+            approval_context = getattr(agent, "_agui_approval_call_id", None)
+            agent._agui_approval_call_id = call_id
+            try:
+                result = await agent._sandbox_tools.call(agent, name, arguments)
+            finally:
+                agent._agui_approval_call_id = approval_context
+            metadata = json.loads(result)
+            artifacts = metadata["artifacts"]
+            for item in artifacts:
+                payload = agent._result_artifacts.read_registered(item["artifact"])
+                if len(payload) != item["size"]:
+                    raise ValueError("Invalid registered sandbox artifact.")
+            attributes = product_result_metadata(
+                sandbox_artifacts=artifacts, sandbox_exit_code=metadata["exit_code"],
+            )
+            # A received execution report is a successful retrieval even if
+            # the executed program exits nonzero.
+            source = True
+            if metadata["exit_code"] != 0:
+                status = "error"
+        else:
+            result = agent._skills.call(name, arguments)
+            source = name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT}
+    except UnknownSkillError as exc:
+        status, result = "error", str(exc)
+    except SandboxInputError as exc:
+        # Only explicit validation errors carry safe public guidance.
+        status, result = "error", f"Sandbox input validation failed: {exc}"
+    except Exception:
+        status = "error"
+        result = ("Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
+                  if is_sandbox_tool_name(name) else
+                  "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
+    return status, result, source, attributes
+
+
+async def _dispatch_native_effect(agent, phase, messages, tool_call, name, arguments):
+    """Share the product result lifecycle for A2A, skills and sandbox effects."""
+    callback = getattr(agent, "event_callback", None)
+    call_id = str(tool_call.get("id") or uuid.uuid4().hex)
+    if callback is not None:
+        await callback("tool_started", {"call_id": call_id, "tool": name})
+    if name.startswith("a2a__"):
+        from cli_agent.runtime.a2a_client import dispatch_a2a
+        status, result = await dispatch_a2a(agent, name, arguments, call_id, phase=phase)
+        source = status == "success" and phase in {"main", "sub"}
+        attributes = {}
+    else:
+        status, result, source, attributes = await _execute_skill_effect(
+            agent, phase, name, arguments, call_id,
+        )
+    trace_event(agent, "tool.result", phase=phase, tool=name, call_id=call_id, result=result, status=status)
+    record_security_event(agent, "native_tool_result", status, identifier=name)
+    message = {"role": "tool", "tool_call_id": call_id, "content": result}
+    record_tool_result(agent, message, name, success=status == "success" or source,
+                       source=source, snapshot=result, attributes=attributes)
+    messages.append(message)
+    if callback is not None:
+        await callback("tool_finished", {"call_id": call_id, "tool": name, "status": status})
+
+
 async def process_tool_calls(
     agent: Any,
     *,
@@ -188,86 +263,11 @@ async def process_tool_calls(
             transient_rejections.append((assistant_message, tool_call, tool_message))
             continue
 
-        if isinstance(exposed_name, str) and exposed_name.startswith("a2a__"):
-            from cli_agent.runtime.a2a_client import dispatch_a2a
-            callback = getattr(agent, "event_callback", None)
-            event_id = str(tool_call.get("id") or uuid.uuid4().hex)
-            # Match the existing approval/AG-UI lifecycle for native tools.
-            if callback is not None:
-                await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
-            status, result = await dispatch_a2a(agent, exposed_name, arguments, event_id, phase=phase)
-            trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
-            record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
-            message = {"role": "tool", "tool_call_id": event_id, "content": result}
-            record_tool_result(agent, message, exposed_name, success=status == "success",
-                               source=phase in {"main", "sub"}, snapshot=result)
-            messages.append(message)
-            if callback is not None:
-                await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
-            continue
-
-        if isinstance(exposed_name, str) and (exposed_name in SKILL_TOOL_NAMES or is_sandbox_tool_name(exposed_name)):
-            callback = getattr(agent, "event_callback", None)
-            event_id = tool_call["id"]
-            if callback is not None:
-                await callback("tool_started", {"call_id": event_id, "tool": exposed_name})
-            status = "success"
-            source = False
-            attributes = {}
-            try:
-                if (phase == "sub" and (exposed_name == ACTIVATE_SKILL
-                        or getattr(agent, "_sub_run_artifact_refs", None) is None)):
-                    raise ValueError("Skill tool is not available in this delegated scope.")
-                if phase not in {"main", "sub"} or exposed_name not in {
-                    t["function"]["name"] for t in agent._skill_tools()
-                }:
-                    raise ValueError("Skill tool is not available in this phase.")
-                if is_sandbox_tool_name(exposed_name):
-                    approval_context = getattr(agent, "_agui_approval_call_id", None)
-                    agent._agui_approval_call_id = event_id
-                    try:
-                        result = await agent._sandbox_tools.call(agent, exposed_name, arguments)
-                    finally:
-                        agent._agui_approval_call_id = approval_context
-                    metadata = json.loads(result)
-                    artifacts = metadata["artifacts"]
-                    for item in artifacts:
-                        payload = agent._result_artifacts.read_registered(item["artifact"])
-                        if len(payload) != item["size"]:
-                            raise ValueError("Invalid registered sandbox artifact.")
-                    attributes = product_result_metadata(
-                        sandbox_artifacts=artifacts, sandbox_exit_code=metadata["exit_code"],
-                    )
-                    # A received execution report is a successful retrieval,
-                    # even when the executed program exits nonzero.
-                    source = True
-                    if metadata["exit_code"] != 0:
-                        status = "error"
-                else:
-                    result = agent._skills.call(exposed_name, arguments)
-                    source = exposed_name in {READ_SKILL_RESOURCE, READ_SKILL_CONTEXT}
-            except UnknownSkillError as exc:
-                status = "error"
-                result = str(exc)
-            except SandboxInputError as exc:
-                # Only explicit adapter validation errors carry fixed public
-                # guidance. Never forward arbitrary runtime/filesystem errors.
-                status = "error"
-                result = f"Sandbox input validation failed: {exc}"
-            except Exception:
-                # Do not expose host paths from filesystem errors.
-                status = "error"
-                result = ("Sandbox operation failed: invalid, unauthorized, unavailable or over quota."
-                          if is_sandbox_tool_name(exposed_name) else
-                          "Skill operation failed: invalid, unavailable or unreadable skill/resource.")
-            trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id, result=result, status=status)
-            record_security_event(agent, "native_tool_result", status, identifier=exposed_name)
-            message = {"role": "tool", "tool_call_id": event_id, "content": result}
-            record_tool_result(agent, message, exposed_name, success=status == "success" or source,
-                               source=source, snapshot=result, attributes=attributes)
-            messages.append(message)
-            if callback is not None:
-                await callback("tool_finished", {"call_id": event_id, "tool": exposed_name, "status": status})
+        if isinstance(exposed_name, str) and (
+            exposed_name.startswith("a2a__") or exposed_name in SKILL_TOOL_NAMES
+            or is_sandbox_tool_name(exposed_name)
+        ):
+            await _dispatch_native_effect(agent, phase, messages, tool_call, exposed_name, arguments)
             continue
 
         route = routes.get(exposed_name)
