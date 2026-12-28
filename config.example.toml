@@ -116,6 +116,21 @@ enabled = false
 # are intentionally restricted to administratively controlled stdio profiles.
 
 # -----------------------------------------------------------------------------
+# Recommended: named Knowledge MCP sources (mutually exclusive with legacy OKF/vector below).
+# [knowledge]
+# mcp_servers = ["docs"] # optionally include "os" with an independent workspace grant
+# max_tool_calls = 25
+# max_context_chars = 100000
+#
+# [[mcp_servers]]
+# name = "docs"
+# builtin = "okf" # or "chromadb" / "lancedb" with corresponding config
+# main_enabled = false
+# [mcp_servers.config]
+# repository = "C:/knowledge/okf"
+#
+# See docs/knowledge/named-knowledge-mcps.md for vector settings and external MCPs.
+#
 # Optional OKF knowledge repository
 # -----------------------------------------------------------------------------
 # repository is a user-selected read-only knowledge root. It may intentionally

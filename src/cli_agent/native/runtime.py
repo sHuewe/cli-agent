@@ -353,8 +353,11 @@ def create_product_phase(agent, *, phase: str, **kwargs) -> ProductPhase:
     """Select an explicit product phase; no generic unknown-phase fallback."""
     from cli_agent.native.conversation_phase import MainPhase, SubPhase
     from cli_agent.native.knowledge_phase import KnowledgePhase
+    from cli_agent.native.generic_knowledge_phase import GenericKnowledgePhase
+    from cli_agent.runtime.generic_knowledge import SourceRegistry
 
-    phases = {"main": MainPhase, "sub": SubPhase, "knowledge": KnowledgePhase}
+    knowledge_cls = GenericKnowledgePhase if isinstance(kwargs.get("knowledge_state"), SourceRegistry) else KnowledgePhase
+    phases = {"main": MainPhase, "sub": SubPhase, "knowledge": knowledge_cls}
     try:
         cls = phases[phase]
     except KeyError:

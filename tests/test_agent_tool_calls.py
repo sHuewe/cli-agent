@@ -727,3 +727,75 @@ def test_revocation_after_admission_never_dispatches_or_registers_source(change,
     records = [json.loads(line) for line in output.splitlines()
                if line.startswith('{"schema":"cli-agent.security-audit.v1"')]
     assert [(r["event"], r["outcome"]) for r in records] == [("tool_rejected", "disabled")]
+
+
+@pytest.mark.parametrize("status", ["ok", "incomplete"])
+@pytest.mark.parametrize("selected", [False, True])
+def test_named_knowledge_reentry_only_registers_selected_source_records(status, selected):
+    from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
+    from cli_agent.native.provider import native_messages, product_messages
+    from cli_agent.native.tool_results import take_trusted_tool_result
+
+    agent = ToolAgent()
+    state = agent._evidence_state = EvidenceSession()
+    name = "knowledge_reentry__request_additional_knowledge"
+    records = [{"id": "run:K1", "source_ref": "K1", "tool": "docs__search",
+                "content": "Actual retrieved source"}] if selected else []
+    payload = {"status": status, "knowledge": {
+        "backend": "generic", "found_content": selected, "content": records,
+        "summary": "Unsupported model summary", "coverage": "partial",
+        "open_questions": [{"question": "Advisory question", "reason": "Advisory reason",
+                            "priority": "high"}],
+        "retrieval_incomplete": status == "incomplete",
+    }}
+    session = FakeSession(SimpleNamespace(structuredContent=payload, content=[], isError=False))
+    config = McpServerConfig(name="knowledge_reentry", command="unused", built_in=True)
+    _, messages, _ = _run(agent=agent, tool_calls=[_tool_call(name, {"question": "Find a fact"})],
+                          routes={name: (session, "request_additional_knowledge", config)})
+    capability = EvidenceCapability(session=state, registered_sources=True,
+                                    trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
+    projected = product_messages(asyncio.run(capability.project_registered_request(
+        SimpleNamespace(run_id="main", model=None), native_messages(messages, trusted_tool_results=True))))
+    visible = json.loads(projected[-1]["content"])
+    assert visible["knowledge"]["summary"] == "Unsupported model summary"
+    assert visible["knowledge"]["open_questions"] == payload["knowledge"]["open_questions"]
+    if selected:
+        assert visible["source_ref"] == "S1"
+        assert json.loads(state.source_payloads["call-1"]) == {"knowledge": {"content": records}}
+        assert "Unsupported model summary" not in state.source_payloads["call-1"]
+    else:
+        assert "source_ref" not in visible
+        assert not state.tool_results
+        assert not state.source_payloads
+
+
+@pytest.mark.parametrize("status", ["no_new_information", "limit_reached"])
+def test_empty_knowledge_reentry_status_does_not_issue_source(status):
+    from cli_agent.evidence.capability import EvidenceSession
+    agent = ToolAgent()
+    state = agent._evidence_state = EvidenceSession()
+    name = "knowledge_reentry__request_additional_knowledge"
+    payload = {"status": status, "reason": "No new source."}
+    session = FakeSession(SimpleNamespace(structuredContent=payload, content=[], isError=False))
+    config = McpServerConfig(name="knowledge_reentry", command="unused", built_in=True)
+    _, messages, _ = _run(agent=agent, tool_calls=[_tool_call(name, {"question": "Find a fact"})],
+                          routes={name: (session, "request_additional_knowledge", config)})
+    assert json.loads(messages[-1]["content"]) == payload
+    assert not getattr(state, "_pending_native_results", {})
+
+
+async def test_named_knowledge_does_not_compress_authoritative_source_text():
+    from cli_agent.runtime.tool_result_delivery import _project_result
+
+    agent = ToolAgent()
+    agent._knowledge_config = SimpleNamespace(mcp_servers=("docs",))
+    result = SimpleNamespace(structuredContent={"content": "Original retrieval text"}, content=[], isError=False)
+    config = McpServerConfig(name="docs", compress_result=True, compress_min_chars=0)
+    projection = await _project_result(
+        agent, phase="knowledge", messages=[], exposed_name="docs__read", arguments={},
+        server_config=config, result=result, metadata_only=False, is_error=False,
+        knowledge_state=None, knowledge_selection_token=None, knowledge_document_path=None,
+    )
+    assert json.loads(projection.visible)["content"] == "Original retrieval text"
+    assert not projection.compressed
+    assert not agent.compressions

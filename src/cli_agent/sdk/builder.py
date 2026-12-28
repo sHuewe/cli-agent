@@ -15,7 +15,7 @@ from cli_agent.settings.admin_config import (
     ModelCredentialRule, TrustedMcpServer, WebProviderConfig,
 )
 from cli_agent.settings.config import (
-    AppConfig, ModelConfig, McpServerConfig, load_config, default_config_file,
+    AppConfig, ModelConfig, McpServerConfig, KnowledgeConfig, load_config, default_config_file,
     _model_config, _mcp_server_config, _agent_config, _vision_config,
 )
 from cli_agent.security.network_policy import NetworkConfig, LOCAL_HOSTS
@@ -126,7 +126,7 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
-    "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
+    "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector", "knowledge",
     "logging", "max_pdf_pages", "a2a_agents",
 }
 _RUN_OPTIONS = {
@@ -193,7 +193,7 @@ class AgentBuilder:
                       if key in overrides}
         if agent_opts:
             config = replace(config, agent=replace(config.agent, **agent_opts))
-        for key in ("mcp_servers", "okf", "knowledge_vector", "logging",
+        for key in ("mcp_servers", "okf", "knowledge_vector", "knowledge", "logging",
                     "max_pdf_pages", "a2a_agents"):
             if key in overrides:
                 value = overrides[key]
@@ -203,6 +203,8 @@ class AgentBuilder:
                     ):
                         raise TypeError("mcp_servers requires McpServerConfig objects.")
                     value = tuple(value)
+                if key == "knowledge" and value is not None and not isinstance(value, KnowledgeConfig):
+                    raise TypeError("knowledge requires a KnowledgeConfig object.")
                 if key == "a2a_agents":
                     if not isinstance(value, (tuple, list)) or not all(isinstance(a, A2AAgentConfig) for a in value):
                         raise TypeError("Project a2a_agents requires A2AAgentConfig objects.")
@@ -220,13 +222,18 @@ class AgentBuilder:
         if "mcp_servers" in overrides:
             for server in config.mcp_servers:
                 if server.built_in:
-                    raise ValueError("Built-in MCPs must not be provided as project servers.")
+                    definition = {"name": server.name, "builtin": server.builtin_kind,
+                                  "main_enabled": server.main_enabled, "config": server.config}
+                    if server.builtin_kind is None or _mcp_server_config(definition) != server:
+                        raise ValueError("Invalid built-in Knowledge MCP configuration.")
+                    continue
                 definition = (
-                    {"name": server.name}
+                    {"name": server.name, "main_enabled": server.main_enabled}
                     if server.transport == "stdio"
                     else {
                         "name": server.name,
                         "transport": server.transport,
+                        "main_enabled": server.main_enabled,
                         "url": server.url,
                         "headers": server.headers,
                         "config": server.config,
@@ -236,6 +243,12 @@ class AgentBuilder:
                 )
                 if _mcp_server_config(definition) != server:
                     raise ValueError("Invalid MCP project configuration.")
+        if config.knowledge is not None:
+            if config.okf is not None or config.knowledge_vector is not None:
+                raise ValueError("Named and legacy Knowledge configurations cannot be combined.")
+            unknown = set(config.knowledge.mcp_servers) - {s.name for s in config.mcp_servers} - {"os", "data"}
+            if unknown:
+                raise ValueError(f"Unknown Knowledge MCP servers: {sorted(unknown)}")
         self._project = config
         # Explicit file-backed prompts take precedence over an earlier inline
         # SDK prompt. A config without one leaves the inline prompt untouched.

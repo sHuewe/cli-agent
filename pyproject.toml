@@ -39,6 +39,9 @@ a2a = [
 rag = [
     "chromadb>=1.3,<2",
 ]
+lance = [
+    "lancedb>=0.42,<0.43",
+]
 telemetry = [
     "opentelemetry-api>=1.28,<2",
     "opentelemetry-sdk>=1.28,<2",

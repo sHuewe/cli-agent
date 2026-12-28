@@ -95,14 +95,29 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 
 | TOML key | Type / default | Meaning / constraints |
 | --- | --- | --- |
-| `mcp_servers` | array of tables; empty | External server selections; unique names. |
-| `mcp_servers[].name` | string; required | For stdio use only the trusted profile name; no other keys. |
+| `mcp_servers` | array of tables; empty | Named external or built-in server selections; unique names. |
+| `mcp_servers[].name` | string; required | For stdio use the admin trusted profile name; optional main_enabled only. |
 | `mcp_servers[].transport` | string; `stdio` | For HTTP explicitly set `streamable_http`; omit for stdio. |
 | `mcp_servers[].url` | URL; required for HTTP | HTTP endpoint; admin host allowlist applies. |
 | `mcp_servers[].headers` | table; empty | HTTP headers, no static Authorization or routing overrides. |
 | `mcp_servers[].config` | table; empty | HTTP server configuration metadata. |
 | `mcp_servers[].compress_result` | boolean; `false` | Enable result compression for HTTP server. |
 | `mcp_servers[].compress_min_chars` | nonnegative integer; `8000` | Minimum result length for compression. |
+
+
+## Named Knowledge MCPs
+
+| TOML key | Type / default | Meaning / constraints |
+| --- | --- | --- |
+| `knowledge.mcp_servers` | array of unique names; empty | Explicit sources for Knowledge, including OS when independently granted. Empty disables generic Knowledge. |
+| `knowledge.max_tool_calls` | integer; `25` | 1–200 tool attempts per Knowledge run. |
+| `knowledge.max_context_chars` | integer; `100000` | 1–1000000 characters of delivered retrieval results per run. |
+| `mcp_servers[].builtin` | string; unset | Named built-in `okf`, `chromadb` or `lancedb`. Omit for external MCP. |
+| `mcp_servers[].main_enabled` | boolean; external true, named built-in false | Include this instance in Main as well as any explicitly selected Knowledge catalog. |
+| `mcp_servers[].config` | table; backend-specific | See all [named Knowledge source options](../knowledge/named-knowledge-mcps.md). |
+
+Named sources replace, rather than combine with, legacy `[okf]` and
+`[knowledge.vector]`. Project arrays replace inherited lists.
 
 ## A2A agents
 

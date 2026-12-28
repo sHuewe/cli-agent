@@ -1,7 +1,7 @@
 """Local authenticated HTTP and AG-UI routes; session lifecycle lives separately."""
 from __future__ import annotations
 
-from cli_agent.settings.config import vision_agent_options
+from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
 
 import argparse
 import asyncio
@@ -291,8 +291,7 @@ def build_service(args: argparse.Namespace) -> AgentApiService:
                 fallback=session.approve,
             ),
             user_message_callback=session.broker.show_mcp_user_message,
-            okf=config.okf,
-            knowledge_vector=config.knowledge_vector,
+            **knowledge_agent_options(config),
             model_credential_rules=admin.model_credentials,
             workspace_access=args.os_access,
             **({"sandbox_policy": admin.sandbox} if getattr(getattr(admin, "sandbox", None), "enabled", False) else {}),

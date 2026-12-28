@@ -93,6 +93,9 @@ def planning_context_snapshot(agent: Any) -> dict[str, Any] | None:
 
 
 def _planning_knowledge_available(agent: Any) -> bool:
+    if getattr(agent, "_knowledge_config", None) is not None:
+        from cli_agent.runtime.generic_knowledge import knowledge_catalog
+        return bool(knowledge_catalog(agent)[0])
     policy = getattr(agent, "_flow_tool_allowlist", None)
     allow_okf = policy is None or "okf__knowledge_index" in policy
     allow_vector = policy is None or "vector__knowledge_search" in policy
@@ -119,7 +122,7 @@ def _planning_tools(agent: Any) -> list[dict[str, Any]]:
     tools = []
     for tool in agent._model_tools():
         name = tool["function"]["name"]
-        if name in SKILL_TOOL_NAMES:
+        if name in SKILL_TOOL_NAMES and getattr(agent, "_knowledge_config", None) is None:
             tools.append(copy.deepcopy(tool))
         elif (
             name == REENTRY and _planning_knowledge_available(agent)
@@ -483,18 +486,20 @@ def build_planning_handoff(agent: Any, result: PlanningResult) -> str:
                 report[key] = item[key]
         knowledge = item.get("knowledge")
         if isinstance(knowledge, dict):
-            backend = "chroma" if knowledge.get("backend") == "chroma" else "okf"
-            key = "retrieved_chroma_knowledge" if backend == "chroma" else "retrieved_okf_knowledge"
+            backend = knowledge.get("backend", "okf")
+            key = {"generic": "retrieved_knowledge", "chroma": "retrieved_chroma_knowledge"}.get(
+                backend, "retrieved_okf_knowledge",
+            )
             records = knowledge.get("content", [])
             report.update({name: knowledge[name] for name in (
                 "found_content", "reason_code", "reason", "warnings", "coverage",
-                "covered_aspects", "open_questions", "termination_reason", "retrieval_incomplete",
+                "covered_aspects", "open_questions", "termination_reason", "retrieval_incomplete", "summary",
             ) if name in knowledge})
             report["source_paths"] = []
             for record in records if isinstance(records, list) else []:
                 if not isinstance(record, dict):
                     continue
-                identifier = record.get("id" if backend == "chroma" else "concept")
+                identifier = record.get("id" if backend in {"chroma", "generic"} else "concept")
                 text = record.get("content")
                 if not isinstance(identifier, str) or not isinstance(text, str):
                     continue

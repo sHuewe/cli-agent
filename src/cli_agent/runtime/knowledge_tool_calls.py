@@ -63,6 +63,7 @@ class KnowledgeToolBatch:
     max_concept_reads: int | None
     selection_only: bool
     limit_notice_pending: bool = False
+    generic: object | None = None
 
     def resolve_arguments(self, call, original_name, arguments):
         state = self.state

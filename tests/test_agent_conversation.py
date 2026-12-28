@@ -11,6 +11,7 @@ import cli_agent.runtime.agent_conversation as agent_conversation_module
 from cli_agent.interfaces.ag_ui_frontend_tools import FrontendToolHandoff
 from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
+from cli_agent.settings.config import McpServerConfig
 
 
 class ConversationHarness(ConversationMixin):
@@ -23,6 +24,7 @@ class ConversationHarness(ConversationMixin):
         )
         self.history = []
         self._active_servers = {"server"}
+        self._server_configs = {"server": McpServerConfig(name="server")}
         self._server_untrusted_instructions = {}
         self._tool_routes = {}
         self._okf_options = None

@@ -16,6 +16,7 @@ from cli_agent.native.tool_results import record_tool_result
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.runtime.knowledge_tool_calls import KnowledgeToolBatch
+from cli_agent.runtime.generic_knowledge import SourceRegistry, knowledge_catalog
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL, UnknownSkillError
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name, SandboxInputError
 from cli_agent.runtime.tool_result_delivery import deliver_mcp_result
@@ -31,6 +32,10 @@ logger = logging.getLogger("cli_agent.runtime.agent_tool_calls")
 
 def _route_still_authorized(agent, exposed_name, route, routes, enabled_server_names, phase):
     """Match the live route (including session identity), not the admitted catalog."""
+    if phase == "knowledge" and getattr(agent, "_knowledge_config", None) is not None:
+        return knowledge_catalog(agent)[1].get(exposed_name) is route
+    if phase != "knowledge" and not getattr(route[2], "main_enabled", True):
+        return False
     if (phase != "knowledge" or getattr(agent, "_flow_tool_allowlist", None) is not None):
         if hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(exposed_name):
             return False
@@ -150,7 +155,10 @@ def _tool_is_disabled(call):
 async def _admit_mcp_call(call, routes, enabled_server_names, knowledge_batch, arguments):
     agent, phase, exposed_name = call.agent, call.phase, call.name
     route = routes.get(exposed_name)
-    if route is None:
+    if (route is None
+            or (phase == "knowledge" and getattr(agent, "_knowledge_config", None) is not None
+                and knowledge_catalog(agent)[1].get(exposed_name) is not route)
+            or (phase != "knowledge" and not getattr(route[2], "main_enabled", True))):
         record_security_event(agent, "tool_rejected", "unknown")
         call.reject(
             f"MCP tool {exposed_name!r} does not exist or is "
@@ -303,6 +311,12 @@ async def _execute_call(call, routes, enabled_server_names, knowledge_batch):
             "enabled tool from the current tool list.",
         )
         return
+    if knowledge_batch.generic is not None:
+        live_route = knowledge_catalog(agent)[1].get(exposed_name)
+        if (knowledge_batch.generic.limited or live_route is None
+                or live_route is not routes.get(exposed_name)):
+            call.reject("Tool is not available in the current Knowledge scope or budget.")
+            return
     if isinstance(exposed_name, str) and (
         exposed_name.startswith("a2a__") or exposed_name in SKILL_TOOL_NAMES
         or is_sandbox_tool_name(exposed_name)
@@ -339,8 +353,11 @@ async def process_tool_calls(
     transient_rejections: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]],
 ) -> tuple[int, bool]:
     """Preserve batch ordering, call counts and the transient rejection contract."""
-    knowledge_batch = KnowledgeToolBatch(knowledge_state, max_concept_reads, knowledge_selection_only_mode)
-    primary_knowledge_call = tool_calls[0] if phase == "knowledge" else None
+    generic = knowledge_state if isinstance(knowledge_state, SourceRegistry) else None
+    knowledge_batch = KnowledgeToolBatch(None if generic is not None else knowledge_state,
+                                       max_concept_reads, knowledge_selection_only_mode,
+                                       generic=generic)
+    primary_knowledge_call = tool_calls[0] if phase == "knowledge" and generic is None and tool_calls else None
     for tool_call in tool_calls:
         parallel_rejected = primary_knowledge_call is not None and tool_call is not primary_knowledge_call
         if not parallel_rejected:
