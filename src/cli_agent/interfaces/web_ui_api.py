@@ -1,7 +1,7 @@
 # API-backed variant of the existing Web-UI JavaScript.
 # The browser talks only to the Starlette API endpoints and never to agent.ask().
 from importlib.resources import files
-from cli_agent.settings.config import vision_agent_options
+from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
 
 # Packaged browser code; keep the module-level API_APP_JS contract for callers.
 API_APP_JS = files("cli_agent.interfaces").joinpath("static", "app.js").read_text(encoding="utf-8")
@@ -127,8 +127,7 @@ async def run_web_ui_via_api(
                 fallback=session.approve,
             ),
             user_message_callback=session.broker.show_mcp_user_message,
-            okf=config.okf,
-            knowledge_vector=config.knowledge_vector,
+            **knowledge_agent_options(config),
             model_credential_rules=admin_config.model_credentials,
             file_contexts=tuple(file_contexts),
             response_format=getattr(args, "response_format", "text"),

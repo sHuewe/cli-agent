@@ -252,3 +252,104 @@ async def test_named_reentry_keeps_assessment_visible_without_granting_evidence_
                              request_more, search, assess, main)
     async with contract.builder().build() as agent:
         assert (await agent.ask("Find a fact")).answer == "answer"
+
+
+@pytest.mark.parametrize("entrypoint", ["one-shot", "interactive", "api", "web-ui"])
+async def test_named_knowledge_is_forwarded_by_all_entrypoints(contract, monkeypatch, capsys, entrypoint):
+    """Exercise the actual constructors and a Main -> Knowledge reentry on each surface."""
+    from uuid import uuid4
+
+    import httpx
+
+    from cli_agent.interfaces import agent_api, cli
+
+    setup_sources(contract, selection='["docs"]')
+
+    def index(req):
+        assert "docs__knowledge_index" in offered(req)
+        assert REENTRY not in offered(req)
+        return calls(call("docs__knowledge_index", {"path": "."}))
+
+    def read(req):
+        assert "docs__knowledge_read" in offered(req)
+        assert REENTRY not in offered(req)
+        return calls(call("docs__knowledge_read", {"path": "fact.md"}))
+
+    def request_more(req):
+        assert contains(req, FACT)
+        assert REENTRY in offered(req)
+        assert "docs__knowledge_read" not in offered(req)
+        return calls(call(REENTRY, {"question": "Check the actual recorded fact"}))
+
+    def select_again(req):
+        assert contains(req, FACT)
+        return json.dumps({"source_refs": ["K1"], "coverage": "complete"})
+
+    def finish(req):
+        assert contains(req, FACT)
+        assert "docs__knowledge_read" not in offered(req)
+        return "grounded entrypoint answer"
+
+    contract.provider.script(index, read, select_fact, request_more, read, select_again, finish)
+    launch_args = ["--config", str(contract.config), "--workspace", str(contract.workspace)]
+
+    async def run_agui(app, origin, headers, *, browser=False):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+            if browser:
+                bootstrap = await client.post("/ui/bootstrap", headers=headers, json={})
+                assert bootstrap.status_code == 200
+                session = bootstrap.json()
+                thread = session["session_id"]
+                headers = {**headers, "x-cli-agent-lease": session["lease"]}
+            else:
+                thread = uuid4().hex
+            response = await client.post("/ag-ui", headers={**headers, "Accept": "text/event-stream"},
+                                         json={"threadId": thread, "runId": uuid4().hex,
+                                               "protocolVersion": "1.0", "messages": [
+                                                   {"id": "request-1", "role": "user", "content": "Find the fact"}
+                                               ]})
+            assert response.status_code == 200, response.text
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+            assert events[-1]["type"] == "RUN_FINISHED"
+            assert events[-1]["outcome"] == {"type": "success"}
+            answer = "".join(e.get("delta", "") for e in events if e["type"] == "TEXT_MESSAGE_CONTENT")
+            assert answer == "grounded entrypoint answer"
+
+    if entrypoint == "one-shot":
+        await cli.run(cli.build_parser().parse_args([*launch_args, "Find the fact"]))
+        assert "grounded entrypoint answer" in capsys.readouterr().out
+    elif entrypoint == "interactive":
+        inputs = iter(["Find the fact", "quit"])
+        monkeypatch.setattr("builtins.input", lambda *_args: next(inputs))
+        await cli.run(cli.build_parser().parse_args(launch_args))
+        assert "grounded entrypoint answer" in capsys.readouterr().out
+    elif entrypoint == "api":
+        service = agent_api.build_service(agent_api.build_parser().parse_args(launch_args))
+        try:
+            await run_agui(agent_api.create_app(service), "http://127.0.0.1",
+                           {"Authorization": f"Bearer {service.token}"})
+        finally:
+            await service.shutdown()
+    else:
+        import uvicorn
+
+        # Use the actual browser factory, session registry, authentication and
+        # AG-UI route; replace only Uvicorn's socket-serving loop to drive ASGI.
+        real_create_app = agent_api.create_app
+        browser_state = {}
+
+        def capture_app(service, *, ui):
+            browser_state.update(ui)
+            return real_create_app(service, ui=ui)
+
+        async def serve(self, *, sockets):
+            assert sockets[0].getsockname()[0] == "127.0.0.1"
+            origin = browser_state["origin"]
+            await run_agui(self.config.app, origin, {
+                "Authorization": f"Bearer {browser_state['token']}",
+                "Origin": origin, "x-cli-agent-browser": "1",
+            }, browser=True)
+
+        monkeypatch.setattr(agent_api, "create_app", capture_app)
+        monkeypatch.setattr(uvicorn.Server, "serve", serve)
+        await cli.run(cli.build_parser().parse_args([*launch_args, "--with-web-ui"]))

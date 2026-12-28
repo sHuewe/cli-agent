@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from cli_agent.settings.config import vision_agent_options
+from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
 
 import argparse
 import asyncio
@@ -831,8 +831,7 @@ async def run(args: argparse.Namespace) -> None:
            if getattr(config, "a2a_agents", ()) else {}),
         approval_callback=approval_callback,
         user_message_callback=_show_mcp_user_message,
-        okf=config.okf,
-        knowledge_vector=config.knowledge_vector,
+        **knowledge_agent_options(config),
         model_credential_rules=admin_config.model_credentials,
         file_contexts=file_contexts,
         response_format=getattr(args, "response_format", "text"),

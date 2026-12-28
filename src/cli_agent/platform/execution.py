@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from cli_agent.settings.config import vision_agent_options
+from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
 
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -741,9 +741,7 @@ def prepare_agent(
            if getattr(config, "a2a_agents", ()) else {}),
         approval_callback=options.approval_callback,
         user_message_callback=options.user_message_callback,
-        okf=config.okf,
-        knowledge_vector=config.knowledge_vector,
-        **({"knowledge_config": config.knowledge} if getattr(config, "knowledge", None) is not None else {}),
+        **knowledge_agent_options(config),
         model_credential_rules=policy.model_credentials,
         file_contexts=file_contexts,
         response_format=response_format,

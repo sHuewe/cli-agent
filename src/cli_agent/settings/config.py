@@ -624,6 +624,14 @@ def vision_agent_options(config: AppConfig) -> dict[str, Any]:
     return {"vision_enabled": vision.enabled, "vision_model_config": vision.resolve(config.model)}
 
 
+def knowledge_agent_options(config: AppConfig) -> dict[str, Any]:
+    """Forward both legacy and named Knowledge settings at every entry point."""
+    options = {"okf": config.okf, "knowledge_vector": config.knowledge_vector}
+    if getattr(config, "knowledge", None) is not None:
+        options["knowledge_config"] = config.knowledge
+    return options
+
+
 def _okf_config(values: dict[str, Any]) -> OkfConfig:
     repository = str(values.get("repository", "")).strip()
     if not repository:
