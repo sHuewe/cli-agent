@@ -143,14 +143,29 @@ credentials and automatic SDK retries, and bounds response bytes. Product
 `RetryingModelClient` retries eligible failed requests, not completed tools.
 Pydantic AI request limits and product tool/Knowledge budgets are complementary;
 the session context-length guard is not a server context-window setting.
-Core output validators handle Planning/Knowledge retries; product output/schema
-checks and evidence acceptance remain authoritative.
+Managed Planning, Knowledge and Sub-run graphs use their existing typed phase
+contracts as native `ToolOutput` (`final_result`). This definition is sent as
+an output tool, not through `PolicyToolset` or effect admission. A mixed
+output/effect response cannot terminate the phase: only the effect calls
+continue through existing policy; the model must submit its result separately.
+Multiple output calls without effects are all rejected and consume the native
+output retry budget; no candidate is selected implicitly.
+Output calls and retry feedback are not executable tools, approval requests,
+effect-budget entries or Evidence sources. Native schema validation and retries
+complement the product's authoritative plan, issued Knowledge-reference and
+new Sub-run Evidence-ID checks. Planning allows one output-only repair.
+Main still uses text output (including its configured Flow contract), and isolated
+Evidence Validation remains tool-free with prompted structured output. Injected
+SDK clients implementing only the legacy `chat()` protocol retain the text
+contract; a managed native provider is not silently downgraded to text output.
+The actual output-tool schema appears in phase diagnostics, not the live effect
+catalog.
 
 **Code:** [AgentFactory](../../src/cli_agent/native/factory.py),
 [common product phase lifecycle and admission](../../src/cli_agent/native/runtime.py),
 [shared graph and ProjectedModel](../../src/cli_agent/native/phase_graph.py),
 [Main/Sub conversation policies](../../src/cli_agent/native/conversation_phase.py),
-[Knowledge retrieval and selection policy](../../src/cli_agent/native/knowledge_phase.py),
+[Knowledge retrieval and selection policy](../../src/cli_agent/native/generic_knowledge_phase.py),
 [Planning preparation policy](../../src/cli_agent/runtime/planning.py),
 [live external PolicyToolset](../../src/cli_agent/native/toolsets.py),
 [model factory](../../src/cli_agent/models/model_factory.py),

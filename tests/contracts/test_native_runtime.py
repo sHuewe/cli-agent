@@ -42,7 +42,7 @@ async def test_sdk_executes_actual_native_graph_and_provider(contract, monkeypat
         assert "os__write_file" in offered(req)
         return calls(call("os__write_file", {"path": "native.txt", "content": "native-run"}))
 
-    contract.provider.script('{"plan":null}', write, "done")
+    contract.provider.script(calls(call('final_result', {'plan': None})), write, "done")
     async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
         assert (await agent.ask("Create native.txt")).answer == "done"
     assert (contract.workspace / "native.txt").read_text() == "native-run"

@@ -66,9 +66,9 @@ async def test_planning_switch_controls_phase_and_planner_cannot_write(contract,
         return "main-answer"
 
     if enabled:
-        # Legacy Planning signals a no-plan result as JSON. It must not be
+        # Planning signals a no-plan result through its output tool. It must not be
         # able to dispatch an ordinary write tool, even with blanket approval.
-        contract.provider.script(planning, '{"plan":null}', main)
+        contract.provider.script(planning, calls(call('final_result', {'plan': None})), main)
     else:
         contract.provider.script(main)
     async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
@@ -246,7 +246,7 @@ async def test_vision_accepts_new_image_when_enabled(contract, override):
         assert not contains(req, image_url)
         assert contains(req, extracted)
         assert WRITE not in offered(req)
-        return '{"plan":null}'
+        return calls(call('final_result', {'plan': None}))
 
     def main(req):
         assert req["model"] == "contract-model"

@@ -5,6 +5,7 @@ from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.native.provider import native_messages, native_tool_definition, product_messages, product_response, product_tool_definition
 from cli_agent.native.model_io import request_model, admitted_graph_response
 from cli_agent.native.phase_graph import run_managed_graph
+from cli_agent.native.phase_output import output_instructions, route_output
 from cli_agent.native.toolsets import PolicyToolset
 from cli_agent.native import deferred
 
@@ -58,7 +59,8 @@ facts already supported by supplied context or irrelevant aspects. Questions
 and coverage are advisory, not evidence. Stop once the Main Agent can proceed
 effectively; leave execution-dependent research and analysis to the Main Agent.
 Prefer one tool call per response. No tool use is mandatory.
-Return only JSON: {"plan":null} for simple tasks needing no explicit plan,
+Return the following object using native structured output if available,
+otherwise return only JSON text: {"plan":null} for simple tasks needing no explicit plan,
 or {"plan":{"goal":"...","steps":[{"id":"step_1","description":"...",
 "status":"pending"}]}}. Use at most 16 steps, goal at most 300 characters,
 description at most 320 characters, unique stable IDs (1-80 characters,
@@ -175,15 +177,15 @@ async def _emit(agent: Any, kind: str, payload: dict[str, Any], *, model: bool =
 
 
 async def _planning_chat(agent: Any, messages: list[dict[str, Any]],
-                         tools: list[ToolDefinition], run: dict[str, Any]) -> tuple[ModelResponse, dict]:
-    projected = native_messages(messages)
-    run.update(messages=product_messages(projected), tools=[product_tool_definition(t) for t in tools],
+                         tools: list[ToolDefinition], run: dict[str, Any], output_tools=()) -> tuple[ModelResponse, dict]:
+    projected = output_instructions(native_messages(messages), output_tools)
+    run.update(messages=product_messages(projected), tools=[product_tool_definition(t) for t in [*tools, *output_tools]],
                model_call_count=run["model_call_count"] + 1, last_response=None)
     call_id = f"model_{uuid.uuid4().hex}"
     await _emit(agent, "model_started", {"call_id": call_id}, model=True)
     status = "error"
     try:
-        response = await request_model(agent, "planning", projected, tools)
+        response = await request_model(agent, "planning", projected, tools, output_tools=output_tools)
         message = product_response(response)
         log_model_call_diagnostics(agent.model_client, phase="planning")
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -274,20 +276,29 @@ class PlanningPhase:
         self.schemas = {}
         self.external_resolved = False
         self.invalid_final = 0
+        self.output_only = False
 
     def get_tools(self):
-        return _planning_tools(self.agent) if self.diagnostics["tool_calls"] < self.budget else []
+        return _planning_tools(self.agent) if not self.output_only and self.diagnostics["tool_calls"] < self.budget else []
 
     async def session_instructions(self):
         return await _planning_system_prompt(self.agent, self.get_tools())
 
-    async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None) -> ModelResponse:
+    async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None, output_tools=()) -> ModelResponse:
         self.messages[0]["content"] = await _planning_system_prompt(
             self.agent, [product_tool_definition(t) for t in tools],
         )
         if not tools:
             self.messages[0]["content"] += "\nNo preparation tools are available. Finalize the plan now."
-        response, message = await _planning_chat(self.agent, self.messages, tools, self.diagnostics)
+        response, message = await _planning_chat(self.agent, self.messages, tools, self.diagnostics, output_tools)
+        output = route_output(self, response, message, output_tools)
+        if output is not None:
+            self.pending = {}
+            self.rejected = {}
+            self.results = {}
+            self.schemas = {}
+            self.external_resolved = True
+            return output
         self.admit(message, {t.name: t for t in tools})
         return admitted_graph_response(response, message)
 
@@ -360,6 +371,10 @@ class PlanningPhase:
                 "Invalid plan JSON. Return only the specified plan object or plan:null. "
                 "All steps must be pending. No further tools."})
             raise ModelRetry("Invalid plan JSON.") from exc
+        return output
+
+    def validate_native(self, output):
+        self.result.plan = _parse_plan(output.model_dump_json())
         return output
 
     async def run(self, *, phase_runner=None):

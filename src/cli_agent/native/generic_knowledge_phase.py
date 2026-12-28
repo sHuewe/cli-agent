@@ -24,11 +24,11 @@ class GenericKnowledgePhase(ProductPhase):
         live, routes = knowledge_catalog(self.agent)
         return [t for t in live if routes.get(t["function"]["name"]) is self.routes.get(t["function"]["name"])]
 
-    async def exchange(self, projected, tools):
+    async def exchange(self, projected, tools, output_tools=()):
         start_knowledge_model_request(self.agent, product_messages(projected),
-                                      [product_tool_definition(t) for t in tools])
+                                      [product_tool_definition(t) for t in [*tools, *output_tools]])
         try:
-            response = await request_model(self.agent, self.phase, projected, tools)
+            response = await request_model(self.agent, self.phase, projected, tools, output_tools=output_tools)
             message = product_response(response)
             finish_knowledge_model_request(self.agent, response=message)
             return response, message
@@ -53,8 +53,12 @@ class GenericKnowledgePhase(ProductPhase):
         return deps, deps.known_source_refs
 
     def validate_native(self, output):
-        self.validate(output)
-        return output
+        try:
+            return self.knowledge_state.select(output)
+        except (ValueError, TypeError) as exc:
+            refs = list(self.knowledge_state.sources)
+            raise ModelRetry("Return the required selection using only these issued source_refs: "
+                             + json.dumps(refs)) from exc
 
     def finalize_override(self, output):
         return self.validate(output)
