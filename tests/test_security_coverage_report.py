@@ -16,6 +16,9 @@ def test_security_report_does_not_use_combined_percentage():
         "meta": {"branch_coverage": True}, "totals": stats,
         "files": {
             "src/cli_agent/security/tls.py": {"summary": stats},
+            "src/cli_agent/security/mcp_authorization.py": {"summary": stats},
+            "src/cli_agent/runtime/agent_tools.py": {"summary": stats},
+            "src/cli_agent/runtime/agent_prompt.py": {"summary": stats},
             "src/cli_agent/native/provider.py": {"summary": stats},
             "src/cli_agent/native/deferred.py": {"summary": stats},
             "src/cli_agent/runtime/product_phase.py": {"summary": stats},
@@ -27,7 +30,8 @@ def test_security_report_does_not_use_combined_percentage():
     result = render(report)
     assert "| Entire measured package | 90.00% | 50.00% | 1 | 2 |" in result
     assert "| security/tls.py | 90.00% | 50.00% | 1 | 2 |" in result
-    for module in ("native/provider.py", "native/deferred.py", "runtime/product_phase.py",
+    for module in ("security/mcp_authorization.py", "runtime/agent_tools.py",
+                   "runtime/agent_prompt.py", "native/provider.py", "native/deferred.py", "runtime/product_phase.py",
                    "runtime/generic_knowledge.py", "runtime/tool_result_delivery.py"):
         assert f"| {module} | 90.00% | 50.00% | 1 | 2 |" in result
     assert "data_core" not in result

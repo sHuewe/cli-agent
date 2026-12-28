@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Literal
 from uuid import uuid4
@@ -11,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from cli_agent.native.phase_contracts import OpenQuestion, KnowledgeOutput
 from cli_agent.runtime.knowledge_diagnostics import start_knowledge_context, finish_knowledge_context, knowledge_stage
-from cli_agent.context.agent_knowledge import knowledge_reentry_context
+from cli_agent.context.agent_knowledge import knowledge_reentry_context, remember_knowledge_sources
+from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.runtime.knowledge_trace import trace_observe
 
 # Explicit allowlist of the built-in OS's local read operations. Never infer
@@ -169,4 +171,59 @@ async def collect_knowledge(agent, prompt, *, phase_runner=None):
         return json.dumps(result, ensure_ascii=False)
     except BaseException as exc:
         finish_knowledge_context(agent, status="failed", reason="retrieval_failed", error_type=type(exc).__name__)
+        raise
+
+
+# Preserve the historical diagnostic channel for reentry outcomes.
+reentry_logger = logging.getLogger("cli_agent.runtime.agent")
+
+
+async def request_additional_knowledge(agent, question: str):
+    from types import SimpleNamespace
+
+    if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+        return SimpleNamespace(
+            structuredContent={"status": "error", "reason": "Invalid Knowledge question."},
+            content=[], isError=True,
+        )
+    normalized = " ".join(question.casefold().split())
+    if normalized in agent._knowledge_reentry_seen:
+        return SimpleNamespace(
+            structuredContent={"status": "no_new_information", "reason": "Diese Knowledge-Frage wurde bereits gestellt."},
+            content=[], isError=False,
+        )
+    limit = getattr(agent, "max_additional_knowledge_calls", DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS)
+    if agent._knowledge_reentry_calls >= limit:
+        return SimpleNamespace(
+            structuredContent={"status": "limit_reached", "reason": f"Additional Knowledge limit ({limit}) reached. Answer using existing context."},
+            content=[], isError=False,
+        )
+    agent._knowledge_reentry_calls += 1
+    agent._knowledge_reentry_seen.add(normalized)
+    origin = "planning" if getattr(agent, "_planning_active", False) else "reentry"
+    trace_observe(agent, "begin", origin=origin)
+    try:
+        result = await agent._collect_knowledge(question)
+        remember_knowledge_sources(agent, result)
+        trace_observe(agent, "finish", result=result)
+        knowledge = json.loads(result) if result is not None else None
+        if knowledge is not None and knowledge.get("retrieval_incomplete") is True:
+            status = "incomplete"
+        else:
+            status = "ok" if knowledge is not None else "no_new_information"
+        return SimpleNamespace(
+            structuredContent={"status": status, "knowledge": knowledge},
+            content=[], isError=False,
+        )
+    except Exception as exc:
+        trace_observe(agent, "finish", error=True)
+        reentry_logger.warning("additional_knowledge_failed error_type=%s", type(exc).__name__)
+        return SimpleNamespace(
+            structuredContent={"status": "error", "reason": "Additional Knowledge retrieval failed."},
+            content=[], isError=True,
+        )
+    except BaseException:
+        # A planner's MCP deadline can cancel just this retrieval while
+        # leaving the outer request alive. Balance the SDK trace.
+        trace_observe(agent, "finish", error=True)
         raise
