@@ -58,8 +58,8 @@ base_url = {json.dumps(endpoint)}
                              if m.get("role") != "system")
         token = re.search(r"\bK1\b", messages)
         assert token
-        return json.dumps({"source_refs": [token.group()], "coverage": "complete",
-                           "open_questions": []})
+        return calls(call("final_result", {"source_refs": [token.group()], "coverage": "complete",
+                           "open_questions": []}))
 
     def main(req):
         assert contains(req, FACT)
@@ -69,11 +69,7 @@ base_url = {json.dumps(endpoint)}
 
     if native_export:
         from cli_agent.sdk.phases import KnowledgeDependencies
-        def native_select(req):
-            value = json.loads(select(req))
-            output_name = next(name for name in offered(req) if name.startswith("final_result"))
-            return calls(call(output_name, value))
-        contract.provider.script(search, embed, native_select)
+        contract.provider.script(search, embed, select)
         async with contract.builder().build() as agent:
             deps = KnowledgeDependencies()
             result = await agent.get_knowledge_agent().run(QUERY, deps=deps)

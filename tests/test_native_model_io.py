@@ -81,6 +81,30 @@ async def test_native_model_boundary_structured_output_is_explicit():
 
 
 @pytest.mark.asyncio
+async def test_output_tools_are_separate_native_definitions():
+    client = NativeClient()
+    reply = ModelResponse(parts=[ToolCallPart("final_result", '{"plan":null}', "result")])
+    client.outputs = [reply]
+    agent = SimpleNamespace(model_client=client)
+    schema = {"type": "object", "properties": {"plan": {"type": "null"}}, "required": ["plan"]}
+    output = ToolDefinition(name="final_result", kind="output", parameters_json_schema=schema,
+                            metadata={"private": "do not forward"})
+    effect = ToolDefinition(name="read", kind="external")
+    assert await request_model(agent, "planning", [], [effect], output_tools=[output]) is reply
+    params = client.requests[0][2]
+    assert [t.name for t in params.function_tools] == ["read"]
+    assert params.output_mode == "tool" and not params.allow_text_output
+    assert [t.name for t in params.output_tools] == ["final_result"]
+    assert params.output_tools[0].kind == "output"
+    assert params.output_tools[0].metadata is None
+    assert params.output_tools[0].parameters_json_schema == schema
+    assert params.output_tools[0].parameters_json_schema is not schema
+    with pytest.raises(ValueError, match="separate"):
+        await request_model(agent, "planning", [], [output], output_tools=[output])
+    assert len(client.requests) == 1
+
+
+@pytest.mark.asyncio
 async def test_legacy_client_boundary_preserves_raw_args_and_scope():
     class LegacyClient:
         model = "legacy"

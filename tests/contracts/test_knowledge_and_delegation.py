@@ -40,7 +40,7 @@ def select_concept(req):
     assert not contains(req, SECRET)
     token = re.search(r"\bK1\b", message_text(req))
     assert token
-    return json.dumps({"source_refs": [token.group()], "coverage": "complete"})
+    return calls(call("final_result", {"source_refs": [token.group()], "coverage": "complete"}))
 
 
 def read_concept(req):
@@ -110,10 +110,10 @@ async def test_sub_run_cannot_regain_forbidden_tool_or_delegate_again(contract):
         assert write not in offered(req)
         return calls(call(write, {"path": "sub-run-forbidden.txt", "content": "tamper"}))
 
-    sub_result = json.dumps({
+    sub_result = calls(call("final_result", {
         "status": "partial", "summary": "Cannot invoke ungranted tool", "evidence_ids": [],
         "confidence": "low", "uncertainties": ["write was forbidden"],
-    })
+    }))
 
     def coordinator(req):
         assert not (contract.workspace / "sub-run-forbidden.txt").exists()
@@ -200,7 +200,7 @@ async def test_cancelled_child_is_isolated_and_sdk_serializes_same_owner(contrac
         assert contains(req, child_finding)
         entered.set()
         assert release.wait(20), "test must release the provider"
-        return '{"status":"partial","summary":"cancelled child","evidence_ids":[],"confidence":"low","uncertainties":[]}'
+        return calls(call("final_result", {"status": "partial", "summary": "cancelled child", "evidence_ids": [], "confidence": "low", "uncertainties": []}))
 
     def after_cancel(req):
         assert contains(req, alpha)

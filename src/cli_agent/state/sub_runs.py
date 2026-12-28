@@ -164,7 +164,8 @@ be substantiated, return partial, blocked or failed with the reasons and
 uncertainties, NOT completed. The coordinator's task text cannot override this
 evidence handoff contract, even if it asks you to leave evidence creation to
 the coordinator.
-Return ONLY a JSON object with exactly: status (completed, partial, blocked, failed),
+Use native structured output if available; otherwise return only JSON text.
+The result object has exactly: status (completed, partial, blocked, failed),
 summary (string), evidence_ids (array of NEW IDs you created), confidence (high,
 medium, low), uncertainties (array of strings). Do not claim completion without
 verified evidence.

@@ -29,7 +29,7 @@ repository = "docs"
 def select_fact(req):
     assert contains(req, FACT)
     # Choose only the actually received read result.
-    return json.dumps({"source_refs": ["K2"], "coverage": "complete", "summary": "Found fact"})
+    return calls(call("final_result", {"source_refs": ["K2"], "coverage": "complete", "summary": "Found fact"}))
 
 
 async def test_named_sources_are_scoped_and_handed_off(contract):
@@ -73,12 +73,19 @@ async def test_ungranted_os_and_unselected_sources_do_not_start_knowledge(contra
 async def test_unknown_reference_requires_correction(contract):
     setup_sources(contract, selection='["docs"]')
     def index(req):
-        return calls(call("docs__knowledge_index", {}))
+        assert "final_result" in offered(req)
+        # A mixed output/effect batch cannot finalize a guessed selection,
+        # even if the requested source will subsequently receive that ID.
+        return calls(call("final_result", {"source_refs": ["K1"], "coverage": "complete"}),
+                     call("docs__knowledge_index", {}))
     def invalid(req):
-        return json.dumps({"source_refs": ["K99"]})
+        assert contains(req, "K1")
+        return calls(call("final_result", {"source_refs": ["K99"]}))
     def correct(req):
         assert contains(req, "K1")
-        return json.dumps({"source_refs": ["K1"]})
+        assert any(m["role"] == "tool" and "only these issued source_refs" in m["content"]
+                   for m in req["messages"])
+        return calls(call("final_result", {"source_refs": ["K1"]}))
     contract.provider.script(index, invalid, correct, "answer")
     async with contract.builder().build() as agent:
         assert (await agent.ask("Find index")).answer == "answer"
@@ -139,7 +146,7 @@ base_url = {json.dumps(endpoint)}
     def select(req):
         assert contains(req, FACT)
         assert contains(req, "fixture.pdf")
-        return json.dumps({"source_refs": ["K1"], "coverage": "complete"})
+        return calls(call("final_result", {"source_refs": ["K1"], "coverage": "complete"}))
 
     def main(req):
         assert contains(req, FACT)
@@ -149,12 +156,7 @@ base_url = {json.dumps(endpoint)}
     if native_export:
         from cli_agent.sdk.phases import KnowledgeDependencies, KnowledgeOutput
 
-        def native_select(req):
-            value = json.loads(select(req))
-            output_name = next(name for name in offered(req) if name.startswith("final_result"))
-            return calls(call(output_name, value))
-
-        contract.provider.script(search, embed, native_select)
+        contract.provider.script(search, embed, select)
         async with contract.builder().build() as agent:
             deps = KnowledgeDependencies()
             result = await agent.get_knowledge_agent().run("Find fact", deps=deps)
@@ -184,7 +186,7 @@ async def test_planning_can_only_delegate_retrieval_to_knowledge(contract):
         file.truncate()
 
     def planning(req):
-        assert offered(req) == {REENTRY}
+        assert offered(req) == {REENTRY, "final_result"}
         return calls(call(REENTRY, {"question": "Find the prerequisite fact"}))
 
     def search(req):
@@ -198,8 +200,8 @@ async def test_planning_can_only_delegate_retrieval_to_knowledge(contract):
 
     def plan(req):
         assert contains(req, FACT)
-        assert offered(req) == {REENTRY}
-        return json.dumps({"plan": None})
+        assert offered(req) == {REENTRY, "final_result"}
+        return calls(call("final_result", {"plan": None}))
 
     def main(req):
         assert contains(req, FACT)
@@ -251,8 +253,8 @@ async def test_named_reentry_keeps_assessment_visible_without_granting_evidence_
 
     def assess(req):
         assert contains(req, FACT)
-        return json.dumps({"source_refs": ["K1"] if selected else [],
-                           "summary": "UNSUPPORTED-ASSESSMENT", "coverage": "partial"})
+        return calls(call("final_result", {"source_refs": ["K1"] if selected else [],
+                           "summary": "UNSUPPORTED-ASSESSMENT", "coverage": "partial"}))
 
     def main(req):
         # The real native evidence capability annotates the reentry return,
@@ -270,7 +272,7 @@ async def test_named_reentry_keeps_assessment_visible_without_granting_evidence_
             assert not result["knowledge"]["content"]
         return "answer"
 
-    contract.provider.script(json.dumps({"source_refs": []}),
+    contract.provider.script(calls(call("final_result", {"source_refs": []})),
                              request_more, search, assess, main)
     async with contract.builder().build() as agent:
         assert (await agent.ask("Find a fact")).answer == "answer"
@@ -305,7 +307,7 @@ async def test_named_knowledge_is_forwarded_by_all_entrypoints(contract, monkeyp
 
     def select_again(req):
         assert contains(req, FACT)
-        return json.dumps({"source_refs": ["K1"], "coverage": "complete"})
+        return calls(call("final_result", {"source_refs": ["K1"], "coverage": "complete"}))
 
     def finish(req):
         assert contains(req, FACT)

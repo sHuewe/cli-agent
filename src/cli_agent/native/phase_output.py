@@ -1,0 +1,112 @@
+"""Managed phase outputs are data contracts, never authorized effects."""
+from __future__ import annotations
+
+import copy
+from dataclasses import replace
+
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, SystemPromptPart, ToolCallPart, ToolReturnPart
+
+from cli_agent.runtime.product_phase import _assign_tool_call_ids
+
+OUTPUT_NAME = "final_result"
+STRUCTURED_PHASES = frozenset({"planning", "knowledge", "sub"})
+
+
+def supports_native_output(client):
+    return callable(getattr(client, "request_native", None)) and getattr(client, "supports_native_requests", True)
+
+
+def output_instructions(messages, output_tools):
+    """Describe the transport without changing phase-specific output semantics."""
+    if not output_tools:
+        return messages
+    instruction = (
+        "Return the required final JSON object as arguments to the final_result output tool, "
+        "not as assistant text. Call final_result alone, after all execution tools have returned. "
+        "This output does not execute actions, grant permissions or create sources."
+    )
+    for index, message in enumerate(messages):
+        if isinstance(message, ModelRequest):
+            for part_index, part in enumerate(message.parts):
+                if isinstance(part, SystemPromptPart):
+                    parts = list(message.parts)
+                    parts[part_index] = replace(part, content=part.content + "\n\n" + instruction)
+                    return [*messages[:index], replace(message, parts=parts), *messages[index + 1:]]
+    return [ModelRequest(parts=[SystemPromptPart(instruction)]), *messages]
+
+
+def route_output(phase, response, message, output_tools):
+    """Keep the output processor outside the effect admission/dispatch path.
+
+    A mixed response cannot finish the run: only its effect calls proceed
+    through the existing policy. A sole output call keeps its original raw
+    arguments for Pydantic AI's validation, never the inert effect placeholder.
+    """
+    if not output_tools:
+        return None
+    names = {t.name for t in output_tools}
+    calls = message.get("tool_calls", [])
+    outputs = [c for c in calls if c["function"]["name"] in names]
+    effects = [c for c in calls if c["function"]["name"] not in names]
+    if effects:
+        if outputs:
+            message["tool_calls"] = effects
+        return None
+    if len(outputs) > 1:
+        raise ValueError("A phase must return exactly one output tool call.")
+    if not outputs:
+        phase._output_feedback = (None, None)
+        return None
+    evidence = getattr(phase.agent, "_evidence_state", None)
+    reserved = set(getattr(phase, "reserved_tool_call_ids", ())) | set(getattr(evidence, "tool_results", {}))
+    _assign_tool_call_ids(message, phase.messages, reserved_ids=reserved)
+    phase.messages.append(message)
+    call = outputs[0]
+    phase._output_feedback = (call["function"]["name"], call["id"])
+    return ModelResponse(parts=[ToolCallPart(call["function"]["name"],
+                                           copy.deepcopy(call["function"]["arguments"]), call["id"])],
+                         model_name=response.model_name, usage=response.usage)
+
+
+class PhaseOutputFeedback(AbstractCapability):
+    """Copy only native output retry feedback into the authoritative transcript.
+
+    The Evidence bridge subsequently rebuilds its projection from this history.
+    Retry feedback is synthetic, never a trusted backend result or a source.
+    """
+
+    def __init__(self, phase):
+        self.phase = phase
+
+    async def before_model_request(self, ctx, request_context):
+        pending = getattr(self.phase, "_output_feedback", None)
+        if pending is None:
+            return request_context
+        self.phase._output_feedback = None
+        name, call_id = pending
+        feedback = "Return a single final_result call satisfying the phase contract and authorized references."
+        last = request_context.messages[-1] if request_context.messages else None
+        if isinstance(last, ModelRequest):
+            for part in last.parts:
+                # Pydantic AI 2.82 represents output-tool validation failures
+                # as retried output returns. Only copy the matching graph part.
+                if (isinstance(part, ToolReturnPart) and name is not None
+                        and part.tool_name == name and part.tool_call_id == call_id
+                        and part.tool_kind == "output" and part.outcome == "retried"):
+                    feedback = part.model_response_str(wrap_if_error=False)[:4000] + "\n" + feedback
+                    break
+                if isinstance(part, RetryPromptPart) and part.tool_name == name and (
+                    name is None or part.tool_call_id == call_id
+                ):
+                    feedback = part.model_response()[:4000] + "\n" + feedback
+                    break
+        if name is None:
+            self.phase.messages.append({"role": "user", "content": feedback})
+        else:
+            self.phase.messages.append({"role": "tool", "tool_call_id": call_id, "content": feedback,
+                                        "_meta": {"native_tool_outcome": "failed"}})
+        if self.phase.phase == "planning":
+            # Preserve the preparation phase's output-only repair policy.
+            self.phase.output_only = True
+        return request_context
