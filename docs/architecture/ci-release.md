@@ -7,7 +7,7 @@ The GitHub Actions pipeline tests `cli-agent`, builds one set of installable Pyt
 The [Tests workflow](../../.github/workflows/tests.yml) runs on Windows and
 Ubuntu with Python 3.11. Sub-PRs targeting branches other than `main`
 run the full base suite with the 85% coverage threshold, installed-wheel
-trust-boundary contracts, optional Chroma contracts, a focused optimized
+trust-boundary contracts, optional ChromaDB and LanceDB contracts, a focused optimized
 Python security check, dependency audits, Bandit and Gitleaks on their
 existing reference platforms. Pushes to feature and release branches do
 not independently rerun these workflows; PR updates cancel superseded PR runs.
@@ -98,8 +98,10 @@ Linux for the release-gated profiles: core, core + web, and core + telemetry.
 Release sub-PRs use Python 3.11; full evidence runs (main-targeting PRs,
 main/tag pushes and manual runs) require all supported Python minors
 (3.11–3.14), including any version-dependent resolutions. Artifacts identify
-the platform, Python minor, profile and source commit. A separate [Optional Chroma RAG dependency audit](../../.github/workflows/optional-rag-audit.yml)
-checks core + rag on the same reference platforms. Each job installs only the selected dependencies
+the platform, Python minor, profile and source commit. A separate [Optional RAG dependency audit](../../.github/workflows/optional-rag-audit.yml)
+checks core + `rag` (ChromaDB) and core + `lance` (LanceDB) independently
+on Windows and Linux with Python 3.11. Each scan verifies that the expected
+backend package is present in its inventory. Each job installs only the selected dependencies
 from `uv.lock`, without installing the project or its dev extra.
 `pip-audit==2.10.1` runs in a separate uv tool environment against the
 profile's site-packages, not its own dependencies. No scanner dependency
@@ -113,7 +115,7 @@ No vulnerabilities are ignored automatically. JSON inventory and scanner output,
 available, are uploaded even on failure. Preserve those reports with
 the release evidence. Manual package publishing requires all core,
 web and telemetry audit jobs to succeed, plus the consolidated evidence and provenance gates; package/SBOM builds remain
-available for investigation. The optional Chroma RAG workflow runs the
+available for investigation. The optional RAG workflow runs the
 same strict scanner but treats a completed scan with findings as advisory.
 The report validator requires the complete package/version inventory, no
 skipped packages, and an exit status consistent with the findings. It
@@ -123,13 +125,13 @@ unmodified JSON report is retained. A green optional audit means the scan
 completed, **not** that the optional integration is vulnerability-free or
 approved. This is a scope distinction, not a CVE waiver.
 
-The `rag` extra remains available for compatibility but is excluded from
-the v1.1 core security baseline because its ChromaDB dependency tree has
-unresolved vulnerability findings. A passing core audit does not approve
-installation or use of `rag`. Do not deploy that extra in restricted
-profiles without a separate assessment and explicit approval. The existing
-SQLite/OKF retrieval is part of core and does not require `rag`. Review the
-actual installed environment, including combined extras, before deployment.
+The `rag` extra remains available but its ChromaDB dependency tree has
+unresolved vulnerability findings. The `lance` extra is assessed separately;
+neither extra is in the core security baseline. A passing core audit does
+not approve installation or use of either. Do not deploy them in restricted
+profiles without separate assessment and explicit approval. OKF requires
+neither extra. Review the actual installed environment, including combined
+extras, before deployment.
 Use
 [SECURITY.md](../../SECURITY.md) for the disclosure and remediation policy.
 
@@ -323,6 +325,6 @@ Git tag
 
 ## Consolidated security evidence and provenance
 
-See [security audit evidence](../security/security-audit.md) for the deterministic Windows/Linux security test job (including optimized Python), mandatory Bandit static security gate (zero unresolved findings), redacted Gitleaks scan, pinned action references, consolidated same-run evidence bundle and main-branch artifact attestations. Package publishing requires successful evidence and provenance jobs in addition to the existing gates. The report is not an independent audit; optional Chroma and Docker evidence remain separate.
+See [security audit evidence](../security/security-audit.md) for the deterministic Windows/Linux security test job (including optimized Python), mandatory Bandit static security gate (zero unresolved findings), redacted Gitleaks scan, pinned action references, consolidated same-run evidence bundle and main-branch artifact attestations. Package publishing requires successful evidence and provenance jobs in addition to the existing gates. The report is not an independent audit; optional RAG and Docker evidence remain separate.
 
 The Python 3.12–3.14 compatibility matrix runs for PRs targeting main, main pushes, release-tag runs and manual full audit runs. Sub-PRs use the compact tier, which still requires both installed-wheel contract jobs. Skipped jobs never count as complete full release evidence.

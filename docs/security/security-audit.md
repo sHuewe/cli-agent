@@ -171,7 +171,7 @@ publication. Both jobs independently recheck the downloaded package bytes
 against that approved manifest. PR CI may test GitHub's merge
 commit rather than the branch head. Missing required files or failed jobs
 mark the report incomplete and fail its job; the evidence is still uploaded
-where available. Optional Chroma RAG and separate Docker integration retain
+where available. Optional ChromaDB/LanceDB and separate Docker integration retain
 their own workflow evidence and must be assessed separately.
 
 On main, after required checks, GitHub artifact attestations record signed

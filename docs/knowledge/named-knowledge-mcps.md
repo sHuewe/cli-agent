@@ -73,7 +73,8 @@ overlays.
 
 Install optional dependencies with `pip install 'shuewe-cli-agent[rag,lance]'`
 (or only `[rag]` for ChromaDB, only `[lance]` for LanceDB).
-OKF requires no extra. ChromaDB and LanceDB perform vector search on an
+OKF requires no extra. Both vector extras are outside the core security
+baseline and are covered by separate [advisory dependency audits](../architecture/ci-release.md#dependency-vulnerability-assessment); assess and approve the actual deployment before use. ChromaDB and LanceDB perform vector search on an
 existing collection/table using the configured query embedding model. Ingestion,
 chunking, index construction and embedding compatibility are the responsibility
 of the database producer. LanceDB requires a vector column matching the query
