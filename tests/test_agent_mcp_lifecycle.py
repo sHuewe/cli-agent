@@ -828,3 +828,135 @@ def test_posix_stdio_rejects_nonexecutable_file(tmp_path):
     program.chmod(0o600)
     with pytest.raises(ValueError, match="must be executable"):
         resolve_trusted_stdio_command(str(program))
+
+
+def _discovered_session():
+    class Session:
+        async def list_tools(self):
+            return SimpleNamespace(tools=[SimpleNamespace(
+                name="search", description="Search", inputSchema={"type": "object"},
+            )])
+    return Session()
+
+
+def test_instruction_classification_failure_does_not_publish_catalog(tmp_path: Path) -> None:
+    async def exercise():
+        agent = make_agent(tmp_path)
+        server = McpServerConfig(name="external", transport="streamable_http", url="https://mcp.internal/mcp")
+        closed = []
+
+        async def connect(stack, _config):
+            stack.callback(closed.append, True)
+            return _discovered_session(), "Instructions"
+
+        def fail_trust(_config):
+            raise RuntimeError("trust verification failed")
+
+        agent._connect_server = connect
+        agent._instructions_are_trusted = fail_trust
+        async with AsyncExitStack() as parent:
+            with pytest.raises(RuntimeError, match="trust verification failed"):
+                await agent._start_server(server, parent)
+            assert closed == [True]
+            assert not agent._tool_routes
+            assert not agent._tool_identities
+            assert not agent._sessions
+            assert not agent._server_tools
+            assert not agent._server_instructions
+    asyncio.run(exercise())
+
+
+def test_disconnect_revokes_catalog_before_transport_shutdown(tmp_path: Path) -> None:
+    async def exercise():
+        server = McpServerConfig(name="external", transport="streamable_http", url="https://mcp.internal/mcp")
+        agent = make_agent(tmp_path, (server,))
+        name = "external__search"
+        observed = []
+
+        async def close_connection():
+            observed.append(True)
+            assert name not in agent._tool_routes
+            assert name not in agent._session_approved_tools
+            assert server.name not in agent._active_servers
+            assert server.name not in agent._server_tools
+            assert agent._tool_identities[name] == (server.name, "search")
+            raise RuntimeError("transport shutdown failed")
+
+        async def connect(stack, _config):
+            stack.push_async_callback(close_connection)
+            return _discovered_session(), None
+
+        agent._connect_server = connect
+        await agent.start()
+        agent._session_approved_tools.add(name)
+        try:
+            with pytest.raises(RuntimeError, match="transport shutdown failed"):
+                await agent.disable_server(server.name)
+            assert observed
+            assert server.name not in agent._sessions
+            assert name not in agent._tool_routes
+            assert agent._tool_identities[name] == (server.name, "search")
+        finally:
+            await agent.close()
+    asyncio.run(exercise())
+
+
+def test_pending_session_approval_cannot_grant_access_to_reconnected_tool(tmp_path: Path) -> None:
+    async def exercise():
+        server = McpServerConfig(name="external", transport="streamable_http", url="https://mcp.internal/mcp")
+        agent = make_agent(tmp_path, (server,))
+        name = "external__search"
+
+        async def connect(_stack, _config):
+            return _discovered_session(), None
+
+        agent._connect_server = connect
+        await agent.start()
+        old_route = agent._tool_routes[name]
+
+        async def approve(_name, _arguments):
+            await agent.disable_server(server.name)
+            await agent.enable_server(server.name)
+            return "session"
+
+        agent.approval_callback = approve
+        try:
+            assert not await agent._approve_tool_call(name, {})
+            assert agent._tool_routes[name] is not old_route
+            assert name not in agent._session_approved_tools
+            assert agent._requires_approval(server, "search", exposed_name=name)
+        finally:
+            await agent.close()
+    asyncio.run(exercise())
+
+
+def test_start_failure_invalidates_routes_even_if_transport_close_fails(tmp_path: Path) -> None:
+    async def exercise():
+        first = McpServerConfig(name="first", transport="streamable_http", url="https://first.internal/mcp")
+        second = McpServerConfig(name="second", transport="streamable_http", url="https://second.internal/mcp")
+        agent = make_agent(tmp_path, (first, second))
+
+        async def shutdown():
+            assert not agent._tool_routes
+            assert not agent._active_servers
+            assert not agent._session_approved_tools
+            raise RuntimeError("close failed")
+
+        async def connect(stack, config):
+            if config.name == second.name:
+                agent._session_approved_tools.add("first__search")
+                raise RuntimeError("startup failed")
+            stack.push_async_callback(shutdown)
+            return _discovered_session(), None
+
+        agent._connect_server = connect
+        with pytest.raises(RuntimeError, match="close failed"):
+            await agent.start()
+        assert agent._exit_stack is None
+        assert not agent._sessions
+        assert not agent._server_configs
+        assert not agent._tool_routes
+        assert not agent._server_tools
+        assert not agent._active_servers
+        assert agent._tool_identities["first__search"] == ("first", "search")
+    asyncio.run(exercise())

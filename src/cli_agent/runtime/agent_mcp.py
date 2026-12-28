@@ -28,7 +28,7 @@ from cli_agent.security.mcp_limits import (
     MCP_LIST_TOOLS_TIMEOUT_SECONDS,
     await_mcp_operation,
 )
-from cli_agent.security.tool_names import is_reserved_internal_tool_name
+from cli_agent.runtime.mcp_catalog import stage_catalog
 from cli_agent.security.mcp_schema_guard import validate_mcp_server_metadata_async
 from cli_agent.security.network_policy import validate_http_url
 from cli_agent.security.tls import create_tls_context
@@ -100,6 +100,30 @@ class CancellableClientSession(ClientSession):
 
 
 class McpLifecycleMixin:
+    def _initialize_mcp_state(self) -> None:
+        self._exit_stack: AsyncExitStack | None = None
+        self._sessions: dict[str, EffectToolSession] = {}
+        self._server_stacks: dict[str, AsyncExitStack] = {}
+        self._server_configs: dict[str, ServerConfig] = {}
+        self._tool_routes: dict[str, ToolRoute] = {}
+        self._tool_identities: dict[str, tuple[str, str]] = {}
+        self._server_tools: dict[str, list[dict[str, Any]]] = {}
+        self._server_instructions: dict[str, str] = {}
+        self._server_untrusted_instructions: dict[str, str] = {}
+        self._active_servers: set[str] = set()
+
+    def _clear_mcp_state(self) -> None:
+        """Invalidate live discovery and grants, retaining historic tool identities."""
+        self._session_approved_tools.clear()
+        self._sessions.clear()
+        self._server_stacks.clear()
+        self._server_configs.clear()
+        self._tool_routes.clear()
+        self._server_tools.clear()
+        self._server_instructions.clear()
+        self._server_untrusted_instructions.clear()
+        self._active_servers.clear()
+
     async def set_server_enabled(self, server_name: str, *, enabled: bool) -> bool:
         if server_name not in self._server_configs and server_name not in self._sessions:
             raise ValueError(f"Unbekannter MCP-Server: {server_name}")
@@ -127,31 +151,37 @@ class McpLifecycleMixin:
                         return False
                 self._active_servers.add(server_name)
         elif was_enabled:
-            self._active_servers.discard(server_name)
-            if server_name == "python" and getattr(self._server_configs.get(server_name), "transport", "") == "python":
-                # Local SDK tools do not own an MCP transport.
-                pass
-            server_stack = self._server_stacks.pop(server_name, None)
-            if server_stack is not None:
-                # A later discovery can return a different contract under the
-                # same tool name. Interactive grants cannot cross that boundary.
-                self._session_approved_tools.difference_update(
-                    name for name, route in self._tool_routes.items()
-                    if route[2].name == server_name
-                )
-                try:
-                    await server_stack.aclose()
-                finally:
-                    self._sessions.pop(server_name, None)
-                    self._server_tools.pop(server_name, None)
-                    self._server_instructions.pop(server_name, None)
-                    self._server_untrusted_instructions.pop(server_name, None)
-                    self._tool_routes = {name: route for name, route in self._tool_routes.items() if route[2].name != server_name}
+            await self._disable_server_connection(server_name)
         messages = getattr(self, "messages", None)
         if isinstance(messages, list) and messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
             messages[0]["content"] = self._build_system_prompt()
         logger.info("mcp_server_enabled name=%s enabled=%s", server_name, enabled)
         return was_enabled != enabled
+
+    async def _disable_server_connection(self, server_name: str) -> None:
+        self._active_servers.discard(server_name)
+        server_stack = self._server_stacks.pop(server_name, None)
+        if server_stack is None:
+            # Internal adapters do not own an MCP connection.
+            return
+        # Revoke the published route and interactive grants before awaiting
+        # transport shutdown. Keep the session until shutdown finishes so
+        # a concurrent enable cannot reconnect while it is closing.
+        self._session_approved_tools.difference_update(
+            name for name, route in self._tool_routes.items()
+            if route[2].name == server_name
+        )
+        self._server_tools.pop(server_name, None)
+        self._server_instructions.pop(server_name, None)
+        self._server_untrusted_instructions.pop(server_name, None)
+        self._tool_routes = {
+            name: route for name, route in self._tool_routes.items()
+            if route[2].name != server_name
+        }
+        try:
+            await server_stack.aclose()
+        finally:
+            self._sessions.pop(server_name, None)
 
     async def enable_server(self, server_name: str) -> bool:
         return await self.set_server_enabled(server_name, enabled=True)
@@ -204,9 +234,9 @@ class McpLifecycleMixin:
             trace_event(self, "session.start_failed", error_type=type(exc).__name__)
             if getattr(self, "_debug_trace", None) is not None:
                 self._debug_trace.close()
-            await stack.aclose()
-            self._sessions.clear(); self._server_stacks.clear(); self._server_configs.clear(); self._tool_routes.clear(); self._server_tools.clear(); self._server_instructions.clear(); self._server_untrusted_instructions.clear(); self._active_servers.clear()
+            self._clear_mcp_state()
             self.history.clear()
+            await stack.aclose()
             raise
 
     def _resolve_external_stdio_server(self, server_config: ServerConfig) -> ServerConfig:
@@ -254,7 +284,8 @@ class McpLifecycleMixin:
             return False
         if server_config.name in self._sessions:
             raise RuntimeError(f"MCP-Server bereits verbunden: {server_config.name}")
-        server_stack = AsyncExitStack(); await server_stack.__aenter__()
+        server_stack = AsyncExitStack()
+        await server_stack.__aenter__()
         try:
             session, instructions = await self._connect_server(server_stack, server_config)
             listed = await await_mcp_operation(
@@ -267,53 +298,40 @@ class McpLifecycleMixin:
                 instructions=instructions,
                 tools=list(listed.tools),
             )
-            native_names: set[str] = set()
-            tool_names: list[str] = []; server_tools: list[dict[str, Any]] = []; routes: dict[str, ToolRoute] = {}; identities: dict[str, tuple[str, str]] = {}
-            for tool in listed.tools:
-                if tool.name in native_names:
-                    raise RuntimeError(f"MCP server {server_config.name!r} offers duplicate tool name {tool.name!r}.")
-                native_names.add(tool.name)
-                if (server_config.name == "os" and getattr(server_config, "built_in", False)
-                        and tool.name == "analyze_image" and getattr(self, "_vision_explicit", False)
-                        and not getattr(self, "vision_enabled", False)):
-                    continue
-                exposed_name = f"{server_config.name}__{tool.name}"
-                # This name is handled inside the main model loop, not by
-                # MCP routing. Reject any MCP spelling that would shadow it
-                # before committing routes, tool definitions or identity state.
-                if is_reserved_internal_tool_name(exposed_name):
-                    raise RuntimeError(
-                        f"MCP tool name {exposed_name!r} is reserved for an "
-                        "internal agent tool."
-                    )
-                identity = (server_config.name, tool.name)
-                known_identity = self._tool_identities.get(exposed_name)
-                if known_identity is not None and known_identity != identity:
-                    raise RuntimeError(
-                        f"MCP tool name {exposed_name!r} was already "
-                        f"used for {known_identity[0]!r}/{known_identity[1]!r} "
-                        f"and cannot be reused for {identity[0]!r}/{identity[1]!r} "
-                        "."
-                    )
-                if exposed_name in self._tool_routes:
-                    raise RuntimeError(f"Duplicate tool name: {exposed_name}")
-                identities[exposed_name] = identity
-                routes[exposed_name] = (session, tool.name, server_config)
-                server_tools.append({"type": "function", "function": {"name": exposed_name, "description": f"MCP-Server {server_config.name}: {tool.description or ''}", "parameters": tool.inputSchema}})
-                tool_names.append(exposed_name)
+            # Recheck after asynchronous metadata validation; nothing is
+            # published until discovery and instruction trust both succeed.
+            if server_config.name in self._sessions:
+                raise RuntimeError(f"MCP-Server bereits verbunden: {server_config.name}")
+            catalog = stage_catalog(
+                server_config, session, listed.tools,
+                known_identities=self._tool_identities,
+                existing_routes=self._tool_routes,
+                hide_os_vision=(
+                    getattr(self, "_vision_explicit", False)
+                    and not getattr(self, "vision_enabled", False)
+                ),
+            )
+            trusted_instructions = bool(instructions and self._instructions_are_trusted(server_config))
+            parent_stack.push_async_callback(server_stack.aclose)
         except BaseException:
             record_security_event(self, "mcp_connection", "failed", identifier=server_config.name)
-            await server_stack.aclose(); raise
-        self._tool_identities.update(identities)
-        self._sessions[server_config.name] = session; self._server_stacks[server_config.name] = server_stack; self._server_configs[server_config.name] = server_config; self._server_tools[server_config.name] = server_tools; self._tool_routes.update(routes)
-        if instructions and self._instructions_are_trusted(server_config):
+            await server_stack.aclose()
+            raise
+        self._tool_identities.update(catalog.identities)
+        self._sessions[server_config.name] = session
+        self._server_stacks[server_config.name] = server_stack
+        self._server_configs[server_config.name] = server_config
+        self._server_tools[server_config.name] = catalog.definitions
+        self._tool_routes.update(catalog.routes)
+        if trusted_instructions:
             self._server_instructions[server_config.name] = instructions
         elif instructions:
             self._server_untrusted_instructions[server_config.name] = instructions
             logger.info("mcp_server_instructions_untrusted name=%s", server_config.name)
-        parent_stack.push_async_callback(server_stack.aclose)
         record_security_event(self, "mcp_connection", "connected", identifier=server_config.name)
-        logger.info("mcp_server_connected name=%s transport=%s tools=%s", server_config.name, server_config.transport, json.dumps(tool_names, ensure_ascii=False))
+        logger.info("mcp_server_connected name=%s transport=%s tools=%s",
+                    server_config.name, server_config.transport,
+                    json.dumps(list(catalog.routes), ensure_ascii=False))
         return True
 
     def _register_image_reentry_tool(self) -> None:
@@ -441,154 +459,174 @@ class McpLifecycleMixin:
             "tls_trust": tls_trust,
         })
 
+    async def _connect_builtin_knowledge(self, stack: AsyncExitStack, server_config: ServerConfig):
+        # The closed factory is the only allowed implementation. The
+        # project supplies data/embedding settings, never executable code.
+        if (not isinstance(server_config, McpServerConfig) or not server_config.built_in
+                or server_config.command or server_config.args or server_config.literal_args
+                or server_config.env or server_config.url or server_config.headers):
+            raise PermissionError("Untrusted built-in Knowledge MCP configuration.")
+        from cli_agent.context.knowledge_mcp import open_source, connect_local_source
+        server, close = open_source(
+            server_config, config_file=self._knowledge_config_file,
+            workspace=self.workspace_directory, network=self.network,
+            credential_rules=self._model_credential_rules,
+        )
+        stack.callback(close)
+        session = await await_mcp_operation(
+            stack.enter_async_context(connect_local_source(server)),
+            timeout_seconds=MCP_INITIALIZE_TIMEOUT_SECONDS,
+            operation=f"MCP-Server {server_config.name!r}: initialize",
+        )
+        return session, server.instructions
+
+    async def _connect_native_data(self, stack: AsyncExitStack, server_config: ServerConfig):
+        # Never accept a project-selected in-process implementation.
+        if (not isinstance(server_config, McpServerConfig)
+                or not server_config.built_in or server_config.name != "data"
+                or server_config.config != {"allow_write_files": False}
+                or server_config.command or server_config.args or server_config.literal_args
+                or server_config.env or server_config.url or server_config.headers):
+            raise PermissionError("Untrusted native tool configuration.")
+        from cli_agent.data.data_mcp_server import _server_instructions
+        from cli_agent.native.local_calculator import NativeCalculatorSession
+
+        local = NativeCalculatorSession()
+        stack.callback(local.close)
+        return local, _server_instructions("none")
+
+    async def _open_stdio_streams(self, stack: AsyncExitStack, server_config: ServerConfig):
+        if server_config.command is None:
+            raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
+        built_in = bool(getattr(server_config, "built_in", False))
+        command = (
+            self._resolve_stdio_value(server_config.command) if built_in
+            else resolve_trusted_stdio_command(server_config.command)
+        )
+        environment = self._stdio_environment(built_in=built_in)
+        environment.update(
+            {
+                key: self._resolve_stdio_value(value)
+                for key, value in server_config.env.items()
+                if built_in or not is_reserved_workspace_environment_name(key)
+            }
+        )
+        if built_in and server_config.name == "os":
+            from cli_agent.platform.vision_analysis import (
+                VISION_CONFIG_ENV, legacy_vision_model_from_environment,
+            )
+            if getattr(self, "_vision_explicit", False):
+                vision = getattr(self, "_vision_model_config", None)
+                environment[VISION_CONFIG_ENV] = "null"
+            else:
+                vision = legacy_vision_model_from_environment(self.network)
+            if vision is not None:
+                self._prepare_vision_environment(stack, environment, vision)
+        if not built_in:
+            environment[WORKSPACE_ACCESS_ENV] = self.workspace_access
+            environment.pop(WORKSPACE_DIRECTORY_ENV, None)
+            if self.workspace_access in {"read", "write"}:
+                environment[WORKSPACE_DIRECTORY_ENV] = str(
+                    self.workspace_directory
+                )
+        literal_args = list(getattr(server_config, "literal_args", ()))
+        if built_in and server_config.name in {"os", "data"}:
+            # Keep checkpoint lists off the Windows process command line.
+            # The manifest lives in a private temporary directory outside
+            # the workspace and is removed when the MCP session closes.
+            paths = {"protected_paths": [], "mutation_protected_paths": [], "allowed_paths": []}
+            filtered_args = []
+            index = 0
+            while index < len(literal_args):
+                argument = literal_args[index]
+                if argument in {"--protected-path", "--mutation-protected-path"}:
+                    if index + 1 >= len(literal_args):
+                        raise ValueError("Missing value for protected MCP path.")
+                    key = (
+                        "protected_paths" if argument == "--protected-path"
+                        else "mutation_protected_paths"
+                    )
+                    paths[key].append(literal_args[index + 1])
+                    index += 2
+                else:
+                    filtered_args.append(argument)
+                    index += 1
+            literal_args = filtered_args
+            if server_config.name == "data" and hasattr(self, "_result_artifacts"):
+                paths["allowed_paths"].append({
+                    "path": str(self._result_artifacts.session_directory),
+                    "access": "write" if self.workspace_access == "write" else "read",
+                })
+            if any(paths.values()):
+                temp_directory = stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix="cli-agent-mcp-policy-")
+                )
+                manifest_path = Path(temp_directory) / "paths.json"
+                write_path_policy(manifest_path, paths)
+                literal_args.extend(("--path-policy-file", str(manifest_path)))
+        parameters = StdioServerParameters(
+            command=command,
+            args=[
+                self._resolve_stdio_value(value)
+                for value in server_config.args
+            ] + literal_args,
+            env=environment,
+        )
+        read_stream, write_stream = await stack.enter_async_context(
+            stdio_client(parameters, errlog=_stdio_error_stream(stack))
+        )
+        return read_stream, write_stream
+
+    async def _open_http_streams(self, stack: AsyncExitStack, server_config: ServerConfig):
+        if server_config.url is None:
+            raise ValueError(f"HTTP-MCP-Server {server_config.name!r} ohne URL.")
+        server_url = validate_http_url(
+            self._resolve_http_value(server_config.url),
+            allowed_hosts=self.network.mcp_allowed_hosts,
+            purpose="MCP-Server",
+        )
+        headers = self._http_headers(server_config)
+        # Restrict every request (including SDK SSE resumption and
+        # redirect handling) to the exact approved endpoint.
+        origin = httpx.URL(server_url)
+
+        async def check_endpoint(request: httpx.Request) -> None:
+            target = request.url
+            if (target.scheme, target.host, target.port, target.raw_path) != (
+                origin.scheme, origin.host, origin.port, origin.raw_path
+            ):
+                raise ValueError("MCP request attempted to leave the configured endpoint.")
+
+        http_client = await stack.enter_async_context(
+            httpx.AsyncClient(
+                headers=headers,
+                follow_redirects=False,
+                # The MCP SDK follows same-origin redirects itself unless
+                # its redirect budget is explicitly zero (including POST).
+                max_redirects=0,
+                trust_env=False,
+                verify=create_tls_context(server_url, self.network.tls_trust),
+                event_hooks={"request": [check_endpoint]},
+            )
+        )
+        connection = await stack.enter_async_context(
+            streamable_http_client(server_url, http_client=http_client)
+        )
+        read_stream, write_stream, _ = connection
+        return read_stream, write_stream
+
     async def _connect_server(self, stack: AsyncExitStack, server_config: ServerConfig) -> tuple[EffectToolSession, str | None]:
         if server_config.transport == "knowledge_builtin":
-            # The closed factory is the only allowed implementation. The
-            # project supplies data/embedding settings, never executable code.
-            if (not isinstance(server_config, McpServerConfig) or not server_config.built_in
-                    or server_config.command or server_config.args or server_config.literal_args
-                    or server_config.env or server_config.url or server_config.headers):
-                raise PermissionError("Untrusted built-in Knowledge MCP configuration.")
-            from cli_agent.context.knowledge_mcp import open_source, connect_local_source
-            server, close = open_source(
-                server_config, config_file=self._knowledge_config_file,
-                workspace=self.workspace_directory, network=self.network,
-                credential_rules=self._model_credential_rules,
-            )
-            stack.callback(close)
-            session = await await_mcp_operation(
-                stack.enter_async_context(connect_local_source(server)),
-                timeout_seconds=MCP_INITIALIZE_TIMEOUT_SECONDS,
-                operation=f"MCP-Server {server_config.name!r}: initialize",
-            )
-            return session, server.instructions
+            return await self._connect_builtin_knowledge(stack, server_config)
         if server_config.transport == "native":
-            # Never accept a project-selected in-process implementation.
-            if (not isinstance(server_config, McpServerConfig)
-                    or not server_config.built_in or server_config.name != "data"
-                    or server_config.config != {"allow_write_files": False}
-                    or server_config.command or server_config.args or server_config.literal_args
-                    or server_config.env or server_config.url or server_config.headers):
-                raise PermissionError("Untrusted native tool configuration.")
-            from cli_agent.data.data_mcp_server import _server_instructions
-            from cli_agent.native.local_calculator import NativeCalculatorSession
-
-            local = NativeCalculatorSession()
-            stack.callback(local.close)
-            return local, _server_instructions("none")
+            return await self._connect_native_data(stack, server_config)
         install_managed_mcp_diagnostics()
         if server_config.transport == "stdio":
-            if server_config.command is None: raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
-            built_in = bool(getattr(server_config, "built_in", False))
-            command = (
-                self._resolve_stdio_value(server_config.command) if built_in
-                else resolve_trusted_stdio_command(server_config.command)
-            )
-            environment = self._stdio_environment(built_in=built_in)
-            environment.update(
-                {
-                    key: self._resolve_stdio_value(value)
-                    for key, value in server_config.env.items()
-                    if built_in or not is_reserved_workspace_environment_name(key)
-                }
-            )
-            if built_in and server_config.name == "os":
-                from cli_agent.platform.vision_analysis import (
-                    VISION_CONFIG_ENV, legacy_vision_model_from_environment,
-                )
-                if getattr(self, "_vision_explicit", False):
-                    vision = getattr(self, "_vision_model_config", None)
-                    environment[VISION_CONFIG_ENV] = "null"
-                else:
-                    vision = legacy_vision_model_from_environment(self.network)
-                if vision is not None:
-                    self._prepare_vision_environment(stack, environment, vision)
-            if not built_in:
-                environment[WORKSPACE_ACCESS_ENV] = self.workspace_access
-                environment.pop(WORKSPACE_DIRECTORY_ENV, None)
-                if self.workspace_access in {"read", "write"}:
-                    environment[WORKSPACE_DIRECTORY_ENV] = str(
-                        self.workspace_directory
-                    )
-            literal_args = list(getattr(server_config, "literal_args", ()))
-            if built_in and server_config.name in {"os", "data"}:
-                # Keep checkpoint lists off the Windows process command line.
-                # The manifest lives in a private temporary directory outside
-                # the workspace and is removed when the MCP session closes.
-                paths = {"protected_paths": [], "mutation_protected_paths": [], "allowed_paths": []}
-                filtered_args = []
-                index = 0
-                while index < len(literal_args):
-                    argument = literal_args[index]
-                    if argument in {"--protected-path", "--mutation-protected-path"}:
-                        if index + 1 >= len(literal_args):
-                            raise ValueError("Missing value for protected MCP path.")
-                        key = (
-                            "protected_paths" if argument == "--protected-path"
-                            else "mutation_protected_paths"
-                        )
-                        paths[key].append(literal_args[index + 1])
-                        index += 2
-                    else:
-                        filtered_args.append(argument)
-                        index += 1
-                literal_args = filtered_args
-                if server_config.name == "data" and hasattr(self, "_result_artifacts"):
-                    paths["allowed_paths"].append({
-                        "path": str(self._result_artifacts.session_directory),
-                        "access": "write" if self.workspace_access == "write" else "read",
-                    })
-                if any(paths.values()):
-                    temp_directory = stack.enter_context(
-                        tempfile.TemporaryDirectory(prefix="cli-agent-mcp-policy-")
-                    )
-                    manifest_path = Path(temp_directory) / "paths.json"
-                    write_path_policy(manifest_path, paths)
-                    literal_args.extend(("--path-policy-file", str(manifest_path)))
-            parameters = StdioServerParameters(
-                command=command,
-                args=[
-                    self._resolve_stdio_value(value)
-                    for value in server_config.args
-                ] + literal_args,
-                env=environment,
-            )
-            read_stream, write_stream = await stack.enter_async_context(
-                stdio_client(parameters, errlog=_stdio_error_stream(stack))
-            )
+            read_stream, write_stream = await self._open_stdio_streams(stack, server_config)
         elif server_config.transport == "streamable_http":
-            if server_config.url is None: raise ValueError(f"HTTP-MCP-Server {server_config.name!r} ohne URL.")
-            server_url = validate_http_url(
-                self._resolve_http_value(server_config.url),
-                allowed_hosts=self.network.mcp_allowed_hosts,
-                purpose="MCP-Server",
-            )
-            headers = self._http_headers(server_config)
-            # Restrict every request (including SDK SSE resumption and
-            # redirect handling) to the exact approved endpoint.
-            origin = httpx.URL(server_url)
-
-            async def check_endpoint(request: httpx.Request) -> None:
-                target = request.url
-                if (target.scheme, target.host, target.port, target.raw_path) != (
-                    origin.scheme, origin.host, origin.port, origin.raw_path
-                ):
-                    raise ValueError("MCP request attempted to leave the configured endpoint.")
-
-            http_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    headers=headers,
-                    follow_redirects=False,
-                    # The MCP SDK follows same-origin redirects itself unless
-                    # its redirect budget is explicitly zero (including POST).
-                    max_redirects=0,
-                    trust_env=False,
-                    verify=create_tls_context(server_url, self.network.tls_trust),
-                    event_hooks={"request": [check_endpoint]},
-                )
-            )
-            connection = await stack.enter_async_context(streamable_http_client(server_url, http_client=http_client)); read_stream, write_stream, _ = connection
-        else: raise ValueError(f"Unsupported MCP transport: {server_config.transport!r}")
+            read_stream, write_stream = await self._open_http_streams(stack, server_config)
+        else:
+            raise ValueError(f"Unsupported MCP transport: {server_config.transport!r}")
         # Built-ins are also native MCPToolsets. Retain the protected worker
         # transport and raw protocol result for the product effect broker.
         from cli_agent.native.mcp import create_native_mcp, NativeMCPSession
@@ -618,9 +656,11 @@ class McpLifecycleMixin:
         if self._exit_stack is None:
             self._result_artifacts.cleanup()
             return
-        stack = self._exit_stack; self._exit_stack = None
+        stack = self._exit_stack
+        self._exit_stack = None
         try:
-            self._sessions.clear(); self._server_stacks.clear(); self._server_configs.clear(); self._tool_routes.clear(); self._server_tools.clear(); self._server_instructions.clear(); self._server_untrusted_instructions.clear(); self._active_servers.clear(); self.history.clear()
+            self._clear_mcp_state()
+            self.history.clear()
             await stack.aclose()
         finally:
             self._result_artifacts.cleanup()
