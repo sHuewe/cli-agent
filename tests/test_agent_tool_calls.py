@@ -644,3 +644,26 @@ async def test_named_knowledge_does_not_compress_authoritative_source_text():
     assert json.loads(projection.visible)["content"] == "Original retrieval text"
     assert not projection.compressed
     assert not agent.compressions
+
+
+def test_route_replaced_during_schema_validation_never_requests_approval(monkeypatch):
+    agent = ToolAgent()
+    session, replacement = FakeSession(), FakeSession()
+    config = McpServerConfig(name="external", command="unused")
+    name = "external__run"
+    routes = {name: (session, "run", config)}
+    agent._tool_routes = dict(routes)
+    agent._active_servers = {"external"}
+
+    async def validate(**_kwargs):
+        agent._tool_routes[name] = (replacement, "run", config)
+        return None
+
+    monkeypatch.setattr(agent_tool_calls_module, "validate_mcp_tool_arguments_async", validate)
+    _, messages, _ = _run(
+        agent=agent, routes=routes, enabled={"external"},
+        tool_calls=[_tool_call(name, {})],
+    )
+    assert agent.approvals == []
+    assert not session.calls and not replacement.calls
+    assert "no longer authorized" in messages[-1]["content"]
