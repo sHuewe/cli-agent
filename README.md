@@ -60,7 +60,7 @@ Supported CPython: 3.11–3.14 on Windows x86-64 and Linux x86-64/ARM64. The def
 - [User configuration](docs/configuration/user.md): runtime, model, tools and optional features.
 - [Project configuration](docs/configuration/project.md): workspace-specific overrides; cannot expand admin grants.
 
-Managed CLI/API/Flow entry points enforce machine policy. SDK applications have a separate host-application trust model. Retrieved material and external MCP results are untrusted data. The optional Chroma `rag` extra is outside the core security baseline pending separate assessment; SQLite/OKF does not need it. See [security and deployment](docs/security/README.md) and [dependency audit policy](docs/architecture/ci-release.md#dependency-vulnerability-assessment).
+Managed CLI/API/Flow entry points enforce machine policy. SDK applications have a separate host-application trust model. Retrieved material and external MCP results are untrusted data. The optional `rag` (ChromaDB) and `lance` (LanceDB) extras are outside the core security baseline and require separate assessment; OKF does not need either. See [security and deployment](docs/security/README.md) and [dependency audit policy](docs/architecture/ci-release.md#dependency-vulnerability-assessment).
 
 English is canonical. Existing detailed guides and historical [German README](README.de.md) remain available; historical security reviews remain unchanged.
 

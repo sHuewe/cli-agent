@@ -262,14 +262,14 @@ It is **not equivalent** to an approved enterprise deployment. Managed rollout a
 
 See [company-deployment-checklist.md](company-deployment-checklist.md) for operating approvals and [security.md](security.md) for agent security boundaries.
 
-## Core security baseline and optional Chroma integration
+## Core security baseline and optional vector integrations
 
-The v1.1 core security baseline covers the base package and the separately
-scanned `web` and `telemetry` reference profiles. The `rag` extra installs
-ChromaDB and its own dependency tree and is outside this baseline. It has
-unresolved dependency vulnerability findings and requires separate assessment
-before deployment. Do not install `rag` or use `backend = "chroma"` in a
-core-only approved deployment. Verify the actual installed inventory;
-configuration alone is not evidence that an optional dependency is absent.
-SQLite/OKF retrieval remains available without the extra. No SDK or backend
-compatibility changes are made by this scope decision.
+The core security baseline covers the base package and the separately
+scanned `web` and `telemetry` reference profiles. The `rag` (ChromaDB) and
+`lance` (LanceDB) extras install their own dependency trees and are outside
+this baseline. Each has a separate advisory dependency audit; Chroma has
+unresolved findings and a successful optional scan is not approval for
+deployment. Do not install either extra or configure the corresponding
+Knowledge MCP in a core-only approved deployment. Verify the actual
+installed inventory; configuration alone is not evidence of dependency
+absence. OKF retrieval remains available without either extra.

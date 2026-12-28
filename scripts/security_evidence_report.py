@@ -259,7 +259,7 @@ def render(report: dict) -> str:
         f"- Linux test and image evidence: {json.dumps(report['summaries']['sandbox_integration'])}",
         "", "## Scope and limitations", "",
         "- CI results for this revision, not an independent penetration test or deployment approval.",
-        "- Core/web/telemetry locked profiles on Windows and Linux for Python 3.11–3.14; actual deployment inventories still require comparison. Optional Chroma RAG is assessed in a separate advisory workflow; its findings are not waived.",
+        "- Core/web/telemetry locked profiles on Windows and Linux for Python 3.11–3.14; actual deployment inventories still require comparison. Optional ChromaDB and LanceDB extras are assessed independently in a separate advisory workflow; their findings are not waived.",
         "- Security tests simulate hostile model/tool behavior; they do not prove semantic immunity to prompt injection.",
         "- Secret scanning is detector-based, not proof of absence of credentials.",
         "- Actual Docker tests cover the recorded Linux image, not Windows/WSL Docker or a deployed remote sandbox executor.",

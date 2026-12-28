@@ -61,17 +61,31 @@ def validate_report(inventory: Any, report: Any, status: int) -> dict[str, int]:
     return findings
 
 
+OPTIONAL_PROFILES = {"rag": "chromadb", "lance": "lancedb"}
+
+
+def validate_optional_inventory(inventory: Any, profile: str) -> None:
+    """Reject a complete scan of the wrong environment (e.g. omitted extra)."""
+    if OPTIONAL_PROFILES[profile] not in {_package_key(item)[0] for item in inventory}:
+        raise ValueError(f"Expected dependency {OPTIONAL_PROFILES[profile]!r} is missing from profile {profile!r}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inventory", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("status", type=int)
     parser.add_argument("--require-clean", action="store_true")
+    parser.add_argument("--profile", choices=OPTIONAL_PROFILES)
     args = parser.parse_args()
+    if args.require_clean == (args.profile is not None):
+        parser.error("Choose --require-clean for a gated audit or --profile for an optional audit.")
     try:
         inventory = json.loads(args.inventory.read_text(encoding="utf-8-sig"))
         report = json.loads(args.report.read_text(encoding="utf-8-sig"))
         findings = validate_report(inventory, report, args.status)
+        if args.profile is not None:
+            validate_optional_inventory(inventory, args.profile)
         if args.require_clean and findings:
             raise ValueError("Required dependency audit has unresolved findings")
     except (OSError, ValueError) as exc:
@@ -79,13 +93,14 @@ def main() -> None:
     if args.require_clean:
         print(f"Required dependency audit: complete clean scan of {len(inventory)} packages.")
         return
+    label = f"Optional RAG audit ({args.profile})"
     total = sum(findings.values())
     if total:
-        print(f"::warning title=Optional Chroma RAG audit::{total} findings in {len(findings)} packages. Outside core baseline; not approved or waived.")
+        print(f"::warning title={label}::{total} findings in {len(findings)} packages. Outside core baseline; not approved or waived.")
     else:
-        print("Optional Chroma RAG audit: no known vulnerabilities reported.")
+        print(f"{label}: no known vulnerabilities reported.")
     lines = [
-        "## Optional Chroma RAG dependency audit",
+        f"## {label}",
         f"Complete scan: {len(inventory)} packages, {total} findings.",
         "",
         "**Advisory only. This integration is outside the core security baseline.**",

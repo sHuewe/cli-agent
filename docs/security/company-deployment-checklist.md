@@ -68,7 +68,7 @@ Source code alone cannot satisfy the following requirements. They must be review
 ## Review and sign-off
 
 - [x] The automated pytest suite runs in GitHub Actions on Windows and Ubuntu using Python 3.11 and dependencies pinned by `uv.lock`.
-- [ ] Verify the approved core deployment does not install `rag` or its ChromaDB dependency tree, and does not select `backend = "chroma"`. The optional integration requires separate security assessment and explicit approval; SQLite/OKF works without it.
+- [ ] Verify the approved core deployment does not install `rag` or `lance` or their backend dependency trees, and does not configure ChromaDB or LanceDB Knowledge sources. Each optional integration requires separate security assessment and explicit approval; OKF works without either.
 - [ ] Review the final revision's [dependency audit reports](../architecture/ci-release.md#dependency-vulnerability-assessment), resolve findings affecting the approved profile, record excluded optional integrations and assess deployment-specific dependencies outside the reference profiles. Locking improves reproducibility but does not replace vulnerability assessment.
 - [ ] Ruff and `compileall` checks pass for the final approved revision where required.
 - [x] Hardening and regression tests consider prompt injection/untrusted context, MCP exfiltration, external stdio servers, path/symlink access, invalid tool calls, oversized MCP results and lifecycle failures.
