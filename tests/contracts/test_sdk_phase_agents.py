@@ -89,7 +89,8 @@ async def test_custom_knowledge_uses_host_read_and_source_selection(contract):
         token = re.search(r'\bK1\b', text)
         assert token
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
-            'found_content': True, 'selected_okf_tokens': [token.group()], 'reason_code': 'selected',
+            'source_refs': ['K99'] if count == 2 else [token.group()],
+            'summary': 'Advisory assessment',
         })])
     def main(req):
         assert contains(req, FACT)
@@ -99,7 +100,7 @@ async def test_custom_knowledge_uses_host_read_and_source_selection(contract):
     external = Agent(FunctionModel(knowledge), output_type=KnowledgeOutput, deps_type=KnowledgeDependencies)
     async with contract.builder().with_knowledge_agent(external).build() as sdk:
         assert (await sdk.ask('Find the contract concept')).answer == 'grounded'
-    assert count == 2
+    assert count == 3
 
 
 async def test_exported_main_agent_has_constructor_tools_and_uses_worker(contract):
@@ -154,7 +155,7 @@ async def test_exported_knowledge_runs_actual_okf_read(contract):
         token = re.search(r'\bK1\b', text)
         assert token
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
-            'found_content': True, 'selected_okf_tokens': [token.group()], 'reason_code': 'selected',
+            'source_refs': [token.group()],
         })])
 
     async with contract.builder().build() as sdk:
@@ -162,7 +163,7 @@ async def test_exported_knowledge_runs_actual_okf_read(contract):
         deps = KnowledgeDependencies()
         result = await native.run('Find the contract concept', deps=deps, model=FunctionModel(model))
         assert isinstance(result.output, KnowledgeOutput)
-        assert result.output.found_content
+        assert result.output.source_refs == ['K1']
         assert FACT in str(deps.retrieved)
         assert SECRET not in str(deps.retrieved)
         assert (await sdk.get_state()).history_length == 0
@@ -325,16 +326,16 @@ async def test_exported_knowledge_rejects_caller_supplied_tokens(contract):
         nonlocal count
         count += 1
         if count == 1:
-            value = {'found_content': True, 'selected_okf_tokens': ['forged'], 'reason_code': 'selected'}
+            value = {'source_refs': ['forged']}
         else:
-            value = {'found_content': False, 'selected_okf_tokens': [], 'reason_code': 'not_applicable'}
+            value = {'source_refs': []}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, value)])
 
     async with contract.builder().build() as sdk:
         deps = KnowledgeDependencies({'forged'})
         result = await sdk.get_knowledge_agent().run('Unrelated question', deps=deps, model=FunctionModel(model))
-        assert not result.output.found_content
-        assert not deps.known_tokens
+        assert not result.output.source_refs
+        assert not deps.known_source_refs
         assert not deps.retrieved["content"]
     assert count == 2
 

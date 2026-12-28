@@ -36,7 +36,7 @@ def test_invalid_contracts():
         PlanningOutput.model_validate({'plan': {'goal': 'goal', 'steps': [
             {'id': 'a', 'description': 'A', 'status': 'completed'}]}})
     with pytest.raises(ValidationError):
-        KnowledgeOutput(found_content=True, selected_okf_tokens=[])
+        KnowledgeOutput(source_refs=[], coverage="complete")
     with pytest.raises(ValidationError):
         EvidenceValidationOutput(status='supported', reason=' ')
     with pytest.raises(ValidationError):
@@ -59,10 +59,10 @@ async def test_detached_knowledge_output_validator_retries_in_graph():
     responses = iter(['invented', 'valid'])
     def respond(messages, info):
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
-            'found_content': True, 'selected_okf_tokens': [next(responses)], 'reason_code': 'selected',
+            'source_refs': [next(responses)],
         })])
     result = await knowledge.run('research', model=FunctionModel(respond), deps=KnowledgeDependencies({'valid'}))
-    assert result.output.selected_okf_tokens == ['valid']
+    assert result.output.source_refs == ['valid']
     assert result.usage.requests == 2
 
 

@@ -179,7 +179,7 @@ class SessionPhaseCapability(AbstractCapability):
             raise RuntimeError("Cannot run a session-bound native agent on its own SDK worker.")
         if isinstance(ctx.deps, KnowledgeDependencies) and self.phase == "knowledge":
             ctx.deps.retrieved.clear()
-            ctx.deps.known_tokens.clear()
+            ctx.deps.known_source_refs.clear()
         elif isinstance(ctx.deps, SubAgentDependencies) and self.phase == "sub":
             ctx.deps.new_evidence_ids.clear()
             ctx.deps.evidences.clear()
@@ -199,11 +199,14 @@ class SessionPhaseCapability(AbstractCapability):
             await lease.call("finish", result.output)
             payload = await lease.task
             # Source data is returned only after host selection/assembly,
-            # never from a model-supplied token mapping.
+            # never from a model-supplied source mapping.
             if isinstance(ctx.deps, KnowledgeDependencies) and self.phase == "knowledge":
                 if payload is not None:
-                    ctx.deps.retrieved.update(json.loads(payload))
-                ctx.deps.known_tokens.update(result.output.selected_okf_tokens)
+                    retrieved = json.loads(payload)
+                    ctx.deps.retrieved.update(retrieved)
+                    ctx.deps.known_source_refs.update(
+                        record["source_ref"] for record in retrieved["content"]
+                    )
             elif isinstance(ctx.deps, SubAgentDependencies) and self.phase == "sub":
                 ctx.deps.new_evidence_ids.update(payload["evidence_ids"])
                 ctx.deps.evidences.update(payload["evidences"])

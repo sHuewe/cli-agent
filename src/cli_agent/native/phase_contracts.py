@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cli_agent.evidence.validation import EvidenceValidationOutput as EvidenceValidationOutput
 
@@ -42,29 +42,29 @@ class OpenQuestion(_Contract):
     reason: str = Field(min_length=1, max_length=400)
     priority: Literal['high', 'medium', 'low']
 
+    @field_validator('question', 'reason')
+    @classmethod
+    def nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError('Open questions require a nonempty question and reason.')
+        return value
+
 
 class KnowledgeOutput(_Contract):
-    found_content: bool
-    # Historical wire name: these opaque host-issued tokens are used for both
-    # OKF and Chroma, NOT repository paths or externally invented source IDs.
-    selected_okf_tokens: list[str]
-    warnings: list[str] = Field(default_factory=list)
-    reason_code: Literal['selected', 'not_found', 'not_applicable'] = 'selected'
+    """Backend-independent selection; only the host assembles source content."""
+
+    source_refs: list[str] = Field(max_length=200)
+    summary: str = Field(default="", max_length=4000)
     coverage: Literal['complete', 'partial', 'unknown'] = 'unknown'
-    covered_aspects: list[str] = Field(default_factory=list)
-    open_questions: list[OpenQuestion] = Field(default_factory=list)
-    reason: str | None = None
+    open_questions: list[OpenQuestion] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode='after')
     def check_selection(self):
-        from cli_agent.context.agent_knowledge import _validate_coverage
-        if self.found_content != bool(self.selected_okf_tokens):
-            raise ValueError('A positive selection requires tokens; a negative selection must not select tokens.')
-        if self.found_content != (self.reason_code == 'selected'):
-            raise ValueError('Selection and reason_code disagree.')
-        error = _validate_coverage(self.model_dump(exclude_none=True))
-        if error:
-            raise ValueError(error)
+        if len(set(self.source_refs)) != len(self.source_refs):
+            raise ValueError('Select unique source_refs.')
+        # Retain the former SDK's stricter advisory consistency checks.
+        if self.coverage == 'complete' and (not self.source_refs or self.open_questions):
+            raise ValueError('Complete coverage requires selected sources and no open questions.')
         return self
 
 
@@ -89,8 +89,8 @@ class PlanningDependencies:
 
 @dataclass(frozen=True)
 class KnowledgeDependencies:
-    """A run-owned registry view; values are host-issued, read source tokens."""
-    known_tokens: set[str] = field(default_factory=set)
+    """A run-owned registry view; values are host-issued source references."""
+    known_source_refs: set[str] = field(default_factory=set)
     # Session-bound retrieval fills the host-assembled payload after success.
     retrieved: dict = field(default_factory=dict)
 

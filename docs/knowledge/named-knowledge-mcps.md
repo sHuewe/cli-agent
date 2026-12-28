@@ -119,5 +119,8 @@ The old `required`, `best_effort`, `structured_selection` and OKF
 compression options no longer control retrieval. Selected sources must
 initialize successfully. The runtime has no special SQLite hybrid retrieval
 path; existing standalone indexing and RAG CLI/SDK remain available.
-The SDK's historical KnowledgeOutput selection field is temporarily
-accepted for source references, not repository tokens.
+The public SDK `KnowledgeOutput` now uses the same `source_refs`, `summary`,
+`coverage` and `open_questions` fields as managed Knowledge. The host checks
+unique, actually delivered source references and computes the retrieval
+payload. The historical SDK output shape is rejected; see the
+[Knowledge SDK migration](../configuration/v1.2.0-migration-guide.md#knowledge-sdk-contract).
