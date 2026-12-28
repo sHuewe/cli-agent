@@ -37,15 +37,16 @@ class ProjectedModel(Model):
         # definitions. Evidence projection is provided by its capability.
         native_names = getattr(self.phase, "native_evidence_names", frozenset())
         definitions = [t for t in model_request_parameters.function_tools if t.name in self.phase.offered_names]
-        output_tools = model_request_parameters.output_tools if self.structured else []
+        projected = messages if native_names else None
         if self.structured:
+            output_tools = model_request_parameters.output_tools
             if [t.name for t in output_tools] != [OUTPUT_NAME] or OUTPUT_NAME in self.phase.offered_names:
                 raise RuntimeError("Managed output must be separate from the effect catalog.")
             # The output retry hook runs after toolset discovery.
             if getattr(self.phase, "output_only", False):
                 definitions = []
-        return await self.phase.request(definitions, projected=messages if native_names else None,
-                                        output_tools=output_tools)
+            return await self.phase.request(definitions, projected=projected, output_tools=output_tools)
+        return await self.phase.request(definitions, projected=projected)
 
 
 async def run_managed_graph(phase, *, prompt, request_limit, retries, validate, capabilities=()):

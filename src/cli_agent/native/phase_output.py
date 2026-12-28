@@ -5,7 +5,7 @@ import copy
 from dataclasses import replace
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, SystemPromptPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, SystemPromptPart, TextPart, ToolCallPart, ToolReturnPart
 
 from cli_agent.runtime.product_phase import _assign_tool_call_ids
 
@@ -36,6 +36,12 @@ def output_instructions(messages, output_tools):
     return [ModelRequest(parts=[SystemPromptPart(instruction)]), *messages]
 
 
+def _output_error(call_id, feedback):
+    # Synthetic validation feedback is never a successful backend result.
+    return {"role": "tool", "tool_call_id": call_id, "content": feedback,
+            "_meta": {"native_tool_outcome": "failed"}}
+
+
 def route_output(phase, response, message, output_tools):
     """Keep the output processor outside the effect admission/dispatch path.
 
@@ -53,8 +59,6 @@ def route_output(phase, response, message, output_tools):
         if outputs:
             message["tool_calls"] = effects
         return None
-    if len(outputs) > 1:
-        raise ValueError("A phase must return exactly one output tool call.")
     if not outputs:
         phase._output_feedback = (None, None)
         return None
@@ -62,6 +66,16 @@ def route_output(phase, response, message, output_tools):
     reserved = set(getattr(phase, "reserved_tool_call_ids", ())) | set(getattr(evidence, "tool_results", {}))
     _assign_tool_call_ids(message, phase.messages, reserved_ids=reserved)
     phase.messages.append(message)
+    if len(outputs) > 1:
+        # None of the ambiguous candidates may reach output validation or
+        # effect admission. Close each raw call in the canonical transcript
+        # with failed feedback, then let the native structured-output graph
+        # reject a text response and spend its existing output retry budget.
+        feedback = "Multiple final_result calls were rejected. Return exactly one final_result call."
+        phase.messages.extend(_output_error(call["id"], feedback) for call in outputs)
+        phase._output_feedback = (None, None)
+        return ModelResponse(parts=[TextPart(feedback)], model_name=response.model_name,
+                             usage=response.usage)
     call = outputs[0]
     phase._output_feedback = (call["function"]["name"], call["id"])
     return ModelResponse(parts=[ToolCallPart(call["function"]["name"],
@@ -104,8 +118,7 @@ class PhaseOutputFeedback(AbstractCapability):
         if name is None:
             self.phase.messages.append({"role": "user", "content": feedback})
         else:
-            self.phase.messages.append({"role": "tool", "tool_call_id": call_id, "content": feedback,
-                                        "_meta": {"native_tool_outcome": "failed"}})
+            self.phase.messages.append(_output_error(call_id, feedback))
         if self.phase.phase == "planning":
             # Preserve the preparation phase's output-only repair policy.
             self.phase.output_only = True

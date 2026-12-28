@@ -16,6 +16,7 @@ ADD = "agent__add_evidence"
 @pytest.mark.parametrize("invalid", [
     '{"plan":null}',  # valid JSON as text is not a native output
     calls(call(FINAL, '{"plan":')),  # malformed raw arguments must not become {}
+    calls(call(FINAL, {"plan": None}), call(FINAL, {"plan": None})),  # ambiguous valid outputs
     calls(call(FINAL, {"plan": {"goal": "invalid", "steps": [
         {"id": "step_1", "description": "Already done", "status": "completed"},
     ]}})),
@@ -44,9 +45,11 @@ async def test_planning_native_output_retry_cannot_reopen_tools(contract, invali
         assert offered(req) == {FINAL}
         assert contains(req, "satisfying the phase contract")
         if isinstance(invalid, dict):
-            previous_call = invalid["tool_calls"][0]["id"]
-            assert any(m["role"] == "tool" and m["tool_call_id"] == previous_call
-                       for m in req["messages"])
+            previous_calls = {c["id"] for c in invalid["tool_calls"]}
+            returns = {m["tool_call_id"]: m["content"] for m in req["messages"] if m["role"] == "tool"}
+            assert previous_calls <= returns.keys()
+            if len(previous_calls) > 1:
+                assert all("Multiple final_result calls were rejected" in returns[i] for i in previous_calls)
         return calls(call(FINAL, {"plan": None}))
 
     def main(req):
@@ -127,4 +130,102 @@ async def test_sub_output_cannot_mint_evidence_or_reuse_inherited_ids(contract):
         result = await agent.ask(statement)
         assert result.answer == "done"
         assert FINAL not in {t.name for t in await agent.list_tools()}
+    assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)
+
+
+async def test_multiple_planning_outputs_exhaust_the_existing_repair_budget(contract):
+    contract.project(agent_options="planning_enabled = true")
+
+    def ambiguous(req):
+        assert offered(req) == {FINAL}
+        return calls(call(FINAL, {"plan": None}), call(FINAL, {"plan": None}))
+
+    def main(req):
+        assert FINAL not in offered(req)
+        return "continued without a plan"
+
+    contract.provider.script(ambiguous, ambiguous, main)
+    async with contract.builder(workspace_access="write").build() as agent:
+        result = await agent.ask("Prepare only")
+    assert result.answer == "continued without a plan"
+    assert sum(e.type == "model_started" and e.phase == "planning" for e in result.events) == 2
+    assert not any(e.type == "tool_started" for e in result.events)
+
+
+async def test_knowledge_retries_multiple_outputs_without_repeating_retrieval(contract):
+    setup_sources(contract, selection='["docs"]')
+    selection = {"source_refs": ["K1"], "coverage": "complete"}
+
+    def retrieve(req):
+        return calls(call("docs__knowledge_read", {"path": "fact.md"}))
+
+    first, second = call(FINAL, selection), call(FINAL, {"source_refs": ["K99"]})
+
+    def ambiguous(req):
+        assert contains(req, "K1")
+        return calls(first, second)
+
+    def repair(req):
+        returns = {m["tool_call_id"]: m["content"] for m in req["messages"] if m["role"] == "tool"}
+        for output in (first, second):
+            assert "Multiple final_result calls were rejected" in returns[output["id"]]
+        assert contains(req, "K1")
+        return calls(call(FINAL, selection))
+
+    def main(req):
+        assert contains(req, "NAMED-OKF-FACT-152")
+        assert FINAL not in offered(req)
+        return "done"
+
+    contract.provider.script(retrieve, ambiguous, repair, main)
+    async with contract.builder().with_knowledge_trace(include_content=True).build() as agent:
+        result = await agent.ask("Read the fact")
+    assert result.answer == "done"
+    assert sum(e.type == "tool_started" and e.tool == "docs__knowledge_read" for e in result.events) == 1
+    assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)
+
+
+async def test_sub_retries_multiple_outputs_without_repeating_evidence_effect(contract):
+    statement = "User supplied the observation"
+    summary = "New child finding"
+    result_output = {"status": "completed", "summary": summary, "evidence_ids": ["child"],
+                     "confidence": "high", "uncertainties": []}
+
+    def delegate(req):
+        assert START in offered(req)
+        return calls(call(START, {"task": "Check the user-provided observation", "skills": []}))
+
+    def save_evidence(req):
+        assert ADD in offered(req)
+        task = next(json.loads(m["content"]) for m in req["messages"]
+                    if m["role"] == "user" and isinstance(m.get("content"), str)
+                    and '"user_message_sources"' in m["content"])
+        ref = task["user_message_sources"][0]["source_ref"]
+        return calls(call(ADD, {"id": "child", "type": "observation",
+                                "statement": summary, "source_refs": [ref]}))
+
+    first, second = call(FINAL, result_output), call(FINAL, result_output)
+
+    def ambiguous(req):
+        assert contains(req, summary)
+        return calls(first, second)
+
+    def repair(req):
+        returns = {m["tool_call_id"]: m["content"] for m in req["messages"] if m["role"] == "tool"}
+        for output in (first, second):
+            feedback = returns[output["id"]]
+            assert "Multiple final_result calls were rejected" in feedback
+            assert "Quelle S" not in feedback
+        return calls(call(FINAL, result_output))
+
+    def main(req):
+        assert contains(req, summary)
+        assert FINAL not in offered(req)
+        return "done"
+
+    contract.provider.script(delegate, save_evidence, ambiguous, repair, main)
+    async with contract.builder(workspace_access="write").build() as agent:
+        result = await agent.ask(statement)
+    assert result.answer == "done"
+    assert sum(e.type == "tool_started" and e.tool == ADD for e in result.events) == 1
     assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)

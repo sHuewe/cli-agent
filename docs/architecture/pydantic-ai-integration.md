@@ -148,6 +148,8 @@ contracts as native `ToolOutput` (`final_result`). This definition is sent as
 an output tool, not through `PolicyToolset` or effect admission. A mixed
 output/effect response cannot terminate the phase: only the effect calls
 continue through existing policy; the model must submit its result separately.
+Multiple output calls without effects are all rejected and consume the native
+output retry budget; no candidate is selected implicitly.
 Output calls and retry feedback are not executable tools, approval requests,
 effect-budget entries or Evidence sources. Native schema validation and retries
 complement the product's authoritative plan, issued Knowledge-reference and
