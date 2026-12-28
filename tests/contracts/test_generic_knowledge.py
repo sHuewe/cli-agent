@@ -22,7 +22,7 @@ mcp_servers = {selection}
 name = "docs"
 builtin = "okf"
 [mcp_servers.config]
-repository = {json.dumps(str(repository))}
+repository = "docs"
 """)
 
 

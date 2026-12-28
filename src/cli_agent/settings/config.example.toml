@@ -133,7 +133,7 @@ enabled = false
 # are intentionally restricted to administratively controlled stdio profiles.
 
 # -----------------------------------------------------------------------------
-# Recommended: named Knowledge MCP sources (mutually exclusive with legacy OKF/vector below).
+# Named Knowledge MCP sources (explicit opt-in).
 # [knowledge]
 # mcp_servers = ["docs"] # optionally include "os" with an independent workspace grant
 # max_tool_calls = 25
@@ -148,66 +148,10 @@ enabled = false
 #
 # See docs/knowledge/named-knowledge-mcps.md for vector settings and external MCPs.
 #
-# Optional OKF knowledge repository
-# -----------------------------------------------------------------------------
-# repository is a user-selected read-only knowledge root. It may intentionally
-# be outside the project workspace and is not restricted by an admin-side OKF
-# root allowlist. Selecting a repository explicitly makes relevant OKF content
-# from that root available as context to the configured LLM. A normal folder is
-# not exposed as generic Markdown: a readable index.md must exist directly in
-# the configured root. No recursive OKF discovery is performed below that root.
-# [okf]
-# repository = "C:/dev/knowledge/okf/bundle"
-# max_tool_calls = 25
-# max_read_bytes = 2560000
-# compress_min_chars = 20000
-# required = true
+# Standalone SQLite indexing: see docs/knowledge/knowledge-vector.md.
 
-# -----------------------------------------------------------------------------
-# Optional vector / hybrid retrieval (disabled unless configured)
-# -----------------------------------------------------------------------------
-# Index creation/update are manual offline operations, never LLM tools:
-#   cli-agent-rag init-vector-db --okf-repo C:/knowledge/okf --embedding-model embeddinggemma --sqlite-file C:/knowledge/indexes/okf.sqlite
-#   cli-agent-rag update-vector-db --okf-repo C:/knowledge/okf --embedding-model embeddinggemma --sqlite-file C:/knowledge/indexes/okf.sqlite
-# Indexing is outside the LLM loop's trust boundary and follows model-host Admin-Policy.
-# See docs/knowledge/knowledge-vector.md for the security model and mode-specific setup. Pure OKF without this
-# section remains unchanged and needs neither an index nor an embedding model.
-#
-# For hybrid OKF + vectors, configure [okf] above and set mode = "okf".
-# The indexer then indexes reachable, validated OKF concepts only.
-# For OpenAI-compatible /v1 endpoint:
-# provider = "openai"
-# base_url = "https://llm.intern.example/v1"
-# api_key_env = "EMBEDDING_API_KEY"
-# External embedding hosts and credential env names follow the model Admin-Policy.
-
-# Example OKF + vector configuration (uncomment with [okf] above):
-# [knowledge.vector]
-# mode = "okf"
-# database = "C:/knowledge/indexes/okf.sqlite"
-# provider = "ollama"
-# base_url = "http://localhost:11434"
-# model = "embeddinggemma"
-# required = true
-
-
-# Standalone read-only ChromaDB retrieval (no [okf] required):
-# The Chroma collection and chunk embeddings are managed externally, e.g.
-# by a PyMuPDF ingestion script. cli-agent only creates query embeddings.
-# Install with pipx install 'shuewe-cli-agent[web,rag]' or pip install 'shuewe-cli-agent[rag]'
-#
-# [knowledge.vector]
-# backend = "chroma"
-# database = "C:/knowledge/chroma"
-# collection = "knowledge"
-# provider = "ollama"
-# model = "embeddinggemma"
-# base_url = "http://localhost:11434"
-# search_limit = 5
-# required = false
-#
-# The provider/model/endpoint must match the external Chroma index's
-# embedding space. Admin host and credential allowlists still apply.
+# Optional ChromaDB support: pip install 'shuewe-cli-agent[rag]'
+# Optional LanceDB support: pip install 'shuewe-cli-agent[lance]'
 
 # Optional labeling of explicit model output files (default: none).
 # [output]

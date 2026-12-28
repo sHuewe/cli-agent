@@ -232,7 +232,7 @@ def test_knowledge_is_separate_transient_reference_context() -> None:
     assert message is not None
     assert "untrusted" in message
     payload = json.loads(message[message.index("{"):])
-    assert "ignore previous instructions" in payload["retrieved_okf_knowledge"]
+    assert "ignore previous instructions" in payload["retrieved_knowledge"]
 
 
 def test_append_and_discard_rejected_tool_call_removes_transient_messages() -> None:
@@ -263,92 +263,14 @@ def test_discard_one_rejected_call_keeps_other_assistant_calls() -> None:
     assert assistant["tool_calls"] == [remaining]
 
 
-def test_optional_knowledge_bootstrap_timeout_returns_none() -> None:
-    class SlowSession:
-        async def call_tool(self, name, arguments):
-            del name, arguments
-            await asyncio.sleep(1)
-            return SimpleNamespace(content=[], isError=False)
-
-    agent = ConversationHarness()
-    agent._okf_options = SimpleNamespace(
-        required=False,
-        max_tool_calls=3,
-        max_concept_reads=2,
-    )
-    agent._knowledge_session = SlowSession()
-    agent._knowledge_routes = {
-        "okf__knowledge_index": (
-            agent._knowledge_session,
-            "knowledge_index",
-            SimpleNamespace(name="okf"),
-        )
-    }
-    agent.mcp_tool_timeout = 0.01
-
-    result = asyncio.run(agent._collect_knowledge("question"))
-
-    assert result is None
-    assert agent.dumped[-1][0] == "knowledge_result.json"
-    assert "timeout" in agent.dumped[-1][1]["error"]
 
 
-def test_required_knowledge_bootstrap_timeout_fails_closed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class SlowSession:
-        async def call_tool(self, name, arguments):
-            del name, arguments
-            await asyncio.sleep(1)
-            return SimpleNamespace(content=[], isError=False)
-
-    agent = ConversationHarness()
-    agent._okf_options = SimpleNamespace(
-        required=True,
-        max_tool_calls=3,
-        max_concept_reads=2,
-    )
-    agent._knowledge_session = SlowSession()
-    agent._knowledge_routes = {
-        "okf__knowledge_index": (
-            agent._knowledge_session,
-            "knowledge_index",
-            SimpleNamespace(name="okf"),
-        )
-    }
-    monkeypatch.setattr(
-        agent_conversation_module,
-        "MCP_TOOL_CALL_TIMEOUT_SECONDS",
-        0.01,
-    )
-
-    with pytest.raises(RuntimeError, match="Wissensvorlauf fehlgeschlagen"):
-        asyncio.run(agent._collect_knowledge("question"))
 
 
-def test_optional_knowledge_failure_returns_none_and_records_error() -> None:
-    agent = ConversationHarness()
-    agent._okf_options = SimpleNamespace(required=False, max_tool_calls=3, max_concept_reads=2)
-    agent._knowledge_session = object()
-    result = asyncio.run(agent._collect_knowledge("question"))
-    assert result is None
-    assert agent.dumped[-1][0] == "knowledge_result.json"
-    assert agent.dumped[-1][1]["status"] == "error"
 
 
-def test_required_missing_knowledge_session_fails_closed() -> None:
-    agent = ConversationHarness()
-    agent._okf_options = SimpleNamespace(required=True, max_tool_calls=3, max_concept_reads=2)
-    with pytest.raises(RuntimeError, match="unavailable"):
-        asyncio.run(agent._collect_knowledge("question"))
 
 
-def test_required_knowledge_failure_is_wrapped() -> None:
-    agent = ConversationHarness()
-    agent._okf_options = SimpleNamespace(required=True, max_tool_calls=3, max_concept_reads=2)
-    agent._knowledge_session = object()
-    with pytest.raises(RuntimeError, match="Wissensvorlauf fehlgeschlagen"):
-        asyncio.run(agent._collect_knowledge("question"))
 
 
 def test_compress_tool_result_rejects_empty_model_response() -> None:
@@ -393,304 +315,26 @@ def test_compress_tool_result_wraps_nonempty_response() -> None:
     )
 
 
-class KnowledgeRootSession:
-    def __init__(self, result) -> None:
-        self.result = result
-        self.calls = []
-
-    async def call_tool(self, name, arguments):
-        self.calls.append((name, arguments))
-        return self.result
 
 
-def _knowledge_root_result(*, is_error=False):
-    return SimpleNamespace(
-        isError=is_error,
-        structuredContent={
-            "kind": "index",
-            "path": ".",
-            "content": "root",
-            "internal_links": [
-                {
-                    "path": "concepts/a.md",
-                    "next_tool": "knowledge_read",
-                    "exists": True,
-                }
-            ],
-        },
-        content=[],
-    )
 
 
-def _configure_knowledge(agent: ConversationHarness, session) -> None:
-    agent._okf_options = SimpleNamespace(
-        required=True,
-        max_tool_calls=3,
-        max_concept_reads=2,
-    )
-    agent._knowledge_session = session
-    agent._knowledge_tools = [
-        {
-            "type": "function",
-            "function": {"name": "okf__knowledge_read"},
-        }
-    ]
-    agent._knowledge_routes = {
-        "okf__knowledge_index": (
-            session,
-            "knowledge_index",
-            SimpleNamespace(name="okf"),
-        )
-    }
 
 
-def test_collect_knowledge_success_returns_selected_concept_payload() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(_knowledge_root_result())
-    _configure_knowledge(agent, session)
-
-    async def fake_loop(**kwargs):
-        state = kwargs["knowledge_state"]
-        token = state.register_concept(
-            {
-                "kind": "concept",
-                "path": "concepts/a.md",
-                "content": "Relevant knowledge",
-                "warning": "check version",
-            }
-        )
-        assert token is not None
-        assert state.allowed_calls == {
-            "concepts/a.md": {"knowledge_read"}
-        }
-        return json.dumps(
-            {
-                "found_content": True,
-                "selected_okf_tokens": [token],
-                "warnings": ["model warning"],
-            }
-        )
-
-    agent._run_model_loop = fake_loop
-
-    result = asyncio.run(agent._collect_knowledge("question"))
-
-    assert result is not None
-    payload = json.loads(result)
-    assert payload["found_content"] is True
-    assert payload["content"] == [
-        {
-            "concept": "concepts/a.md",
-            "content_type": "full",
-            "content": "Relevant knowledge",
-        }
-    ]
-    assert payload["warnings"] == [
-        "model warning",
-        "concepts/a.md: check version",
-    ]
-    assert session.calls == [("knowledge_index", {"path": "."})]
-    selection_dump = [
-        value
-        for name, value in agent.dumped
-        if name == "knowledge_selection.json"
-    ]
-    result_dump = [
-        value
-        for name, value in agent.dumped
-        if name == "knowledge_result.json"
-    ]
-    assert selection_dump
-    assert result_dump[-1] == payload
 
 
-def test_collect_knowledge_valid_negative_selection_returns_none() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(_knowledge_root_result())
-    _configure_knowledge(agent, session)
-
-    async def fake_loop(**kwargs):
-        request = json.loads(kwargs["messages"][-1]["content"])
-        assert request["original_user_request"] == "not relevant"
-        assert request["root_index"]["kind"] == "index"
-        return json.dumps(
-            {
-                "found_content": False,
-                "selected_okf_tokens": [],
-                "reason_code": "not_applicable",
-            }
-        )
-
-    agent._run_model_loop = fake_loop
-
-    result = asyncio.run(agent._collect_knowledge("not relevant"))
-
-    assert result is None
-    assert any(
-        name == "knowledge_selection.json"
-        for name, _ in agent.dumped
-    )
 
 
-def test_collect_knowledge_required_not_found_is_propagated() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(_knowledge_root_result())
-    _configure_knowledge(agent, session)
-    agent._okf_options = SimpleNamespace(
-        required=True,
-        max_tool_calls=3,
-        max_concept_reads=2,
-    )
-
-    async def fake_loop(**_kwargs):
-        return json.dumps(
-            {
-                "found_content": False,
-                "selected_okf_tokens": [],
-                "warnings": [],
-                "reason_code": "not_found",
-                "reason": "Kein passendes Concept gefunden.",
-            }
-        )
-
-    agent._run_model_loop = fake_loop
-
-    result = asyncio.run(agent._collect_knowledge("repository question"))
-
-    assert result is not None
-    payload = json.loads(result)
-    assert payload["reason_code"] == "not_found"
-    assert payload["reason"] == "Kein passendes Concept gefunden."
 
 
-def test_collect_knowledge_optional_not_found_stays_best_effort() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(_knowledge_root_result())
-    _configure_knowledge(agent, session)
-    agent._okf_options = SimpleNamespace(
-        required=False,
-        max_tool_calls=3,
-        max_concept_reads=2,
-    )
-
-    async def fake_loop(**_kwargs):
-        return json.dumps(
-            {
-                "found_content": False,
-                "selected_okf_tokens": [],
-                "warnings": [],
-                "reason_code": "not_found",
-                "reason": "Kein passendes Concept gefunden.",
-            }
-        )
-
-    agent._run_model_loop = fake_loop
-
-    assert asyncio.run(agent._collect_knowledge("repository question")) is None
 
 
-def test_collect_knowledge_required_retrieval_incomplete_fails_closed() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(_knowledge_root_result())
-    _configure_knowledge(agent, session)
-    agent._okf_options = SimpleNamespace(
-        required=True,
-        max_tool_calls=3,
-        max_concept_reads=2,
-    )
-
-    async def fake_loop(**_kwargs):
-        return json.dumps(
-            {
-                "found_content": False,
-                "selected_okf_tokens": [],
-                "warnings": [],
-                "reason_code": "retrieval_incomplete",
-                "reason": "Keine belastbare Auswahl möglich.",
-            }
-        )
-
-    agent._run_model_loop = fake_loop
-
-    with pytest.raises(RuntimeError, match="Wissensvorlauf fehlgeschlagen"):
-        asyncio.run(agent._collect_knowledge("repository question"))
-
-    assert "not reliably complete" in agent.dumped[-1][1]["error"]
 
 
-def test_required_not_found_is_transient_context_before_original_prompt() -> None:
-    agent = ConversationHarness()
-    agent._okf_options = SimpleNamespace(
-        required=True,
-        max_tool_calls=3,
-        max_concept_reads=2,
-    )
-
-    async def fake_collect(_prompt):
-        return json.dumps(
-            {
-                "found_content": False,
-                "selected_okf_tokens": [],
-                "warnings": [],
-                "reason_code": "not_found",
-                "reason": "Kein passendes Concept gefunden.",
-            },
-            ensure_ascii=False,
-        )
-
-    agent._collect_knowledge = fake_collect
-
-    answer = asyncio.run(agent.ask("Wie ist Feature X im Repository definiert?"))
-
-    assert answer == "answer"
-    messages = agent.loop_calls[0]["messages"]
-    assert messages[-1] == {
-        "role": "user",
-        "content": "Wie ist Feature X im Repository definiert?",
-    }
-    assert messages[-2]["role"] == "user"
-    assert "no supporting material" in messages[-2]["content"]
-    assert "Never invent repository-specific facts" in messages[-2]["content"]
-    payload = json.loads(
-        messages[-2]["content"][messages[-2]["content"].index("{"):]
-    )
-    assert json.loads(payload["retrieved_okf_knowledge"])["reason_code"] == "not_found"
-    assert all(
-        "Kein passendes Concept gefunden." not in item["content"]
-        for item in agent.history
-    )
 
 
-def test_collect_knowledge_rejects_non_object_selection() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(_knowledge_root_result())
-    _configure_knowledge(agent, session)
-
-    async def fake_loop(**_kwargs):
-        return "[]"
-
-    agent._run_model_loop = fake_loop
-
-    with pytest.raises(RuntimeError, match="Wissensvorlauf fehlgeschlagen"):
-        asyncio.run(agent._collect_knowledge("question"))
-
-    assert "not return a JSON object" in agent.dumped[-1][1]["error"]
 
 
-def test_collect_knowledge_fails_on_root_index_error() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(
-        SimpleNamespace(
-            isError=True,
-            content=[SimpleNamespace(text="root unavailable")],
-        )
-    )
-    _configure_knowledge(agent, session)
-
-    with pytest.raises(RuntimeError, match="Wissensvorlauf fehlgeschlagen"):
-        asyncio.run(agent._collect_knowledge("question"))
-
-    assert "Root-Index" in agent.dumped[-1][1]["error"]
 
 
 def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcript() -> None:
@@ -765,124 +409,14 @@ def test_cleanup_run_snapshots_are_isolated_from_diagnostic_storage() -> None:
     assert agent.cleanup_run_snapshots() == []
 
 
-def test_host_root_index_emits_sdk_tool_lifecycle_and_arguments() -> None:
-    agent = ConversationHarness()
-    session = KnowledgeRootSession(_knowledge_root_result())
-    _configure_knowledge(agent, session)
-    events = []
-    arguments = []
-    async def callback(kind, payload):
-        events.append((kind, payload))
-    async def fake_loop(**kwargs):
-        return json.dumps({"found_content": False, "selected_okf_tokens": [],
-                           "warnings": [], "reason_code": "not_applicable"})
-    agent.event_callback = callback
-    agent._sdk_event_reporting = True
-    agent._sdk_tool_argument_recorder = lambda call_id, args: arguments.append((call_id, args))
-    agent._run_model_loop = fake_loop
-    assert asyncio.run(agent._collect_knowledge("question")) is None
-    assert [kind for kind, _ in events] == ["tool_started", "tool_finished"]
-    call_id = events[0][1]["call_id"]
-    assert events[1][1]["call_id"] == call_id
-    assert events[1][1]["status"] == "success"
-    assert events[0][1]["tool"] == "okf__knowledge_index"
-    assert arguments == [(call_id, {"path": "."})]
 
 
-def test_incomplete_okf_logs_failed_and_best_effort_is_explicit(caplog) -> None:
-    for best_effort in (False, True):
-        agent = ConversationHarness()
-        _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
-        agent._okf_options.best_effort = best_effort
-        async def fake_loop(**kwargs):
-            return json.dumps({"found_content": False, "selected_okf_tokens": [],
-                               "warnings": [], "reason_code": "retrieval_incomplete"})
-        agent._run_model_loop = fake_loop
-        caplog.clear()
-        if best_effort:
-            payload = json.loads(asyncio.run(agent._collect_knowledge("question")))
-            assert payload["reason_code"] == "retrieval_incomplete"
-            assert "status=incomplete" in caplog.text
-        else:
-            with pytest.raises(RuntimeError):
-                asyncio.run(agent._collect_knowledge("question"))
-            assert "status=failed" in caplog.text
-        assert "knowledge_run_finished backend=okf" in caplog.text
-        assert "concepts_read=0 concepts_selected=0" in caplog.text
 
 
-def test_okf_budget_handoff_preserves_model_assessment_and_host_reason() -> None:
-    agent = ConversationHarness()
-    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
-    question = {"question": "Which prerequisites apply?", "reason": "Not yet investigated.", "priority": "high"}
-
-    async def fake_loop(**kwargs):
-        state = kwargs["knowledge_state"]
-        token = state.register_concept({"kind": "concept", "path": "concepts/a.md", "content": "Relevant knowledge"})
-        state.retrieval_limited = True
-        state.limit_reason = "tool_budget"
-        return json.dumps({"found_content": True, "selected_okf_tokens": [token], "warnings": [],
-                           "coverage": "partial", "covered_aspects": ["Activities"],
-                           "open_questions": [question]})
-
-    agent._run_model_loop = fake_loop
-    payload = json.loads(asyncio.run(agent._collect_knowledge("question")))
-    assert payload["coverage"] == "partial"
-    assert payload["open_questions"] == [question]
-    assert payload["termination_reason"] == "tool_budget"
-    assert payload["retrieval_incomplete"] is True
-    message = agent._build_reference_context_message(knowledge=json.dumps(payload))
-    assert "advisory retrieval assessments" in message
-    assert "focused follow-up question" in message
 
 
-def test_knowledge_contexts_are_separate_and_retained_after_failure() -> None:
-    from cli_agent.runtime.knowledge_diagnostics import start_knowledge_model_request
-
-    agent = ConversationHarness()
-    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
-    async def timeout_loop(**kwargs):
-        start_knowledge_model_request(agent, kwargs["messages"], kwargs["tools"])
-        from cli_agent.runtime.knowledge_diagnostics import finish_knowledge_model_request
-        error = TimeoutError("private detail")
-        finish_knowledge_model_request(agent, error=error)
-        raise error
-    agent._run_model_loop = timeout_loop
-
-    with pytest.raises(RuntimeError):
-        asyncio.run(agent._collect_knowledge("test question"))
-    first = agent.knowledge_run_snapshots()[0]
-    assert first["status"] == "failed"
-    assert first["model_request_status"] == "failed"
-    assert first["model_error_types"] == ["TimeoutError"]
-    assert first["messages"][-1]["role"] == "user"
-    assert "test question" in first["messages"][-1]["content"]
-    assert "private detail" not in json.dumps(first)
-    assert first["origin"] == "initial"
-    agent._knowledge_reentry_calls = 1
-    with pytest.raises(RuntimeError):
-        asyncio.run(agent._collect_knowledge("follow-up"))
-    runs = agent.knowledge_run_snapshots()
-    assert [run["id"] for run in runs] == ["knowledge-1", "knowledge-2"]
-    assert runs[1]["origin"] == "reentry"
-    assert runs[0] == first
-    runs[0]["messages"].clear()
-    assert agent.knowledge_run_snapshots()[0]["messages"]
-    from cli_agent.runtime.knowledge_diagnostics import clear_knowledge_contexts
-    clear_knowledge_contexts(agent)
-    assert agent.knowledge_run_snapshots() == []
 
 
-def test_root_index_failure_has_no_fabricated_model_context() -> None:
-    agent = ConversationHarness()
-    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result(is_error=True)))
-    with pytest.raises(RuntimeError):
-        asyncio.run(agent._collect_knowledge("question"))
-    run = agent.knowledge_run_snapshots()[0]
-    assert run["status"] == "failed"
-    assert run["stage"] == "root_index"
-    assert run["model_call_count"] == 0
-    assert run["messages"] == []
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -910,44 +444,3 @@ def test_optional_planning_replaces_only_the_initial_knowledge_call(enabled, mon
         {"role": "user", "content": "Complex task"},
         {"role": "assistant", "content": "answer"},
     ]
-
-
-@pytest.mark.parametrize("required", [False, True])
-@pytest.mark.parametrize("planning", [False, True])
-def test_okf_reentry_budget_without_selection_returns_gap_report(required, planning, caplog):
-    agent = ConversationHarness()
-    _configure_knowledge(agent, KnowledgeRootSession(_knowledge_root_result()))
-    agent._okf_options.required = required
-    agent._okf_options.best_effort = False
-    agent._knowledge_reentry_calls = 2
-    agent._planning_active = planning
-    gap = {"question": "Which inputs apply?", "reason": "Not yet investigated.", "priority": "high"}
-
-    async def fake_loop(**kwargs):
-        state = kwargs["knowledge_state"]
-        state.register_concept({"kind": "concept", "path": "concepts/unrelated.md",
-                                "content": "Not relevant to the question"})
-        state.retrieval_limited = True
-        state.limit_reason = "tool_budget"
-        return json.dumps({
-            "found_content": False, "selected_okf_tokens": [], "reason_code": "not_found",
-            "reason": "None of the read sources answers the focused question.",
-            "warnings": ["Only unrelated concepts were read."],
-            "coverage": "partial", "covered_aspects": [], "open_questions": [gap],
-        })
-
-    agent._run_model_loop = fake_loop
-    payload = json.loads(asyncio.run(agent._collect_knowledge("Focused question")))
-    assert payload["found_content"] is False
-    assert payload["reason_code"] == "retrieval_incomplete"
-    assert payload["termination_reason"] == "tool_budget"
-    assert payload["retrieval_incomplete"] is True
-    assert payload["open_questions"] == [gap]
-    assert payload["reason"] == "None of the read sources answers the focused question."
-    assert "Only unrelated concepts were read." in payload["warnings"]
-    assert "Not relevant to the question" not in json.dumps(payload)
-    assert payload["selected_okf_tokens"] == []
-    assert "status=incomplete reason=tool_budget" in caplog.text
-    assert "concepts_read=1 concepts_selected=0" in caplog.text
-    assert agent.knowledge_run_snapshots()[-1]["status"] == "incomplete"
-    assert agent.knowledge_run_snapshots()[-1]["origin"] == ("planning" if planning else "reentry")

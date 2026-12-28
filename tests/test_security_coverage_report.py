@@ -19,7 +19,7 @@ def test_security_report_does_not_use_combined_percentage():
             "src/cli_agent/native/provider.py": {"summary": stats},
             "src/cli_agent/native/deferred.py": {"summary": stats},
             "src/cli_agent/runtime/product_phase.py": {"summary": stats},
-            "src/cli_agent/runtime/knowledge_tool_calls.py": {"summary": stats},
+            "src/cli_agent/runtime/generic_knowledge.py": {"summary": stats},
             "src/cli_agent/runtime/tool_result_delivery.py": {"summary": stats},
             "src/cli_agent/data/data_core.py": {"summary": stats},
         },
@@ -28,7 +28,7 @@ def test_security_report_does_not_use_combined_percentage():
     assert "| Entire measured package | 90.00% | 50.00% | 1 | 2 |" in result
     assert "| security/tls.py | 90.00% | 50.00% | 1 | 2 |" in result
     for module in ("native/provider.py", "native/deferred.py", "runtime/product_phase.py",
-                   "runtime/knowledge_tool_calls.py", "runtime/tool_result_delivery.py"):
+                   "runtime/generic_knowledge.py", "runtime/tool_result_delivery.py"):
         assert f"| {module} | 90.00% | 50.00% | 1 | 2 |" in result
     assert "data_core" not in result
     report["meta"]["branch_coverage"] = False

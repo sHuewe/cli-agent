@@ -360,7 +360,8 @@ async def test_replay_capacity_adapts_to_knowledge_and_custom_limits():
     agent = session.agent
     assert session._replay_capacity() >= MAX_EVENTS_PER_RUN
     agent.max_tool_calls = 2500
-    agent._okf_options = SimpleNamespace(max_tool_calls=1000)
+    agent._knowledge_config = SimpleNamespace(max_tool_calls=1000)
+    agent.max_additional_knowledge_calls = 2
     capacity = session._replay_capacity()
     assert capacity >= (2500 + 3 * 1000) * REPLAY_EVENTS_PER_TOOL
     run = session.submit("custom")

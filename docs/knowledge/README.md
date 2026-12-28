@@ -6,7 +6,7 @@ Choose explicit read-only knowledge roots, reference contexts and retrieval back
 
 - [Named Knowledge MCPs (OKF, ChromaDB, LanceDB, external servers and OS)](named-knowledge-mcps.md)
 - [OKF](../mcp/mcp-okf.md)
-- [SQLite/OKF and optional Chroma vector retrieval](knowledge-vector.md)
+- [Standalone SQLite indexing and Chroma vector retrieval](knowledge-vector.md)
 - [File context](file-context.md)
 - [Web context](web-context.md)
 - [Evidence source validation](evidence-source-validation.md)
@@ -15,15 +15,19 @@ Choose explicit read-only knowledge roots, reference contexts and retrieval back
 
 ## Knowledge and external context
 
-For new projects, select named MCP sources via [`[knowledge].mcp_servers`](named-knowledge-mcps.md). The following legacy configuration remains supported. An OKF repository is an explicitly selected local read-only knowledge root:
+Select the Knowledge MCP instances explicitly via [named sources](named-knowledge-mcps.md). An OKF repository is a local read-only knowledge root:
 
 ```toml
-[okf]
+[knowledge]
+mcp_servers = ["docs"]
+max_tool_calls = 25
+
+[[mcp_servers]]
+name = "docs"
+builtin = "okf"
+[mcp_servers.config]
 repository = "C:/knowledge/okf/bundle"
-max_tool_calls = 25 # default; increase explicitly if needed
 max_read_bytes = 2560000
-compress_min_chars = 20000
-required = true
 ```
 
 It may be outside the project workspace. The root must contain a readable

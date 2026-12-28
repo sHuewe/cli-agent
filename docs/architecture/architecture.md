@@ -349,7 +349,7 @@ admin_config.toml
 
 User configuration mostly determines **what should be used**. Machine policy limits **what is permitted** for network destinations, external stdio launch profiles, credential sources and durable trust decisions.
 
-The optional OKF root is an intentional exception: `[okf].repository` is user-selected, may lie outside the project workspace, and currently has no administrative root allowlist. After selection it forms a fixed read-only filesystem boundary for the internal Knowledge server. The architecture and security model treat OKF as a **separate local read boundary**, not an extension of workspace OS or an administrator-approved root list.
+The optional OKF root is an intentional exception: `mcp_servers.config.repository` (named OKF source) is user-selected, may lie outside the project workspace, and currently has no administrative root allowlist. After selection it forms a fixed read-only filesystem boundary for the internal Knowledge server. The architecture and security model treat OKF as a **separate local read boundary**, not an extension of workspace OS or an administrator-approved root list.
 
 For HTTP MCPs, ordinary host approval via `mcp_allowed_hosts` is usually sufficient. A `TrustedMcpServer` entry is required for permanent auto-approvals or explicitly privileged instructions. External stdio MCPs always require `TrustedMcpServer` because launching them entails local process execution.
 

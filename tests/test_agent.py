@@ -1372,17 +1372,11 @@ def test_unknown_tool_cannot_be_toggled(tmp_path: Path) -> None:
         agent.set_tool_enabled("missing__tool", enabled=False)
 
 
-def test_okf_runtime_toggle_requires_configuration(tmp_path: Path) -> None:
+def test_legacy_okf_runtime_toggle_is_not_available(tmp_path: Path) -> None:
     agent = make_agent(tmp_path)
-    with pytest.raises(ValueError, match="OKF ist nicht konfiguriert"):
+    assert agent.okf_status_snapshot() == {"configured": False, "enabled": False, "available": False}
+    with pytest.raises(ValueError, match="named MCP"):
         agent.set_okf_enabled(enabled=False)
-
-    agent._okf_options = SimpleNamespace()
-    agent._okf_enabled = True
-    assert agent.set_okf_enabled(enabled=False) is True
-    assert agent.okf_status_snapshot()["enabled"] is False
-    assert agent.set_okf_enabled(enabled=True) is True
-    assert agent.okf_status_snapshot()["enabled"] is True
 
 
 def test_evidence_working_memory_guidance_is_in_system_prompt_only_with_tools(

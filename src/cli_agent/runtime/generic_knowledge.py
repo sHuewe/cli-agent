@@ -153,7 +153,7 @@ async def collect_knowledge(agent, prompt, *, phase_runner=None):
         output = await (phase_runner or agent._run_model_loop)(
             messages=messages, tools=tools, routes=routes,
             enabled_server_names=set(selected_servers), max_tool_calls=config.max_tool_calls,
-            max_concept_reads=None, phase="knowledge", knowledge_state=state,
+            phase="knowledge", knowledge_state=state,
         )
         result = state.assemble(state.select(output))
         for source in state.sources.values():

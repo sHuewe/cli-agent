@@ -10,7 +10,6 @@ from mcp.types import InitializeResult, Implementation, ServerCapabilities
 import pytest
 
 from cli_agent.runtime.agent import CliAgent
-from cli_agent.context.agent_knowledge import _OkfOptions
 from cli_agent.settings.config import McpServerConfig
 from cli_agent.native.provider import NativeOllamaClient
 
@@ -269,101 +268,10 @@ def test_exposed_tool_identity_allows_same_server_tool_reconnect(
     assert "a" in agent._sessions
 
 
-def test_optional_missing_knowledge_repository_is_disabled(
-    tmp_path: Path,
-) -> None:
-    agent = _agent(tmp_path)
-    agent._okf_options = _OkfOptions(
-        repository=tmp_path / "missing",
-        required=False,
-    )
-
-    async def exercise() -> None:
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-        try:
-            await agent._start_knowledge_server(stack)
-        finally:
-            await stack.aclose()
-
-    asyncio.run(exercise())
-
-    assert agent._knowledge_session is None
-    assert agent._knowledge_tools == []
-    assert agent._knowledge_routes == {}
 
 
-def test_required_missing_knowledge_repository_fails(
-    tmp_path: Path,
-) -> None:
-    agent = _agent(tmp_path)
-    agent._okf_options = _OkfOptions(
-        repository=tmp_path / "missing",
-        required=True,
-    )
-
-    async def exercise() -> None:
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-        try:
-            with pytest.raises(ValueError, match="existiert nicht"):
-                await agent._start_knowledge_server(stack)
-        finally:
-            await stack.aclose()
-
-    asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("required", [False, True])
-def test_knowledge_server_rejects_unexpected_tool_set_and_closes_transport(
-    tmp_path: Path,
-    required: bool,
-) -> None:
-    repository = tmp_path / "okf"
-    repository.mkdir()
-    agent = _agent(tmp_path)
-    agent._okf_options = _OkfOptions(
-        repository=repository,
-        required=required,
-    )
-    resource = _Resource()
-
-    class Session:
-        async def list_tools(self):
-            return SimpleNamespace(
-                tools=[
-                    SimpleNamespace(
-                        name="knowledge_index",
-                        description="index",
-                        inputSchema={"type": "object"},
-                    )
-                ]
-            )
-
-    async def fake_connect(stack, _server_config):
-        await stack.enter_async_context(resource)
-        return Session(), "instructions"
-
-    agent._connect_server = fake_connect
-
-    async def exercise() -> None:
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-        try:
-            if required:
-                with pytest.raises(RuntimeError, match="konnte nicht gestartet"):
-                    await agent._start_knowledge_server(stack)
-            else:
-                await agent._start_knowledge_server(stack)
-        finally:
-            await stack.aclose()
-
-    asyncio.run(exercise())
-
-    assert resource.closed is True
-    assert agent._knowledge_session is None
-    assert agent._knowledge_tools == []
-    assert agent._knowledge_routes == {}
 
 
 def test_set_server_enabled_rejects_unknown_server(tmp_path: Path) -> None:

@@ -118,7 +118,7 @@ Managed deployment must preserve the boundary between machine-wide administrator
 
 ### OKF knowledge roots
 
-The optional OKF root intentionally does **not** belong in machine-wide `admin_config.toml`. `[okf].repository` is part of user/project configuration and may reside outside the project workspace.
+The optional OKF root intentionally does **not** belong in machine-wide `admin_config.toml`. `mcp_servers.config.repository` (named OKF source) is part of user/project configuration and may reside outside the project workspace.
 
 After selection, OKF tools are deterministically constrained to the chosen root and are read-only. However, the application currently provides no administrative `okf_allowed_roots` allowlist.
 

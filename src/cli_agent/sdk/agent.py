@@ -78,7 +78,6 @@ class Agent:
         self._queue: asyncio.Queue[tuple[str, Any, asyncio.Future[Any]] | None] | None = None
         self._usage_start = 0
         self._initial_servers: frozenset[str] = frozenset()
-        self._initial_okf_enabled = False
         self._ready: asyncio.Future[None] | None = None
         self._closed = False
         # Identifies the only request currently executing on the MCP-owning
@@ -331,7 +330,6 @@ class Agent:
                     await runtime.ask(f"add_web_context {url}")
                 self._usage_start = len(usage_history(getattr(runtime, "model_client", None)))
                 self._initial_servers = frozenset(getattr(runtime, "_active_servers", ()))
-                self._initial_okf_enabled = bool(getattr(runtime, "_okf_enabled", False))
                 if not self._ready.done():
                     self._ready.set_result(None)
                 while True:
@@ -361,8 +359,6 @@ class Agent:
                             runtime.reset_history()
                             runtime._session_approved_tools.clear()
                             runtime._disabled_tools.clear()
-                            if getattr(runtime, "_okf_options", None) is not None:
-                                runtime.set_okf_enabled(enabled=self._initial_okf_enabled)
                             current_servers = frozenset(getattr(runtime, "_active_servers", ()))
                             for server in sorted(current_servers - self._initial_servers):
                                 await runtime.disable_server(server)

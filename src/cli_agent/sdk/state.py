@@ -34,6 +34,6 @@ def session_state(runtime: Any, *, usage_start: int) -> SessionState:
         disabled_servers=tuple(sorted(configured - active)),
         approved_tools=tuple(sorted(getattr(runtime, "_session_approved_tools", ()))),
         disabled_tools=tuple(sorted(getattr(runtime, "_disabled_tools", ()))),
-        okf_enabled=bool(getattr(runtime, "_okf_enabled", False)),
+        okf_enabled=False,
         usage=summarize_usage(usage_history(getattr(runtime, "model_client", None))[usage_start:]),
     )

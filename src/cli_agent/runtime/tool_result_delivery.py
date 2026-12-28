@@ -11,11 +11,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from cli_agent.context.agent_knowledge import (
-    _knowledge_result_with_agent_selection,
-    _knowledge_result_without_repository_ids,
-    tool_result_text,
-)
+from cli_agent.context.agent_knowledge_support import tool_result_text
 from cli_agent.native.tool_results import record_tool_result
 from cli_agent.runtime.debug_trace import trace_event, trace_mcp_result
 from cli_agent.security.audit import record_security_event
@@ -60,21 +56,6 @@ async def _report_mcp_result(agent, phase, exposed_name, event_id, event_callbac
             "call_id": event_id, "tool": exposed_name,
             "status": "error" if getattr(result, "isError", False) else "success",
         }
-        if (
-            not metadata_only
-            and phase == "knowledge"
-            and exposed_name == "vector__knowledge_search"
-            and getattr(getattr(agent, "_vector_config", None), "mode", None) == "chroma"
-            and not getattr(result, "isError", False)
-        ):
-            from cli_agent.context.chroma_knowledge import chroma_search_event_summary
-            raw_search = getattr(result, "structuredContent", None)
-            if isinstance(raw_search, dict):
-                finished_payload["search_summary"] = chroma_search_event_summary(
-                    raw_search,
-                    collection=agent._vector_config.collection,
-                    initial=False,
-                )
         await event_callback("tool_finished", finished_payload)
     return metadata_only
 
@@ -108,34 +89,12 @@ async def _compress_result(agent, *, phase, messages, exposed_name, arguments,
         not metadata_only
         # Named Knowledge selects exactly the delivered source text. A
         # model-generated compression would itself become a cited snapshot.
-        and not (phase == "knowledge" and getattr(agent, "_knowledge_config", None) is not None)
+        and phase != "knowledge"
         and bool(getattr(server_config, "compress_result", False))
         and len(result_text)
         >= int(getattr(server_config, "compress_min_chars", 12_000))
         and not is_error
     )
-
-    # Knowledge routing is based on the original structured result.
-    # Compress only the prose body, never paths, links, entries, tokens
-    # or metadata. Results without a prose body (e.g. search candidates)
-    # remain intact. This keeps the model's navigation view synchronized
-    # with the host's allowed_calls registry.
-    knowledge_envelope = None
-    knowledge_body = None
-    if should_compress and phase == "knowledge":
-        try:
-            knowledge_envelope = json.loads(result_text)
-        except (TypeError, ValueError):
-            should_compress = False
-        if isinstance(knowledge_envelope, dict):
-            knowledge_body = knowledge_envelope
-            wrapped = knowledge_envelope.get("result")
-            if isinstance(wrapped, dict) and "content" not in knowledge_envelope:
-                knowledge_body = wrapped
-        if (not isinstance(knowledge_body, dict)
-                or not isinstance(knowledge_body.get("content"), str)
-                or not knowledge_body["content"].strip()):
-            should_compress = False
 
     if should_compress:
         current_turn_messages = copy.deepcopy(messages)
@@ -144,13 +103,9 @@ async def _compress_result(agent, *, phase, messages, exposed_name, arguments,
                 current_turn_messages=current_turn_messages,
                 tool_name=exposed_name,
                 arguments=arguments,
-                result_text=knowledge_body["content"] if knowledge_body is not None else result_text,
+                result_text=result_text,
             )
-            if knowledge_body is not None:
-                knowledge_body["content"] = compressed_text
-                result_text = json.dumps(knowledge_envelope, ensure_ascii=False)
-            else:
-                result_text = compressed_text
+            result_text = compressed_text
             compressed = True
         except Exception as exc:
             logger.error(
@@ -173,8 +128,7 @@ class _ResultProjection:
 
 
 async def _project_result(agent, *, phase, messages, exposed_name, arguments,
-                          server_config, result, metadata_only, is_error,
-                          knowledge_state, knowledge_selection_token, knowledge_document_path):
+                          server_config, result, metadata_only, is_error):
     raw_result_text = tool_result_text(result)
     if metadata_only:
         # Storage availability never grants permission to forward, compress
@@ -183,31 +137,11 @@ async def _project_result(agent, *, phase, messages, exposed_name, arguments,
     else:
         enforce_mcp_tool_result_limit(raw_result_text)
         model_result_text, artifact_failed = raw_result_text, False
-    if knowledge_selection_token is not None:
-        model_result_text = _knowledge_result_without_repository_ids(model_result_text)
     result_text, compressed = await _compress_result(
         agent, phase=phase, messages=messages, exposed_name=exposed_name,
         arguments=arguments, server_config=server_config, model_result_text=model_result_text,
         metadata_only=metadata_only, is_error=is_error,
     )
-    if (phase == "knowledge" and knowledge_state is not None
-            and knowledge_state.use_navigation_refs and not is_error and not metadata_only):
-        try:
-            result_text = json.dumps(
-                knowledge_state.navigation_view(json.loads(result_text)), ensure_ascii=False,
-            )
-        except (TypeError, ValueError):
-            # No structured candidates were exposed to the model.
-            pass
-    if (
-        knowledge_selection_token is not None
-        and knowledge_document_path is not None
-    ):
-        result_text = _knowledge_result_with_agent_selection(
-            result_text,
-            selection_token=knowledge_selection_token,
-            path=knowledge_document_path,
-        )
     return _ResultProjection(raw_result_text, model_result_text, result_text, compressed, artifact_failed)
 
 
@@ -234,9 +168,9 @@ def _knowledge_reentry_snapshot(result):
 
 
 def _record_result_source(agent, *, phase, result, exposed_name, tool_message,
-                          projection, metadata_only, is_error, knowledge_selection_token):
+                          projection, metadata_only, is_error):
     evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
-    snapshot = projection.model if metadata_only or knowledge_selection_token is not None else projection.raw
+    snapshot = projection.model if metadata_only else projection.raw
     if exposed_name == "knowledge_reentry__request_additional_knowledge":
         # Metadata-only responses must never acquire a raw source snapshot.
         snapshot = None if metadata_only else _knowledge_reentry_snapshot(result)
@@ -284,29 +218,24 @@ async def _deliver_user_message(agent, messages, exposed_name, original_name, us
 
 
 async def deliver_mcp_result(call, route, arguments, result, event_id, event_callback, *,
-                             knowledge_batch, knowledge_call_key):
+                             knowledge_state):
     """Append the projected return, stage evidence, and deliver any user notice."""
     agent, phase, messages, exposed_name = call.agent, call.phase, call.messages, call.name
     _, original_name, server_config = route
     metadata_only = await _report_mcp_result(agent, phase, exposed_name, event_id, event_callback, result)
     user_message = _message_to_user(result)
     is_error = bool(getattr(result, "isError", False))
-    selection_token, document_path = knowledge_batch.register_result(
-        agent, original_name, result, knowledge_call_key, metadata_only=metadata_only, is_error=is_error,
-    )
     projection = await _project_result(
         agent, phase=phase, messages=messages, exposed_name=exposed_name, arguments=arguments,
         server_config=server_config, result=result, metadata_only=metadata_only, is_error=is_error,
-        knowledge_state=knowledge_batch.state, knowledge_selection_token=selection_token,
-        knowledge_document_path=document_path,
     )
     logger.info(
         "tool_result phase=%s name=%s is_error=%s raw_length=%d final_length=%d compressed=%s",
         phase, exposed_name, is_error, len(projection.raw), len(projection.visible), projection.compressed,
     )
     visible = projection.visible
-    if knowledge_batch.generic is not None:
-        visible = knowledge_batch.generic.project(
+    if knowledge_state is not None:
+        visible = knowledge_state.project(
             exposed_name, visible, success=not is_error and not projection.artifact_failed,
         )
     trace_event(agent, "tool.result", phase=phase, tool=exposed_name, call_id=event_id,
@@ -321,6 +250,5 @@ async def deliver_mcp_result(call, route, arguments, result, event_id, event_cal
     _record_result_source(
         agent, phase=phase, result=result, exposed_name=exposed_name, tool_message=tool_message,
         projection=projection, metadata_only=metadata_only, is_error=is_error,
-        knowledge_selection_token=selection_token,
     )
     await _deliver_user_message(agent, messages, exposed_name, original_name, user_message)

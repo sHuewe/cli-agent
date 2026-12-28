@@ -19,7 +19,6 @@ from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.knowledge_diagnostics import knowledge_stage
-from cli_agent.runtime.agent_prompts import KNOWLEDGE_FINALIZATION_GUIDANCE
 from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
 from cli_agent.state.plan import PLAN_TOOL_NAME
 from cli_agent.evidence.capability import (
@@ -181,30 +180,9 @@ def _partition_effects(agent, phase, tool_calls):
     return backend, [(handlers[name], calls) for name, calls in internal.items()], frontend
 
 
-def _knowledge_limit_notice(messages, knowledge_state, max_concept_reads):
-    knowledge_state.retrieval_limited = True
-    knowledge_state.limit_reason = ("context_budget" if knowledge_state.chroma_budget_exhausted
-                                    else "concept_budget")
-    valid_tokens = {token: document["path"] for token, document in knowledge_state.concepts.items()}
-    if knowledge_state.chroma_budget_exhausted:
-        notice = (
-            "The cumulative Chroma context budget has been reached. "
-            "Do not call more tools. Select only relevant, already registered chunk tokens: "
-        )
-    else:
-        notice = (
-            "The configured limit of "
-            f"{max_concept_reads} read concepts has been reached. "
-            "Do not call more tools. Select only materially useful agent tokens: "
-        )
-    messages.append({"role": "user", "content": notice + json.dumps(valid_tokens, ensure_ascii=False)
-                     + ". Return only the required final JSON object. " + KNOWLEDGE_FINALIZATION_GUIDANCE})
-    logger.info("knowledge_concept_limit_reached limit=%d", max_concept_reads)
-
-
 async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
                          enabled_server_names, max_tool_calls, phase, knowledge_state,
-                         max_concept_reads, state, knowledge_selection_only_mode,
+                         state,
                          transient_rejections):
     """Dispatch one already admitted batch at the product effect boundary.
 
@@ -217,11 +195,11 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
     state.tool_calls += len(frontend)
     if phase == "knowledge":
         knowledge_stage(agent, "tool_execution")
-    calls, concept_limit = await process_tool_calls(
+    calls = await process_tool_calls(
         agent, assistant_message=message, messages=messages, tool_calls=backend,
         routes=routes, enabled_server_names=enabled_server_names, max_tool_calls=max_tool_calls,
-        phase=phase, knowledge_state=knowledge_state, max_concept_reads=max_concept_reads,
-        calls=state.tool_calls, knowledge_selection_only_mode=knowledge_selection_only_mode,
+        phase=phase, knowledge_state=knowledge_state,
+        calls=state.tool_calls,
         transient_rejections=transient_rejections,
     )
     if phase == "knowledge":
@@ -234,16 +212,12 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
     if frontend:
         from cli_agent.interfaces.ag_ui_frontend_tools import FrontendToolHandoff
         raise FrontendToolHandoff(frontend, message)
-    if concept_limit and knowledge_state is not None:
-        _knowledge_limit_notice(messages, knowledge_state, max_concept_reads)
-        return True
-    return knowledge_selection_only_mode
 
 
 @traced_model_loop
 async def run_product_phase(
     agent, *, messages, tools, routes, enabled_server_names, max_tool_calls,
-    phase, knowledge_state=None, max_concept_reads=None, run_state=None,
+    phase, knowledge_state=None, run_state=None,
     reserved_tool_call_ids=None,
 ):
     """Run one product phase on the native Pydantic AI graph.
@@ -258,8 +232,7 @@ plan, sub-run, publish and budget rules before any side effect.
         agent, messages=messages, tools=tools, routes=routes,
         enabled_server_names=enabled_server_names, max_tool_calls=max_tool_calls,
         phase=phase, knowledge_state=knowledge_state,
-        max_concept_reads=max_concept_reads, state=run_state or PhaseRunState(),
+        state=run_state or PhaseRunState(),
         reserved_tool_call_ids=reserved_tool_call_ids,
     )
     return await runner.run()
-

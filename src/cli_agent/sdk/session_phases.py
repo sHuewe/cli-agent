@@ -323,7 +323,6 @@ async def run_session_phase(runtime, lease: PhaseLease):
     async def product_runner(**kwargs):
         kwargs["state"] = kwargs.pop("run_state", None) or PhaseRunState()
         kwargs.setdefault("knowledge_state", None)
-        kwargs.setdefault("max_concept_reads", None)
         runner = create_product_phase(runtime, **kwargs)
         messages = runner.messages
         output = await lease.serve(runner, runner.resolve_native, messages, runner.max_tool_calls,

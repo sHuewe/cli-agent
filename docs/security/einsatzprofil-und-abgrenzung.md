@@ -45,9 +45,9 @@ See [Security](security.md), [Deployment](deployment.md) and the [enterprise rol
 
 ### OKF as a separate local read boundary
 
-Optional OKF knowledge access is an intentional exception to the workspace boundary. `[okf].repository` belongs to user/project configuration and may point to a root outside the workspace. After selection, Knowledge tools are deterministically read-only and contained to that root: absolute follow-up paths, `..`, symlink/reparse escapes and hardlink aliases are blocked, and retrieval offers only the specified OKF tools.
+Optional OKF knowledge access is an intentional exception to the workspace boundary. `mcp_servers.config.repository` (named OKF source) belongs to user/project configuration and may point to a root outside the workspace. After selection, Knowledge tools are deterministically read-only and contained to that root: absolute follow-up paths, `..`, symlink/reparse escapes and hardlink aliases are blocked, and retrieval offers only the specified OKF tools.
 
-**Selecting the OKF root is deliberately user configuration, not admin policy.** There is no `okf_allowed_roots` list in `admin_config.toml`, nor is one planned for the current trust model. By setting `[okf].repository`, the user explicitly selects a local knowledge source whose relevant content may be provided to the configured LLM. This follows the assumption that users may independently provide locally accessible information as context to their approved model.
+**Selecting the OKF root is deliberately user configuration, not admin policy.** There is no `okf_allowed_roots` list in `admin_config.toml`, nor is one planned for the current trust model. By setting `mcp_servers.config.repository` (named OKF source), the user explicitly selects a local knowledge source whose relevant content may be provided to the configured LLM. This follows the assumption that users may independently provide locally accessible information as context to their approved model.
 
 The technical security boundary is therefore not an administrative list of permitted repository paths, but **containment within the explicitly selected OKF root**. After selection, retrieval cannot escape it and has only the two read-only tools `knowledge_index` and `knowledge_read`. The internal OKF MCP is accepted only if it exposes exactly that tool set.
 

@@ -176,28 +176,6 @@ def test_explicit_optional_knowledge_outcomes_are_monotonic():
     ]
 
 
-def test_followup_chroma_preserves_query_specific_distance():
-    from cli_agent.context.agent_knowledge import _KnowledgeRunState, _register_chroma_results
-
-    collector = KnowledgeTraceCollector(include_content=True)
-    state = _KnowledgeRunState()
-    first = {"query": "first", "entries": [
-        {"id": "same-id", "content": "host verified text",
-         "source": "doc.md", "metadata": {}, "distance": 0.8},
-    ]}
-    subsequent = {"query": "second", "entries": [
-        {"id": "same-id", "content": "host verified text",
-         "source": "doc.md", "metadata": {}, "distance": 0.1},
-    ]}
-    collector.search(backend="chroma", stage="initial", result=first)
-    registered_first = _register_chroma_results(state, first)
-    collector.search(backend="chroma", stage="followup", result=subsequent)
-    registered_subsequent = _register_chroma_results(state, subsequent)
-    # Runtime's tokenized payload intentionally keeps the first snapshot.
-    assert registered_first["entries"][0]["distance"] == 0.8
-    assert registered_subsequent["entries"][0]["distance"] == 0.8
-    # Retrieval trace must keep the REAL distance from the second query.
-    assert [s.hits[0].distance for s in collector.snapshot().searches] == [0.8, 0.1]
 
 
 def test_backend_selection_budget_safely_marks_incomplete_trace():

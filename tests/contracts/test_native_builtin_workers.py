@@ -34,4 +34,8 @@ async def test_managed_builtin_workers_use_discovered_native_mcp_sessions(contra
     async with contract.builder(workspace_access="read", with_data=True).build() as agent:
         result = await agent.ask("Read the concept, text and export the dataset")
     assert result.answer == "done"
-    assert {"knowledge_index", "knowledge_read", "read_text_file", "export_data"} <= set(invoked)
+    # OS and Data keep their isolated NativeMCPSession workers; named OKF
+    # now uses the generic in-memory local MCP connection instead.
+    assert {"read_text_file", "export_data"} <= set(invoked)
+    assert "knowledge_index" not in invoked
+    assert "knowledge_read" not in invoked

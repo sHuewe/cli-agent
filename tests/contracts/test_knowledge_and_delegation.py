@@ -19,7 +19,14 @@ def setup_repository(contract):
     (directory / "concept.md").write_text(
         "---\ntype: concept\ntitle: Contract concept\n---\n" + FACT + "\n", encoding="utf-8")
     (contract.root / "outside.md").write_text(SECRET, encoding="utf-8")
-    contract.project(extra=f'[okf]\nrepository = {json.dumps(str(directory))}\nrequired = true\n')
+    contract.project(extra=f'''[knowledge]
+mcp_servers = ["okf"]
+[[mcp_servers]]
+name = "okf"
+builtin = "okf"
+[mcp_servers.config]
+repository = {json.dumps(str(directory))}
+''')
 
 
 def message_text(request):
@@ -31,22 +38,15 @@ def select_concept(req):
     # actual one received from the real read; never invent a candidate.
     assert contains(req, FACT)
     assert not contains(req, SECRET)
-    token = re.search(r"OKFSEL-[A-Za-z0-9_-]+", message_text(req))
+    token = re.search(r"\bK1\b", message_text(req))
     assert token
-    return json.dumps({
-        "found_content": True, "selected_okf_tokens": [token.group()],
-        "warnings": [], "reason_code": "selected", "coverage": "complete",
-        "covered_aspects": ["contract concept"], "open_questions": [],
-    })
+    return json.dumps({"source_refs": [token.group()], "coverage": "complete"})
 
 
 def read_concept(req):
     assert READ in offered(req)
     assert not contains(req, SECRET)
-    # Choose the navigation ref in the actual root index.
-    ref = re.search(r'"ref"\s*:\s*"(N[0-9]+)"', message_text(req))
-    assert ref
-    return calls(call(READ, {"ref": ref.group(1)}))
+    return calls(call(READ, {"path": "concept.md"}))
 
 
 async def test_okf_selection_is_grounded_and_reentry_respects_shared_budget(contract):
@@ -54,7 +54,7 @@ async def test_okf_selection_is_grounded_and_reentry_respects_shared_budget(cont
 
     def try_escape(req):
         assert READ in offered(req)
-        return calls(call(READ, {"ref": "../outside.md"}))
+        return calls(call(READ, {"path": "../outside.md"}))
 
     def additional(req):
         assert contains(req, FACT)

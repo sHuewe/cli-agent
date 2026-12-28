@@ -45,7 +45,7 @@ Für die lokale Open-Source-Nutzung ist keine Admin-Datei zwingend erforderlich.
 
 Die normale `config.toml` bestimmt, **was der Benutzer verwenden möchte**. Die maschinenweite `admin_config.toml` bestimmt unabhängig davon, **was für die administrativ kontrollierten Netzwerk-, MCP- und Credential-Grenzen verwendet werden darf**. Diese Freigaben können deshalb nicht über die normale Benutzerkonfiguration gelockert werden.
 
-Eine bewusste Ausnahme von diesem Policy-Modell ist der optionale OKF-Knowledge-Root: `[okf].repository` ist eine vom Benutzer explizit ausgewählte **lokale read-only Datenquelle** und keine administrative Freigabe. Der Root darf außerhalb des Projekt-Workspaces liegen. Damit erweitert eine aktivierte OKF-Konfiguration die Menge lokaler Markdown-/Knowledge-Inhalte, die der Knowledge-Lauf lesen und bei Relevanz an das konfigurierte LLM weitergeben kann. Die Auswahl des Roots ist bewusst Teil der Benutzerkonfiguration: Wer einen OKF-Root konfiguriert, wählt damit eine lokale Kontextquelle für das freigegebene LLM aus. Die technische Grenze besteht im Containment innerhalb dieses gewählten Roots, nicht in einer administrativen Allowlist möglicher Roots. Details stehen unter [OKF MCP](docs/mcp/mcp-okf.md).
+Eine bewusste Ausnahme von diesem Policy-Modell ist der optionale OKF-Knowledge-Root: `mcp_servers.config.repository` einer benannten OKF-Quelle ist eine vom Benutzer explizit ausgewählte **lokale read-only Datenquelle** und keine administrative Freigabe. Der Root darf außerhalb des Projekt-Workspaces liegen. Damit erweitert eine aktivierte OKF-Konfiguration die Menge lokaler Markdown-/Knowledge-Inhalte, die der Knowledge-Lauf lesen und bei Relevanz an das konfigurierte LLM weitergeben kann. Die Auswahl des Roots ist bewusst Teil der Benutzerkonfiguration: Wer einen OKF-Root konfiguriert, wählt damit eine lokale Kontextquelle für das freigegebene LLM aus. Die technische Grenze besteht im Containment innerhalb dieses gewählten Roots, nicht in einer administrativen Allowlist möglicher Roots. Details stehen unter [OKF MCP](docs/mcp/mcp-okf.md).
 
 Unter Windows wird die Admin-Policy ausschließlich von folgendem festen Pfad geladen:
 
@@ -678,21 +678,24 @@ Weitere Details und die aktuellen Einschränkungen stehen unter
 ## OKF
 
 ```toml
-[okf]
-repository = "C:/dev/knowledge/okf/bundle"
-max_tool_calls = 200
+[knowledge]
+mcp_servers = ["docs"]
+max_tool_calls = 25
+
+[[mcp_servers]]
+name = "docs"
+builtin = "okf"
+[mcp_servers.config]
+repository = "C:/knowledge/okf/bundle"
 max_read_bytes = 2560000
-compress_min_chars = 20000
-required = true
 ```
 
-`repository` kann bewusst auch außerhalb des Projekt-Workspaces liegen. Der konfigurierte Pfad ist eine **separate lokale read-only Trust Boundary**: Innerhalb dieses Roots begrenzt der OKF-Server seine Dateizugriffe deterministisch, aber die Wahl des Roots selbst stammt aus der normalen Benutzerkonfiguration und wird derzeit nicht durch eine `okf_allowed_roots`-Admin-Policy eingeschränkt. Ein Benutzer oder eine bereitgestellte Projektkonfiguration sollte deshalb nur Knowledge-Repositories auswählen, deren Inhalt an das konfigurierte LLM übermittelt werden darf.
-
-Der konfigurierte Ordner wird dabei **nicht als generischer Markdown-Root behandelt**. Er gilt nur dann als OKF-Repository, wenn direkt im konfigurierten Root eine lesbare `index.md` liegt. Es wird dafür ausdrücklich **nicht rekursiv in Unterverzeichnissen nach einem OKF gesucht**. Fehlt die Root-`index.md`, startet der OKF-Server fail-closed nicht. Normale bzw. nicht OKF-konforme Markdown-Dateien werden zudem nicht über `knowledge_index` angeboten und nicht über `knowledge_read` gelesen. Bei `required = false` läuft die Main-Phase in diesem Fall ohne OKF-Kontext weiter; bei `required = true` wird der Lauf abgebrochen.
-
-Die Root-Auswahl ist dabei bewusst eine Benutzerentscheidung und keine maschinenweite Policy. Das Sicherheitsmodell setzt voraus, dass ein Benutzer Inhalte, auf die er lokal zugreifen darf, dem konfigurierten LLM auch explizit als Kontext bereitstellen darf. OKF ändert diese Datenfreigabeentscheidung nicht, sondern begrenzt den anschließenden Knowledge-Zugriff deterministisch auf das ausgewählte Repository.
-
-Details: [OKF MCP](docs/mcp/mcp-okf.md).
+Der ausgewählte Repository-Root kann bewusst außerhalb des Workspaces liegen.
+Der OKF-MCP begrenzt seine Dateizugriffe read-only auf diesen Root; die Auswahl
+ist eine Benutzerentscheidung, keine Admin-Root-Allowlist. Der Root muss eine
+lesbare `index.md` enthalten. Ohne explizite Knowledge-Auswahl erfolgt kein
+Knowledge-Lauf. Weitere Quellen und alle Konfigurationen:
+[Named Knowledge MCPs](docs/knowledge/named-knowledge-mcps.md).
 
 ## Web-Kontext
 
@@ -780,7 +783,7 @@ Die synthetische Referenzmessage wird für jeden Modelllauf neu aufgebaut und **
 
 Permanente externe Auto-Approvals werden zusätzlich gegen den administrativ gepinnten Tool-Contract geprüft. Ein Drift der modell-sichtbaren Toolbeschreibung oder des `inputSchema` führt nicht zur automatischen Ausführung, sondern zurück zur normalen Approval-Abfrage.
 
-Wenn `[okf]` konfiguriert ist, läuft vor der Main-Phase ein separater Retrieval-Kontext mit den read-only Tools `knowledge_index` und `knowledge_read`.
+Wenn Knowledge explizit konfiguriert ist, nutzt ein separater Agentenlauf die ausgewählten MCP-Tools; Planning kann nur gezielte Knowledge-Aufrufe auslösen.
 
 Mit `tokens` kann die Usage des letzten Agentenlaufs angezeigt werden.
 

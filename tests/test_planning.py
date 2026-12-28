@@ -80,14 +80,15 @@ class PlanningHarness:
         self.max_planning_tool_calls = budget
         self.mcp_tool_timeout = 600
         self._knowledge_reentry_calls = 0
-        self._knowledge_session = object() if knowledge else None
-        self._vector_session = None
-        self._okf_enabled = True
+        from cli_agent.settings.config import KnowledgeConfig
+        self._knowledge_config = KnowledgeConfig(("docs",)) if knowledge else None
+        self._active_servers = {"docs"}
+        self._server_tools = {"docs": [_tool("docs__read")]}
         self._flow_tool_allowlist = None
         self._disabled_tools = set()
         self._skills = SkillHarness()
         self._evidence_state = ProductEvidenceSession() if evidence else None
-        self._tool_routes = {REENTRY: (self, "request_additional_knowledge", object())}
+        self._tool_routes = {REENTRY: (self, "request_additional_knowledge", object()), "docs__read": (self, "read", SimpleNamespace(name="docs"))}
         self.history = [{"role": "user", "content": "Prior scope"}]
         self.questions = []
         self.dumps = []
@@ -121,13 +122,13 @@ class PlanningHarness:
         self.questions.append(args["question"])
         knowledge = {
             "found_content": True,
-            "content": [{"concept": "requirements.md", "content": "Original source text"}],
+            "content": [{"id": "requirements.md", "content": "Original source text"}],
             "coverage": "partial",
             "open_questions": [{"question": "Which inputs?", "reason": "Missing detail", "priority": "high"}],
             "termination_reason": "completed", "retrieval_incomplete": False,
         }
         if len(self.questions) > 1:
-            knowledge["content"].append({"concept": "inputs.md", "content": "Original inputs"})
+            knowledge["content"].append({"id": "inputs.md", "content": "Original inputs"})
         return SimpleNamespace(structuredContent={"status": "ok", "knowledge": knowledge}, isError=False)
 
 
@@ -137,8 +138,6 @@ class PlanningHarness:
 
 def test_adaptive_planning_handoff_preserves_sources_and_reuses_plan_state():
     agent = PlanningHarness([
-        _call("agent__activate_skill", {"name": "planning"}),
-        _call("agent__read_skill_resource", {"skill": "planning", "path": "guide.md"}),
         _call(REENTRY, {"question": "Which requirements?"}),
         _call(REENTRY, {"question": "Which inputs?"}),
         _answer(PLAN),
@@ -150,34 +149,33 @@ def test_adaptive_planning_handoff_preserves_sources_and_reuses_plan_state():
     assert agent._knowledge_reentry_calls == 2
     for _, tools in agent.model_client.calls:
         assert {tool["function"]["name"] for tool in tools} <= {
-            REENTRY, "agent__activate_skill", "agent__read_skill_resource",
+            REENTRY,
         }
     first_messages, _ = agent.model_client.calls[0]
     assert "User-supplied context" in json.dumps(first_messages)
     assert "Prior scope" in json.dumps(first_messages)
-    assert "Use documented prerequisites" in agent.model_client.calls[1][0][0]["content"]
-    assert "Original source text" in json.dumps(agent.model_client.calls[3][0])
-    assert "Which inputs?" in json.dumps(agent.model_client.calls[3][0])
+    assert "Original source text" in json.dumps(agent.model_client.calls[1][0])
+    assert "Which inputs?" in json.dumps(agent.model_client.calls[1][0])
     handoff = build_planning_handoff(agent, result)
     payload = json.loads(handoff.split("\n", 1)[1])
     assert agent._evidence_state.plan == PLAN
     assert payload["plan_installed_in_evidence_state"] is True
-    assert [item["concept"] for item in payload["retrieved_okf_knowledge"]] == [
+    assert [item["id"] for item in payload["retrieved_knowledge"]] == [
         "requirements.md", "inputs.md",
     ]
     assert len(payload["knowledge_requests"]) == 2
     assert payload["knowledge_requests"][1]["source_paths"] == [
-        ["retrieved_okf_knowledge", 0], ["retrieved_okf_knowledge", 1],
+        ["retrieved_knowledge", 0], ["retrieved_knowledge", 1],
     ]
     refs = payload["context_source_refs"]
-    assert len(refs) == 3
+    assert len(refs) == 2
     assert all(item["path"][0] != "knowledge_requests" for item in refs)
     assert all(item["source_ref"].startswith("C") for item in refs)
-    assert "Original skill resource." in handoff
+    assert agent._skills.calls == []
     snapshot = planning_context_snapshot(agent)
     assert snapshot["status"] == "completed"
-    assert snapshot["model_call_count"] == 5
-    assert snapshot["tool_calls"] == 4
+    assert snapshot["model_call_count"] == 3
+    assert snapshot["tool_calls"] == 2
     assert snapshot["knowledge_calls"] == 2
 
 
@@ -227,13 +225,13 @@ def test_planning_handoff_without_evidence_and_chroma_deduplication():
     record = {"id": "chunk-1", "source": "guide", "content": "Original chunk"}
     result = PlanningResult(plan=PLAN, knowledge=[
         {"question": question, "status": "ok", "knowledge": {
-            "backend": "chroma", "found_content": True, "content": [record],
+            "backend": "generic", "found_content": True, "content": [record],
         }}
         for question in ("First", "Second")
     ])
     payload = json.loads(build_planning_handoff(agent, result).split("\n", 1)[1])
     assert payload["initial_plan"] == PLAN
-    assert payload["retrieved_chroma_knowledge"] == [record]
+    assert payload["retrieved_knowledge"] == [record]
     assert "context_source_refs" not in payload
 
 
@@ -251,7 +249,7 @@ def test_planning_handoff_preserves_incomplete_gap_without_evidence_reference():
     gap = {"question": "Missing detail?", "reason": "Not explored.", "priority": "high"}
     result = PlanningResult(knowledge=[{
         "question": "Focused question", "status": "incomplete", "knowledge": {
-            "backend": "chroma", "found_content": False,
+            "backend": "generic", "found_content": False,
             "reason_code": "retrieval_incomplete", "retrieval_incomplete": True,
             "termination_reason": "tool_budget", "coverage": "unknown",
             "open_questions": [gap],
@@ -414,8 +412,8 @@ def test_planning_knowledge_failure_is_recoverable_and_retains_prior_sources(fai
                 for kind, payload in events if kind == "tool_finished"}
     assert finished == {"first": "success", "second": "error"}
     payload = json.loads(build_planning_handoff(agent, result).split("\n", 1)[1])
-    assert payload["retrieved_okf_knowledge"] == [
-        {"concept": "requirements.md", "content": "Original source text"},
+    assert payload["retrieved_knowledge"] == [
+        {"id": "requirements.md", "content": "Original source text"},
     ]
     assert len(payload["context_source_refs"]) == 1
     assert payload["knowledge_requests"][1]["error_type"] == expected_type
@@ -450,19 +448,6 @@ def test_planning_rejects_malformed_tool_arguments_before_dispatch(raw_arguments
     assert planning_context_snapshot(agent)["tool_calls"] == 1
 
 
-@pytest.mark.parametrize("mode,expected", [("okf", False), ("chroma", True)])
-def test_planning_disabled_okf_does_not_expose_hybrid_backend_but_allows_independent_chroma(mode, expected):
-    agent = PlanningHarness([_answer()])
-    agent._okf_enabled = False
-    agent._vector_config = SimpleNamespace(mode=mode)
-    agent._vector_session = object()
-
-    result = asyncio.run(run_planning(agent, "Simple task"))
-
-    assert result.status == "completed"
-    assert agent.questions == []
-    names = {tool["function"]["name"] for tool in agent.model_client.calls[0][1]}
-    assert (REENTRY in names) is expected
 
 
 def test_planning_handoff_preserves_initial_plan_when_evidence_state_rejects_it():
@@ -487,8 +472,7 @@ def test_planning_handoff_preserves_initial_plan_when_evidence_state_rejects_it(
 
 
 @pytest.mark.parametrize("backend,key,id_field", [
-    ("okf", "retrieved_okf_knowledge", "concept"),
-    ("chroma", "retrieved_chroma_knowledge", "id"),
+    ("generic", "retrieved_knowledge", "id"),
 ])
 def test_planning_handoff_filters_malformed_records_without_registering_sources(backend, key, id_field):
     agent = PlanningHarness([])

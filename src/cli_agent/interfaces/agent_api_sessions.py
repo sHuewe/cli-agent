@@ -8,15 +8,12 @@ from __future__ import annotations
 
 from cli_agent.models.image_input import ImageAttachment, MAX_IMAGE_HISTORY_BYTES, normalize_images, user_message
 
-import argparse
 import asyncio
 import base64
 import json
 import secrets
 import uuid
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Callable
 
 from cli_agent.interfaces.web_ui import WebUiApprovalBroker
@@ -575,12 +572,10 @@ class AgentSession:
         """
         agent = self.agent
         main_limit = max(0, int(getattr(agent, "max_tool_calls", 200)))
-        okf = getattr(agent, "_okf_options", None)
-        vector = getattr(agent, "_vector_config", None)
-        knowledge_limit = 0
-        if okf is not None or vector is not None:
-            knowledge_limit = max(0, int(getattr(okf, "max_tool_calls", 100)))
-        tool_budget = main_limit + 3 * knowledge_limit
+        knowledge = getattr(agent, "_knowledge_config", None)
+        knowledge_limit = int(knowledge.max_tool_calls) if knowledge is not None else 0
+        reentries = max(0, int(getattr(agent, "max_additional_knowledge_calls", 5)))
+        tool_budget = main_limit + (1 + reentries) * knowledge_limit
         calculated = tool_budget * REPLAY_EVENTS_PER_TOOL + REPLAY_LIFECYCLE_ALLOWANCE
         return max(MAX_EVENTS_PER_RUN, calculated)
 

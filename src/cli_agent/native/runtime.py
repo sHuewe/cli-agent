@@ -42,7 +42,7 @@ class ProductPhase:
     max_calls_per_response: int | None = None
 
     def __init__(self, agent, *, messages, tools, routes, enabled_server_names,
-                 max_tool_calls, knowledge_state, max_concept_reads,
+                 max_tool_calls, knowledge_state,
                  state, reserved_tool_call_ids=None):
         self.agent = agent
         self.messages = messages
@@ -51,7 +51,6 @@ class ProductPhase:
         self.enabled_server_names = enabled_server_names
         self.max_tool_calls = max_tool_calls
         self.knowledge_state = knowledge_state
-        self.max_concept_reads = max_concept_reads
         self.state = state
         self.reserved_tool_call_ids = set(reserved_tool_call_ids or ())
         self.offered_names: set[str] = set()
@@ -60,7 +59,6 @@ class ProductPhase:
         self.results = {}
         self.external_resolved = False
         self.rejections = []
-        self.selection_only = False
         self.request_limit = None
         self.empty_responses = 0
         self.native_evidence_names = frozenset()
@@ -207,13 +205,13 @@ class ProductPhase:
         external = [c for c in self.accepted if c["function"]["name"] not in EVIDENCE_TOOL_NAMES]
         start = len(self.messages)
         if external:
-            self.selection_only = await dispatch_batch(
+            await dispatch_batch(
                 self.agent, message=self.pending, messages=self.messages,
                 tool_calls=external, routes=self.routes,
                 enabled_server_names=self.enabled_server_names, max_tool_calls=self.max_tool_calls,
                 phase=self.phase, knowledge_state=self.knowledge_state,
-                max_concept_reads=self.max_concept_reads, state=self.state,
-                knowledge_selection_only_mode=self.selection_only,
+                state=self.state,
+
                 transient_rejections=self.rejections,
             )
         # Session-bound SDK agents keep the worker lease as their effect
@@ -352,12 +350,12 @@ class ProductPhase:
 def create_product_phase(agent, *, phase: str, **kwargs) -> ProductPhase:
     """Select an explicit product phase; no generic unknown-phase fallback."""
     from cli_agent.native.conversation_phase import MainPhase, SubPhase
-    from cli_agent.native.knowledge_phase import KnowledgePhase
     from cli_agent.native.generic_knowledge_phase import GenericKnowledgePhase
     from cli_agent.runtime.generic_knowledge import SourceRegistry
 
-    knowledge_cls = GenericKnowledgePhase if isinstance(kwargs.get("knowledge_state"), SourceRegistry) else KnowledgePhase
-    phases = {"main": MainPhase, "sub": SubPhase, "knowledge": knowledge_cls}
+    if phase == "knowledge" and not isinstance(kwargs.get("knowledge_state"), SourceRegistry):
+        raise ValueError("Knowledge requires a host-owned source registry.")
+    phases = {"main": MainPhase, "sub": SubPhase, "knowledge": GenericKnowledgePhase}
     try:
         cls = phases[phase]
     except KeyError:

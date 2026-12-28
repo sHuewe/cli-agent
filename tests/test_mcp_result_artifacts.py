@@ -56,9 +56,9 @@ async def _execute(agent: CliAgent, response: object) -> str:
         max_tool_calls=2,
         phase="main",
         knowledge_state=None,
-        max_concept_reads=None,
+
         calls=0,
-        knowledge_selection_only_mode=False,
+
         transient_rejections=[],
     )
     return next(message["content"] for message in messages if message.get("role") == "tool")

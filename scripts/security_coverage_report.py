@@ -13,7 +13,7 @@ SECURITY_MODULES = (
     "platform/logging_setup.py", "platform/workspace_io.py",
     "platform/workspace_atomic_write.py", "platform/os_operations.py",
     "runtime/agent_mcp.py", "runtime/agent_tool_calls.py", "runtime/product_phase.py",
-    "runtime/knowledge_tool_calls.py", "runtime/tool_result_delivery.py",
+    "runtime/generic_knowledge.py", "runtime/tool_result_delivery.py",
     "runtime/sandbox_tools.py", "runtime/skills.py",
     "interfaces/agent_api.py", "interfaces/api_routes.py",
     "interfaces/browser_routes.py", "interfaces/session_persistence.py",

@@ -112,7 +112,7 @@ class UsageRecordingModel(RecordingModel):
         self.calls.append((messages.copy(), tools.copy()))
         self.last_usage = self.pending_usages.pop(0)
         self.usage_history.append(self.last_usage)
-        return {"role": "assistant", "content": "ok"}
+        return {"role": "assistant", "content": '{"source_refs": []}' if messages[0].get("content") == "Knowledge" else "ok"}
 
 
 def make_agent(
@@ -348,6 +348,7 @@ def test_loop_token_usage_preserves_missing_requests() -> None:
 
 
 def test_tokens_command_reports_main_and_knowledge_usage(tmp_path: Path) -> None:
+    from cli_agent.runtime.generic_knowledge import SourceRegistry
     model = UsageRecordingModel(
         [
             TokenUsage(input_tokens=1_500, output_tokens=100, total_tokens=1_600),
@@ -364,6 +365,7 @@ def test_tokens_command_reports_main_and_knowledge_usage(tmp_path: Path) -> None
             enabled_server_names=None,
             max_tool_calls=1,
             phase="knowledge",
+            knowledge_state=SourceRegistry(10000),
         )
     )
     asyncio.run(

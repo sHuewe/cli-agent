@@ -625,8 +625,11 @@ def vision_agent_options(config: AppConfig) -> dict[str, Any]:
 
 
 def knowledge_agent_options(config: AppConfig) -> dict[str, Any]:
-    """Forward both legacy and named Knowledge settings at every entry point."""
-    options = {"okf": config.okf, "knowledge_vector": config.knowledge_vector}
+    """Reject removed runtime modes; indexing configuration remains independent."""
+    if config.okf is not None or config.knowledge_vector is not None:
+        raise ValueError("Legacy [okf]/[knowledge.vector] runtime configuration was removed; migrate to named [knowledge].mcp_servers.")
+    # Keep null legacy constructor arguments for compatible factories.
+    options = {"okf": None, "knowledge_vector": None}
     if getattr(config, "knowledge", None) is not None:
         options["knowledge_config"] = config.knowledge
     return options

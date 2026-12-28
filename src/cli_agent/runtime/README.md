@@ -1,10 +1,10 @@
 # Agent orchestration
 
-`agent.py` builds the agent, `agent_conversation.py` manages conversation messages and the explicit preparation-phase sequence (`_run_preparation_phases`), `product_phase.py` owns product-specific batch reservation and effect dispatch for the native Pydantic AI graph (shared live external toolset and deferred resolver in `../native/toolsets.py` and `../native/deferred.py`), `agent_mcp.py` manages MCP server/tool lifecycle, `agent_tool_calls.py` executes tool requests and `agent_prompts.py` supplies prompt content.
+`agent.py` builds the agent, `agent_conversation.py` manages conversation messages and the explicit preparation-phase sequence (`_run_preparation_phases`), `product_phase.py` owns product-specific batch reservation and effect dispatch for the native Pydantic AI graph (shared live external toolset and deferred resolver in `../native/toolsets.py` and `../native/deferred.py`), `agent_mcp.py` manages MCP server/tool lifecycle, `agent_tool_calls.py` executes tool requests and `generic_knowledge.py` supplies backend-independent source selection and retrieval guidance.
 
 The tool-bearing phases share native graph setup in `../native/phase_graph.py`.
 `../native/runtime.py` owns the common product effect admission and lifecycle;
-`../native/conversation_phase.py` and `../native/knowledge_phase.py` own
+`../native/conversation_phase.py` and `../native/generic_knowledge_phase.py` own
 the phase-specific policies. `planning.py` handles read-only preparation
 independently of Main.
 
@@ -14,7 +14,7 @@ and the actual transport invocation in that order. `tool_result_delivery.py`
 owns the raw outcome reporting, fail-closed metadata-only projection,
 compression, evidence snapshots and user notices. The legacy Knowledge
 navigation/selection checks and retrieval limits are isolated in
-`knowledge_tool_calls.py`. Do not bypass these product guarantees by calling
+`generic_knowledge.py`. Do not bypass these product guarantees by calling
 an unwrapped native toolset directly from a product phase.
 
 `sub_run_scope.py` installs the delegated evidence, model, skills and sandbox

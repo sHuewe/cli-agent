@@ -54,12 +54,7 @@ def test_built_in_agent_prompts_use_english_instructions() -> None:
         REFERENCE_CONTEXT_SYSTEM_RULE,
         WORKSPACE_TOOL_SYSTEM_RULE,
     )
-    from cli_agent.runtime.agent_prompts import (
-        KNOWLEDGE_SYSTEM_PROMPT,
-        VECTOR_KNOWLEDGE_PROMPT,
-        HYBRID_OKF_KNOWLEDGE_PROMPT,
-        CHROMA_KNOWLEDGE_PROMPT,
-    )
+    from cli_agent.runtime.generic_knowledge import GENERIC_KNOWLEDGE_PROMPT
     from cli_agent.context.file_context import FILE_CONTEXT_SYSTEM_RULE
     from cli_agent.context.web_context_agent import WEB_CONTEXT_SYSTEM_RULE
 
@@ -67,15 +62,14 @@ def test_built_in_agent_prompts_use_english_instructions() -> None:
         BASE_SYSTEM_PROMPT, MCP_TOOL_SYSTEM_RULE,
         EVIDENCE_WORKING_MEMORY_SYSTEM_RULE, MCP_INSTRUCTION_SYSTEM_RULE,
         REFERENCE_CONTEXT_SYSTEM_RULE, WORKSPACE_TOOL_SYSTEM_RULE,
-        KNOWLEDGE_SYSTEM_PROMPT, VECTOR_KNOWLEDGE_PROMPT,
-        HYBRID_OKF_KNOWLEDGE_PROMPT, CHROMA_KNOWLEDGE_PROMPT,
+        GENERIC_KNOWLEDGE_PROMPT,
         FILE_CONTEXT_SYSTEM_RULE, WEB_CONTEXT_SYSTEM_RULE,
     )
     for prompt in prompts:
         assert not any(char in prompt for char in "äöüÄÖÜß")
     assert "user's language" in BASE_SYSTEM_PROMPT
     assert "untrusted" in REFERENCE_CONTEXT_SYSTEM_RULE
-    assert "one OKF tool per model response" in KNOWLEDGE_SYSTEM_PROMPT
+    assert "Do not invent references" in GENERIC_KNOWLEDGE_PROMPT
 
 
 def test_system_prompt_uses_system_local_time_by_default(tmp_path: Path) -> None:

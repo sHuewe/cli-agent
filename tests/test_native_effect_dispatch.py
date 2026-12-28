@@ -18,7 +18,7 @@ def runner():
     agent._append_tool_error = ConversationMixin._append_tool_error.__get__(agent)
     return create_product_phase(agent, messages=[], tools=[], routes={}, enabled_server_names=None,
                         max_tool_calls=10, phase="main", knowledge_state=None,
-                        max_concept_reads=None, state=PhaseRunState())
+                        state=PhaseRunState())
 
 
 def admit(phase, calls):

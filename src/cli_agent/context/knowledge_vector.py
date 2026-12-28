@@ -16,7 +16,6 @@ import struct
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -755,65 +754,3 @@ async def _update_index_unlocked(
     finally:
         # Closing twice is harmless for sqlite3, and also handles no-op/error.
         old.close()
-
-
-class VectorKnowledgeSession:
-    """Read-only tool adapter used exclusively inside the Knowledge phase."""
-
-    def __init__(self, config: VectorKnowledgeConfig, *, root: Path, path: Path, network: NetworkConfig,
-                 credential_rules: tuple[Any, ...] = (), okf_max_read_bytes: int = MAX_SOURCE_BYTES) -> None:
-        if config.mode != "okf":
-            raise ValueError("Only OKF-based vector search is supported.")
-        self.config = config
-        self.root = root
-        self.okf_max_read_bytes = okf_max_read_bytes
-        self.embedder = EmbeddingProvider(config, network, credential_rules)
-        self.store = SQLiteKnowledgeStore(path)
-        try:
-            self.dimension = self.store.check(
-                root=root, mode=config.mode, provider=config.provider,
-                model=config.model, endpoint=self.embedder.endpoint_identity,
-                max_read_bytes=okf_max_read_bytes,
-            )
-        except Exception:
-            self.store.close()
-            raise
-
-    def close(self) -> None:
-        self.store.close()
-
-    async def search(self, query: str) -> dict[str, Any]:
-        if not isinstance(query, str) or not query.strip() or len(query) > MAX_SEARCH_QUERY:
-            raise ValueError("Knowledge search query is empty or too long.")
-        vector = (await self.embedder.embed([query]))[0]
-        if len(vector) != self.dimension:
-            raise ValueError("Embedding model does not match the index dimension.")
-        # Bound expensive source re-reads even if a large part of the index is
-        # stale. Searching all stored vectors is the current SQLite backend's
-        # expected cost; validating all source files is not.
-        candidate_limit = min(
-            MAX_STALE_CANDIDATES, max(10, self.config.search_limit * 5)
-        )
-        candidates = self.store.search(vector, limit=candidate_limit)
-        # Hide stale/deleted documents and confirm the selected root again.
-        hits = []
-        for item in candidates:
-            try:
-                current = _read_source(self.root, item["path"], mode=self.config.mode, max_read_bytes=self.okf_max_read_bytes)
-            except (OSError, ValueError):
-                continue
-            if hashlib.sha256(current.encode("utf-8")).hexdigest() == self.store.source_sha(item["path"]):
-                hits.append(item)
-                if len(hits) >= self.config.search_limit:
-                    break
-        return {"query": query, "entries": hits}
-
-    async def call_tool(self, name: str, arguments: dict[str, Any]):
-        try:
-            if name == "knowledge_search":
-                data = await self.search(arguments["query"])
-            else:
-                raise ValueError("Unsupported Knowledge tool.")
-            return SimpleNamespace(structuredContent=data, content=[], isError=False)
-        except (ValueError, OSError, KeyError) as exc:
-            return SimpleNamespace(structuredContent={"error": str(exc)}, content=[], isError=True)

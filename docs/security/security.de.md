@@ -19,7 +19,7 @@
 ### OKF-Knowledge-Root als separate lokale Read-Boundary
 
 **Designentscheidung / separate Trust Boundary:** Der optionale OKF-Root ist bewusst nicht
-an den Projekt-Workspace gebunden. `[okf].repository` wird aus der normalen
+an den Projekt-Workspace gebunden. `mcp_servers.config.repository` (named OKF source) wird aus der normalen
 Benutzer-/Projektkonfiguration gelesen und darf absolut sein beziehungsweise auf
 ein Verzeichnis außerhalb des Workspaces zeigen. Eine administrative
 `okf_allowed_roots`-Policy existiert derzeit nicht.

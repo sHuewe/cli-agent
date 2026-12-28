@@ -116,8 +116,7 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 | `mcp_servers[].main_enabled` | boolean; external true, named built-in false | Include this instance in Main as well as any explicitly selected Knowledge catalog. |
 | `mcp_servers[].config` | table; backend-specific | See all [named Knowledge source options](../knowledge/named-knowledge-mcps.md). |
 
-Named sources replace, rather than combine with, legacy `[okf]` and
-`[knowledge.vector]`. Project arrays replace inherited lists.
+Legacy `[okf]` and `[knowledge.vector]` are no longer supported for agent retrieval. Project arrays replace inherited lists.
 
 ## A2A agents
 
@@ -129,33 +128,9 @@ Named sources replace, rather than combine with, legacy `[okf]` and
 | `a2a_agents[].enabled` | boolean; `true` | Enable this peer. |
 | `a2a_agents[].timeout_seconds` | number; `300` | Peer request timeout in seconds. |
 
-## OKF
+## Standalone indexing configuration
 
-| TOML key | Type / default | Meaning / constraints |
-| --- | --- | --- |
-| `okf.repository` | path; required if table present | Explicit read-only repository root containing index.md. |
-| `okf.max_tool_calls` | integer; `25` | Knowledge MCP tool-call limit. |
-| `okf.max_read_bytes` | integer; `2560000` | Maximum bytes read. |
-| `okf.compress_min_chars` | integer; `20000` | Compression threshold. |
-| `okf.required` | boolean; `true` | Whether Knowledge failures are required failures. |
-| `okf.best_effort` | boolean; `false` | Enable best-effort retrieval behavior. |
-| `okf.structured_selection` | boolean; `false` | Enable structured selection. |
-
-## Vector knowledge
-
-| TOML key | Type / default | Meaning / constraints |
-| --- | --- | --- |
-| `knowledge.vector.backend` | string; `sqlite` | `sqlite` (OKF required) or optional `chroma`. |
-| `knowledge.vector.mode` | string; `okf` | SQLite only; omit for Chroma. |
-| `knowledge.vector.database` | string; `knowledge.sqlite` | Database path; for backend-specific semantics see vector guide. |
-| `knowledge.vector.collection` | string; `knowledge` | Chroma only. |
-| `knowledge.vector.provider` | string; `ollama` | Embedding provider: `ollama` or `openai`. |
-| `knowledge.vector.model` | string; `embeddinggemma` | Embedding model identifier. |
-| `knowledge.vector.base_url` | string; `http://localhost:11434` | Embedding endpoint (not the Ollama chat `/v1` default). |
-| `knowledge.vector.api_key_env` | string; unset | Embedding credential environment variable name. |
-| `knowledge.vector.search_limit` | integer; `5` | 1–20 search results. |
-| `knowledge.vector.max_files` | integer; `10000` | SQLite only; 1–100000. |
-| `knowledge.vector.required` | boolean; `true` | Require configured vector retrieval. |
+The standalone SQLite indexing utility can still read its own legacy configuration; see [Vector knowledge](../knowledge/knowledge-vector.md). Agent startup rejects those sections.
 
 ## Skills
 

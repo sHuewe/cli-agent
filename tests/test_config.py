@@ -285,7 +285,9 @@ def test_default_config_is_created_from_safe_packaged_template(tmp_path: Path, m
     assert "[network]" not in active_lines
     assert not any(line.startswith("allow_untrusted_stdio") for line in active_lines)
     assert "# [[mcp_servers]]" in content
-    assert "# [okf]" in content
+    assert "# [knowledge]" in content
+    assert '# builtin = "okf"' in content
+    assert "# [okf]" not in content
 
 
 def test_existing_default_config_is_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
