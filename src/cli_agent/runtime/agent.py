@@ -8,7 +8,6 @@ from cli_agent.runtime.a2a_client import A2AClient
 
 import datetime
 import logging
-from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -24,7 +23,7 @@ from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS
 from cli_agent.runtime.agent_mcp import McpLifecycleMixin
 from cli_agent.runtime.agent_tools import AgentToolsMixin
 from cli_agent.security.mcp_authorization import McpAuthorizationMixin
-from cli_agent.state.agent_types import ApprovalCallback, EffectToolSession, ServerConfig, ToolRoute, UserMessageCallback
+from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, UserMessageCallback
 from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig, KnowledgeConfig
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 from cli_agent.state.product_evidence import ProductEvidenceSession
@@ -140,16 +139,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         self._knowledge_reentry_calls = 0
         self._knowledge_reentry_seen: set[str] = set()
         self.history: list[dict[str, Any]] = []
-        self._exit_stack: AsyncExitStack | None = None
-        self._sessions: dict[str, EffectToolSession] = {}
-        self._server_stacks: dict[str, AsyncExitStack] = {}
-        self._server_configs: dict[str, ServerConfig] = {}
-        self._tool_routes: dict[str, ToolRoute] = {}
-        self._tool_identities: dict[str, tuple[str, str]] = {}
-        self._server_tools: dict[str, list[dict[str, Any]]] = {}
-        self._server_instructions: dict[str, str] = {}
-        self._server_untrusted_instructions: dict[str, str] = {}
-        self._active_servers: set[str] = set()
+        self._initialize_mcp_state()
 
     def _initialize_skills(
         self, skills, initial_skills, automatic_skills, sandbox_policy, skill_resources,

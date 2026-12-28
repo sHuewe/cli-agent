@@ -7,6 +7,13 @@
 contract-bound auto-approval and interactive approval.
 `agent_conversation.py` manages conversation messages and the explicit preparation-phase sequence (`_run_preparation_phases`), `product_phase.py` owns product-specific batch reservation and effect dispatch for the native Pydantic AI graph (shared live external toolset and deferred resolver in `../native/toolsets.py` and `../native/deferred.py`), `agent_mcp.py` manages MCP server/tool lifecycle, `agent_tool_calls.py` executes tool requests and `generic_knowledge.py` supplies backend-independent source selection and retrieval guidance.
 
+MCP lifecycle owns one live session registry. `mcp_catalog.py` stages discovery
+without modifying that registry. Metadata validation, reserved-name and
+historic-identity checks, and instruction-trust classification must succeed
+before committing discovery. Disconnect invalidates routes and session grants
+before closing transports; pending approvals cannot grant access to a replacement
+connection. Native MCP handshakes remain behind the guarded stdio/HTTP connectors.
+
 The tool-bearing phases share native graph setup in `../native/phase_graph.py`.
 `../native/runtime.py` owns the common product effect admission and lifecycle;
 `../native/conversation_phase.py` and `../native/generic_knowledge_phase.py` own

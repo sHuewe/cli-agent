@@ -172,6 +172,9 @@ class McpAuthorizationMixin:
     async def _approve_tool_call(self, tool_name: str, arguments: dict[str, Any]) -> bool:
         # Events contain metadata only; approval arguments are sent solely to
         # the trusted Python callback and never to general event consumers.
+        # A session grant must never outlive the MCP connection for which
+        # it was requested. Capture its identity before UI/callback awaits.
+        original_route = getattr(self, "_tool_routes", {}).get(tool_name)
         callback = getattr(self, "event_callback", None)
         call_id = getattr(self, "_agui_approval_call_id", None)
         if callback is not None:
@@ -187,8 +190,14 @@ class McpAuthorizationMixin:
             except Exception as exc:
                 logger.error("tool_call_approval_failed name=%s error_type=%s", tool_name, type(exc).__name__)
         if isinstance(decision, str) and decision.casefold() == "session":
-            self._session_approved_tools.add(tool_name)
-            approved, status = True, "session"
+            if original_route is not None and (
+                getattr(self, "_tool_routes", {}).get(tool_name) is not original_route
+                or original_route[2].name not in self._active_servers
+            ):
+                approved, status = False, "denied"
+            else:
+                self._session_approved_tools.add(tool_name)
+                approved, status = True, "session"
         elif decision is True:
             approved, status = True, "approved"
         else:

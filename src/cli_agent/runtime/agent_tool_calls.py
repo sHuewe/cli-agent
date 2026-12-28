@@ -321,6 +321,12 @@ async def _execute_call(call, routes, enabled_server_names, knowledge_state):
     if admitted is None:
         return
     route, arguments = admitted
+    # Schema validation can await; do not solicit or cache an approval for
+    # a route which has already been disconnected/replaced.
+    if not _route_still_authorized(agent, exposed_name, route, routes, enabled_server_names, phase):
+        record_security_event(agent, "tool_rejected", "disabled", identifier=exposed_name)
+        call.reject("The tool or its connection is no longer authorized. No tool call was sent.")
+        return
     if not await _approve_mcp_call(call, route, arguments):
         return
     await _dispatch_mcp_call(call, route, arguments, routes, enabled_server_names, knowledge_state)
