@@ -106,6 +106,9 @@ async def _compress_result(agent, *, phase, messages, exposed_name, arguments,
     compressed = False
     should_compress = (
         not metadata_only
+        # Named Knowledge selects exactly the delivered source text. A
+        # model-generated compression would itself become a cited snapshot.
+        and not (phase == "knowledge" and getattr(agent, "_knowledge_config", None) is not None)
         and bool(getattr(server_config, "compress_result", False))
         and len(result_text)
         >= int(getattr(server_config, "compress_min_chars", 12_000))
@@ -208,20 +211,36 @@ async def _project_result(agent, *, phase, messages, exposed_name, arguments,
     return _ResultProjection(raw_result_text, model_result_text, result_text, compressed, artifact_failed)
 
 
+def _knowledge_reentry_snapshot(result):
+    """Only selected, host-assembled source records can support an evidence.
+
+    Summary, coverage, reason and open questions remain in the tool's visible
+    response. They are model assessments, not independently retrieved text.
+    This also excludes duplicate/limited/empty successful responses.
+    """
+    envelope = getattr(result, "structuredContent", None)
+    if not isinstance(envelope, dict) or envelope.get("status") not in {"ok", "incomplete"}:
+        return None
+    knowledge = envelope.get("knowledge")
+    if not isinstance(knowledge, dict) or knowledge.get("found_content") is not True:
+        return None
+    records = knowledge.get("content")
+    if not isinstance(records, list) or not records or any(
+        not isinstance(record, dict) or not isinstance(record.get("content"), str)
+        or not record["content"].strip() for record in records
+    ):
+        return None
+    return json.dumps({"knowledge": {"content": records}}, ensure_ascii=False)
+
+
 def _record_result_source(agent, *, phase, result, exposed_name, tool_message,
                           projection, metadata_only, is_error, knowledge_selection_token):
     evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
-    # An empty incomplete Knowledge handoff is an advisory gap report,
-    # not a source supporting domain facts. Do not expose it as evidence.
-    structured = getattr(result, "structuredContent", None)
-    incomplete_without_sources = (
-        exposed_name == "knowledge_reentry__request_additional_knowledge"
-        and isinstance(structured, dict)
-        and structured.get("status") == "incomplete"
-        and isinstance(structured.get("knowledge"), dict)
-        and structured["knowledge"].get("found_content") is False
-    )
-    if evidence is not None and not is_error and not projection.artifact_failed and not incomplete_without_sources:
+    snapshot = projection.model if metadata_only or knowledge_selection_token is not None else projection.raw
+    if exposed_name == "knowledge_reentry__request_additional_knowledge":
+        # Metadata-only responses must never acquire a raw source snapshot.
+        snapshot = None if metadata_only else _knowledge_reentry_snapshot(result)
+    if evidence is not None and not is_error and not projection.artifact_failed and snapshot is not None:
         metadata = None
         if metadata_only:
             try:
@@ -236,8 +255,7 @@ def _record_result_source(agent, *, phase, result, exposed_name, tool_message,
             agent, tool_message, str(exposed_name), source=True,
             attributes=product_result_metadata(artifact_metadata=metadata),
             # Preserve the actual authorized snapshot, not an abbreviation.
-            snapshot=projection.model if metadata_only or knowledge_selection_token is not None
-            else projection.raw,
+            snapshot=snapshot,
         )
     elif is_error or projection.artifact_failed:
         record_tool_result(agent, tool_message, str(exposed_name), success=False)

@@ -228,6 +228,7 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
     from cli_agent.state.plan import PLAN_TOOL_NAME
 
     agent = CliAgent.__new__(CliAgent)
+    agent._server_configs = {"os": McpServerConfig(name="os", built_in=True)}
     agent._server_tools = {
         "os": [{"type": "function", "function": {"name": "os__read_file"}}],
     }

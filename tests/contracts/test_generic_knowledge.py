@@ -213,3 +213,42 @@ async def test_session_bound_knowledge_agent_retains_sdk_contract(contract):
         result = await agent.get_knowledge_agent().run("Retrieve index", deps=deps)
         assert result.output.selected_okf_tokens == ["K1"]
         assert deps.retrieved["content"][0]["source_ref"] == "K1"
+
+
+@pytest.mark.parametrize("selected", [False, True])
+async def test_named_reentry_keeps_assessment_visible_without_granting_evidence_authority(contract, selected):
+    setup_sources(contract, selection='["docs"]')
+
+    def request_more(req):
+        assert REENTRY in offered(req)
+        return calls(call(REENTRY, {"question": "Retrieve the actual fact"}))
+
+    def search(req):
+        assert "docs__knowledge_read" in offered(req)
+        return calls(call("docs__knowledge_read", {"path": "fact.md"}))
+
+    def assess(req):
+        assert contains(req, FACT)
+        return json.dumps({"source_refs": ["K1"] if selected else [],
+                           "summary": "UNSUPPORTED-ASSESSMENT", "coverage": "partial"})
+
+    def main(req):
+        # The real native evidence capability annotates the reentry return,
+        # not the LLM's advisory selection result.
+        visible_results = [json.loads(m["content"]) for m in req["messages"]
+                           if m["role"] == "tool" and "UNSUPPORTED-ASSESSMENT" in m["content"]]
+        assert len(visible_results) == 1
+        result = visible_results[0]
+        assert result["knowledge"]["summary"] == "UNSUPPORTED-ASSESSMENT"
+        if selected:
+            assert result["source_ref"].startswith("S")
+            assert FACT in json.dumps(result["knowledge"]["content"])
+        else:
+            assert "source_ref" not in result
+            assert not result["knowledge"]["content"]
+        return "answer"
+
+    contract.provider.script(json.dumps({"source_refs": []}),
+                             request_more, search, assess, main)
+    async with contract.builder().build() as agent:
+        assert (await agent.ask("Find a fact")).answer == "answer"

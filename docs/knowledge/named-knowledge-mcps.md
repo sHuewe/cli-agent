@@ -102,7 +102,10 @@ A configured source which fails to initialize is an error.
   tool responses. The host checks the selection against issued references and
   transfers the actual delivered results, not LLM-generated summaries as facts.
   In Main/Planning, selected content enters the existing context-source and
-  Evidence machinery; summaries and coverage remain advisory.
+  Evidence machinery; summaries and coverage remain advisory. During reentry,
+  only selected source records are retained in the Evidence snapshot; empty
+  selections never receive a source reference. Named Knowledge does not apply
+  LLM result compression because the delivered text is the source snapshot.
 - The legacy `[okf]` and `[knowledge.vector]` settings remain operational for
   existing configurations, including the legacy SDK output schema. They cannot
   be combined with the new named selection; migrate to named definitions to

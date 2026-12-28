@@ -200,7 +200,9 @@ jobs:
       - name: Verify Chroma and LanceDB are installed (no optional skip in this job)
         run: uv run --frozen --extra dev --extra telemetry --extra rag --extra lance python -c "import chromadb, lancedb"
       - name: Run vector Knowledge contracts
-        run: uv run --frozen --extra dev --extra telemetry --extra rag --extra lance python -m pytest tests/contracts/test_optional_chroma.py tests/test_sdk_vector_rag.py tests/test_chroma_agent_knowledge.py tests/contracts/test_generic_knowledge.py -q
+        run: uv run --frozen --extra dev --extra telemetry --extra rag --extra lance python -m pytest tests/contracts/test_optional_chroma.py tests/contracts/test_generic_knowledge.py -q
+      - name: Run vector Knowledge unit tests
+        run: uv run --frozen --extra dev --extra telemetry --extra rag --extra lance python -m pytest tests/test_sdk_vector_rag.py tests/test_chroma_agent_knowledge.py -q
       - name: Run optimized vector Knowledge contracts
         run: uv run --frozen --extra dev --extra telemetry --extra rag --extra lance python -O -m pytest tests/contracts/test_optional_chroma.py tests/contracts/test_generic_knowledge.py -q
 
