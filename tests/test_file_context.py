@@ -101,9 +101,9 @@ def test_context_agent_exposes_multiple_files_as_reference_payload(
         file_contexts=contexts,
     )
 
-    payload = agent._reference_context_payload(knowledge="known")
+    payload = agent._reference_context_payload(knowledge='{"content":[{"id":"K1","content":"known"}]}')
 
-    assert payload["retrieved_okf_knowledge"] == "known"
+    assert payload["retrieved_knowledge"] == [{"id": "K1", "content": "known"}]
     assert payload["local_reference_files"] == [
         {"workspace_path": "one.txt", "content": "one"},
         {"workspace_path": "two.txt", "content": "two"},

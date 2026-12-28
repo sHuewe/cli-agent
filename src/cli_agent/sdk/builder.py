@@ -18,7 +18,6 @@ from cli_agent.settings.config import (
     AppConfig, ModelConfig, McpServerConfig, KnowledgeConfig, load_config, default_config_file,
     _model_config, _mcp_server_config, _agent_config, _vision_config,
 )
-from cli_agent.security.network_policy import NetworkConfig, LOCAL_HOSTS
 from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, validate_a2a_credentials
 
 
@@ -243,9 +242,9 @@ class AgentBuilder:
                 )
                 if _mcp_server_config(definition) != server:
                     raise ValueError("Invalid MCP project configuration.")
+        from cli_agent.settings.config import knowledge_agent_options
+        knowledge_agent_options(config)
         if config.knowledge is not None:
-            if config.okf is not None or config.knowledge_vector is not None:
-                raise ValueError("Named and legacy Knowledge configurations cannot be combined.")
             unknown = set(config.knowledge.mcp_servers) - {s.name for s in config.mcp_servers} - {"os", "data"}
             if unknown:
                 raise ValueError(f"Unknown Knowledge MCP servers: {sorted(unknown)}")

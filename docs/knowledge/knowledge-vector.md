@@ -1,140 +1,34 @@
-# Optional OKF and Chroma knowledge retrieval
+# Vector knowledge: named MCPs and standalone indexing
 
-## Externally managed ChromaDB in the agent's Knowledge phase
+For agent retrieval, configure [named Knowledge MCPs](named-knowledge-mcps.md).
+ChromaDB and LanceDB query externally managed stores using configured query
+embeddings. They expose read-only search tools; no automatic search or
+ingestion executes before the Knowledge model. For Chroma use the optional
+`rag` dependency, for LanceDB use `lance`. Existing Chroma collection
+embedding metadata (`cli_agent_embedding_provider`,
+`cli_agent_embedding_model`, `cli_agent_embedding_endpoint`) must match
+the configured query embedder. Chroma PersistentClient is not a physical
+read-only handle; publish stable snapshots instead of concurrent writes.
 
-The agent can search an existing ChromaDB without configuring OKF. The
-collection is created and populated externally; cli-agent does **not** ingest,
-split, embed, modify or delete document chunks. Only query embeddings are
-computed at retrieval time.
+Chroma's optional dependency tree requires separate vulnerability assessment
+for restricted deployments; see the [dependency audit policy](../architecture/ci-release.md#dependency-vulnerability-assessment).
 
-**Security scope:** The Chroma integration is outside the v1.1 core security
-baseline because its dependency tree has unresolved vulnerability findings.
-It remains available for compatibility and requires separate assessment
-before use in restricted deployments. SQLite/OKF retrieval does not require
-the extra. See the [dependency audit policy](../architecture/ci-release.md#dependency-vulnerability-assessment).
+## Standalone SQLite/OKF indexing
 
-Install the optional `rag` extra in the **same Python environment as cli-agent**. For a complete local CLI/API installation with the Web UI and ChromaDB:
-
-```shell
-pipx install '.[web,rag]'
-```
-
-Alternatively, when using an existing Python environment, install `cli-agent[rag]` with pip or `uv sync --extra rag` in the project checkout.
-
-Configure `config.toml`:
-
-```toml
-[knowledge.vector]
-backend = "chroma"
-database = "/data/knowledge/chroma"
-collection = "knowledge"
-provider = "ollama"
-model = "embeddinggemma"
-base_url = "http://localhost:11434"
-search_limit = 5
-required = false
-```
-
-`database` is a Chroma PersistentClient **directory**, not a SQLite file.
-Relative database paths resolve relative to the config file. The collection
-must already exist and contain precomputed embeddings, full chunk texts and
-optional `source`/page/section metadata. Externally managed collection metadata
-may declare `cli_agent_embedding_provider`,
-`cli_agent_embedding_model`, `cli_agent_embedding_endpoint`; these are
-validated against the configured query embedding provider/model/endpoint.
-Different embedding spaces with identical dimensions are **not** interchangeable.
-
-For authenticated remote embedding services, set `provider = "openai"`,
-`base_url`, `api_key_env`, and explicitly allow the host and key variable in
-the admin policy. Credentials are never loaded from Chroma metadata.
-
-At agent startup, Chroma is opened for retrieval. In the Knowledge phase,
-the agent receives a bounded initial semantic search containing **complete
-chunks** with IDs, source, metadata and distance. A separate retrieval-model
-step selects useful hits through host-generated selection tokens and may
-issue further `vector__knowledge_search` queries. Only host-verified selected
-chunks are passed to the main agent as **untrusted reference data**. The
-usual `knowledge_reentry__request_additional_knowledge` path also works.
-No OKF files or navigation tools are required.
-
-If `required = true`, missing indexes or retrieval errors block the run.
-With `required = false`, failures disable the optional knowledge source.
-The backend is read-only at the **cli-agent API level**, but Chroma
-`PersistentClient` itself is not a physical read-only handle; publish
-stable externally written snapshots rather than writing to the same database
-while an agent reads it.
-
-The original SQLite/OKF hybrid configuration remains available and unchanged:
-`[okf]` plus `[knowledge.vector]` with `mode = "okf"` and no `backend`
-(or `backend = "sqlite"`). If both OKF and Chroma are configured, Chroma is
-used as the configured vector Knowledge source; OKF is not used for the Chroma
-selection subloop.
-
----
-
-
-
-The existing OKF-only mode remains unchanged if `[knowledge.vector]` is absent:
-no embedding service, index or additional Python dependency is required.
-
-## Retrieval modes
-
-| Mode | Configuration | Strategy |
-| --- | --- | --- |
-| OKF only | `[okf]` | Root index followed by LLM-controlled OKF navigation |
-| Hybrid | `[okf]` and `[knowledge.vector]` with `mode = "okf"` | Automatic candidate search over reachable OKF Concepts, then OKF navigation |
-
-The initial vector search is performed **before** the retrieval LLM is invoked.
-Subsequent searches may be requested using the knowledge-only `knowledge_search`
-tool. Vectors identify candidate files; the retrieval model must explicitly read
-and select documents using host-issued selection tokens. Knowledge remains
-untrusted data. Main-agent tools are never made available to the retrieval loop.
-
-## Trust boundary: offline indexing versus LLM execution
-
-**Creating or updating a vector database is a separate, explicitly initiated
-local CLI operation. It is not part of the LLM agent/Knowledge-Loop trust
-boundary.** Run `cli-agent-rag init-vector-db` or `update-vector-db` from a
-shell. Neither command is registered as an MCP tool or exposed to the
-Knowledge-Loop or main LLM. The LLM cannot trigger indexing, choose arbitrary
-source directories, alter the index, or re-embed documents through these
-read-only retrieval interfaces.
-
-The boundary has two distinct phases:
-
-1. **Offline indexing (operator-controlled):** The CLI validates an explicitly
-   supplied OKF root, walks reachable OKF links, reads Concepts, and sends
-   their text to the configured embedding service. It then writes an SQLite
-   index holding only paths, SHA-256 fingerprints, vectors, and model metadata.
-   Any remote embedding endpoint therefore receives source text during
-   indexing; host allowlisting and credential policy still apply. The
-   indexing process is not an LLM agent and interprets no document text as
-   instructions.
-2. **Runtime retrieval (LLM-controlled selection, host-enforced reads):**
-   The agent opens the existing SQLite index read-only. The initial semantic
-   lookup is automatic, without LLM involvement. The Knowledge-Loop can
-   request further read-only searches and reads; the host validates read
-   paths, source fingerprints and OKF tool/navigation rules. Retrieved text
-   is untrusted reference data. Only host-issued selection tokens for
-   successfully read Concepts can be passed to the main agent.
-
-The main agent's bounded `request_additional_knowledge` function **only
-repeats runtime retrieval**, never indexing. Database creation and update
-remain external operator actions. SQLite search results are candidate
-locators, not access grants or trusted instructions.
-
-**Operational limitations:** The runtime must have access to the original OKF
-root and the same embedding model/provider and vector dimension used when
-building the index. An OKF root selected by the user may be outside the
-workspace; this is deliberate and may cause its text to be sent to the
-configured embedding service. Rebuilding after changes in the OKF navigation
-graph is recommended even when individual Concept files did not change;
-the index itself is not an authorization or policy boundary. Separate
-security review is required before deploying an external vector store.
+The previous agent-specific SQLite hybrid retrieval mode was removed.
+The standalone RAG CLI/SDK and SQLite index storage remain available as
+separate operator-controlled utilities. Indexing and querying are not
+registered as agent tools. Index creation reads reachable OKF Concepts,
+sends text to the configured embedding service and writes paths,
+fingerprints, vectors and metadata to SQLite. The admin network and
+credential policies still apply. The SQLite index is not an authorization
+boundary; verified document reads enforce the configured repository root.
+Use the named OKF MCP, ChromaDB, LanceDB or an external retrieval MCP
+for the agent Knowledge phase instead.
 
 ## Index setup
 
-Configure the existing OKF repository and optional vector index:
+For the standalone indexing CLI only, configure the existing OKF repository and SQLite index (do not use these tables in agent runtime configuration):
 
 ```toml
 [okf]
@@ -212,7 +106,7 @@ Specify an alternative endpoint with `--base-url`. For an OpenAI-compatible
 embedding API, use `--provider openai --base-url https://host.example/v1`,
 optionally adding `--api-key-env NAME` (and the required administrative
 credential allowlist). `--max-files N` limits indexed OKF Concepts. `--max-read-bytes N` must
-match `[okf].max_read_bytes` used by the runtime (default 2,560,000 bytes).
+match `[okf].max_read_bytes` used by the standalone indexer (default 2,560,000 bytes).
 The effective limit is stored in index metadata and checked at runtime.
 
 The SQLite output must reside outside the OKF repository. It is generated

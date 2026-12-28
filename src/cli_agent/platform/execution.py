@@ -438,9 +438,7 @@ def apply_named_mcp_overrides(
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise ValueError("--with-mcp requires a nonempty MCP server name.")
         name = raw_name.strip()
-        if name.casefold() in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME, "knowledge_reentry"} or (
-            name.casefold() == "okf" and config.okf is not None
-        ):
+        if name.casefold() in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME, "knowledge_reentry"}:
             raise ValueError(
                 f"MCP server name {name!r} is reserved for a built-in server."
             )
@@ -608,16 +606,8 @@ def prepare_agent(
             if overrides else deps.load_config(options.config_file)
         )
     policy = admin_config if admin_config is not None else deps.load_admin_config()
-    if project_config is not None and options.config_file is None and config.okf is not None:
-        # An in-memory SDK project has no config-file directory. Resolve
-        # relative OKF repositories against its workspace before the runtime
-        # sees the fallback machine-local config_file path. Explicit project
-        # files retain the established config-file-relative semantics.
-        from cli_agent.security.local_sources import resolve_knowledge_path
-        repository = resolve_knowledge_path(
-            config.okf.repository, config_file=None, workspace=workspace,
-        )
-        config = replace(config, okf=replace(config.okf, repository=str(repository)))
+    knowledge_agent_options(config)
+
     config = apply_model_override(config, model=options.model)
     if options.prepared_file_contexts or options.prepared_output_target is not None:
         if options.context_files or options.output is not None:
@@ -754,7 +744,9 @@ def prepare_agent(
             if options.max_additional_knowledge_calls is not None
             else config.agent.max_additional_knowledge_calls
         ),
-        **({"sdk_configless": True} if project_config is not None else {}),
+        **({"sdk_configless": True, "knowledge_config_file": options.config_file}
+           if project_config is not None and config.knowledge is not None else
+           {"sdk_configless": True} if project_config is not None else {}),
         **({"skills": config.skills, "initial_skills": options.initial_skills}
            if config.skills.enabled or options.initial_skills else {}),
         **({"skill_resources": options.skill_resources} if options.skill_resources else {}),

@@ -21,7 +21,7 @@ IMPLEMENTATIONS = {
         "prompt_template",
     ),
     "native": (
-        "provider", "runtime", "phase_graph", "conversation_phase", "knowledge_phase",
+        "provider", "runtime", "phase_graph", "conversation_phase", "generic_knowledge_phase",
         "evidence", "model_io", "toolsets", "deferred",
     ),
     "evidence": ("capability", "core", "cleanup", "validation", "source_aliases"),
@@ -45,7 +45,7 @@ IMPLEMENTATIONS = {
     ),
     "runtime": (
         "agent", "agent_conversation", "product_phase", "agent_mcp",
-        "agent_tool_calls", "agent_prompts", "sub_run_scope",
+        "agent_tool_calls", "generic_knowledge", "sub_run_scope",
     ),
     "interfaces": (
         "agent_api", "cli", "web_ui", "web_ui_api", "web_ui_sessions",

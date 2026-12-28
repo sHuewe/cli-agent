@@ -11,11 +11,9 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from cli_agent.context.agent_knowledge import _KnowledgeRunState
 from cli_agent.native.tool_results import record_tool_result
 from cli_agent.platform.telemetry import span, mark_error
 from cli_agent.runtime.debug_trace import trace_event
-from cli_agent.runtime.knowledge_tool_calls import KnowledgeToolBatch
 from cli_agent.runtime.generic_knowledge import SourceRegistry, knowledge_catalog
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES, READ_SKILL_RESOURCE, READ_SKILL_CONTEXT, ACTIVATE_SKILL, UnknownSkillError
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name, SandboxInputError
@@ -32,14 +30,13 @@ logger = logging.getLogger("cli_agent.runtime.agent_tool_calls")
 
 def _route_still_authorized(agent, exposed_name, route, routes, enabled_server_names, phase):
     """Match the live route (including session identity), not the admitted catalog."""
-    if phase == "knowledge" and getattr(agent, "_knowledge_config", None) is not None:
+    if phase == "knowledge":
         return knowledge_catalog(agent)[1].get(exposed_name) is route
     if phase != "knowledge" and not getattr(route[2], "main_enabled", True):
         return False
-    if (phase != "knowledge" or getattr(agent, "_flow_tool_allowlist", None) is not None):
-        if hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(exposed_name):
-            return False
-    live_routes = getattr(agent, "_knowledge_routes" if phase == "knowledge" else "_tool_routes", routes)
+    if hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(exposed_name):
+        return False
+    live_routes = getattr(agent, "_tool_routes", routes)
     if live_routes.get(exposed_name) is not route:
         return False
     if enabled_server_names is not None:
@@ -145,18 +142,17 @@ class _Call:
 def _tool_is_disabled(call):
     agent, phase, name = call.agent, call.phase, call.name
     return (
-        (phase != "knowledge" or getattr(agent, "_flow_tool_allowlist", None) is not None)
-        and isinstance(name, str)
+        isinstance(name, str)
         and hasattr(agent, "_tool_is_enabled")
         and not agent._tool_is_enabled(name)
     )
 
 
-async def _admit_mcp_call(call, routes, enabled_server_names, knowledge_batch, arguments):
+async def _admit_mcp_call(call, routes, enabled_server_names, arguments):
     agent, phase, exposed_name = call.agent, call.phase, call.name
     route = routes.get(exposed_name)
     if (route is None
-            or (phase == "knowledge" and getattr(agent, "_knowledge_config", None) is not None
+            or (phase == "knowledge"
                 and knowledge_catalog(agent)[1].get(exposed_name) is not route)
             or (phase != "knowledge" and not getattr(route[2], "main_enabled", True))):
         record_security_event(agent, "tool_rejected", "unknown")
@@ -175,9 +171,6 @@ async def _admit_mcp_call(call, routes, enabled_server_names, knowledge_batch, a
             "Do not call it again. Use only an "
             "tool from the current tool list.",
         )
-        return None
-    arguments = knowledge_batch.resolve_arguments(call, original_name, arguments)
-    if arguments is None:
         return None
     input_schema = agent._tool_input_schema(exposed_name, phase=phase)
     if input_schema is None:
@@ -233,7 +226,7 @@ async def _approve_mcp_call(call, route, arguments):
 
 
 async def _dispatch_mcp_call(call, route, arguments, routes, enabled_server_names,
-                             knowledge_batch, knowledge_call_key):
+                             knowledge_state):
     """Keep live route authorization adjacent to the raw MCP call."""
     agent, phase, exposed_name, tool_call = call.agent, call.phase, call.name, call.tool_call
     session, original_name, server_config = route
@@ -287,11 +280,11 @@ async def _dispatch_mcp_call(call, route, arguments, routes, enabled_server_name
         raise
     await deliver_mcp_result(
         call, route, arguments, result, event_id, event_callback,
-        knowledge_batch=knowledge_batch, knowledge_call_key=knowledge_call_key,
+        knowledge_state=knowledge_state,
     )
 
 
-async def _execute_call(call, routes, enabled_server_names, knowledge_batch):
+async def _execute_call(call, routes, enabled_server_names, knowledge_state):
     agent, phase, exposed_name, tool_call = call.agent, call.phase, call.name, call.tool_call
     function = tool_call.get("function", {})
     raw_arguments = function.get("arguments")
@@ -311,9 +304,9 @@ async def _execute_call(call, routes, enabled_server_names, knowledge_batch):
             "enabled tool from the current tool list.",
         )
         return
-    if knowledge_batch.generic is not None:
+    if phase == "knowledge":
         live_route = knowledge_catalog(agent)[1].get(exposed_name)
-        if (knowledge_batch.generic.limited or live_route is None
+        if (not isinstance(knowledge_state, SourceRegistry) or knowledge_state.limited or live_route is None
                 or live_route is not routes.get(exposed_name)):
             call.reject("Tool is not available in the current Knowledge scope or budget.")
             return
@@ -324,16 +317,13 @@ async def _execute_call(call, routes, enabled_server_names, knowledge_batch):
         await _dispatch_native_effect(agent, phase, call.messages, tool_call, exposed_name, arguments)
         return
 
-    admitted = await _admit_mcp_call(call, routes, enabled_server_names, knowledge_batch, arguments)
+    admitted = await _admit_mcp_call(call, routes, enabled_server_names, arguments)
     if admitted is None:
         return
     route, arguments = admitted
     if not await _approve_mcp_call(call, route, arguments):
         return
-    allowed, key = knowledge_batch.admit(call, route[1], arguments, routes)
-    if not allowed:
-        return
-    await _dispatch_mcp_call(call, route, arguments, routes, enabled_server_names, knowledge_batch, key)
+    await _dispatch_mcp_call(call, route, arguments, routes, enabled_server_names, knowledge_state)
 
 
 async def process_tool_calls(
@@ -346,37 +336,21 @@ async def process_tool_calls(
     enabled_server_names: set[str] | None,
     max_tool_calls: int,
     phase: str,
-    knowledge_state: _KnowledgeRunState | None,
-    max_concept_reads: int | None,
+    knowledge_state: SourceRegistry | None,
+
     calls: int,
-    knowledge_selection_only_mode: bool,
+
     transient_rejections: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]],
-) -> tuple[int, bool]:
+) -> int:
     """Preserve batch ordering, call counts and the transient rejection contract."""
-    generic = knowledge_state if isinstance(knowledge_state, SourceRegistry) else None
-    knowledge_batch = KnowledgeToolBatch(None if generic is not None else knowledge_state,
-                                       max_concept_reads, knowledge_selection_only_mode,
-                                       generic=generic)
-    primary_knowledge_call = tool_calls[0] if phase == "knowledge" and generic is None and tool_calls else None
     for tool_call in tool_calls:
-        parallel_rejected = primary_knowledge_call is not None and tool_call is not primary_knowledge_call
-        if not parallel_rejected:
-            calls += 1
-            if calls > max_tool_calls:
-                raise RuntimeError(f"Abbruch in Phase {phase!r} nach {max_tool_calls} Tool-Aufrufen.")
+        calls += 1
+        if calls > max_tool_calls:
+            raise RuntimeError(f"Abbruch in Phase {phase!r} nach {max_tool_calls} Tool-Aufrufen.")
         # Snapshot the admitted name before any user/UI callback can await.
         call = _Call(
             agent, phase, messages, assistant_message, tool_call, transient_rejections,
             tool_call.get("function", {}).get("name"),
         )
-        if parallel_rejected:
-            call.reject(
-                "The Knowledge run permits exactly one "
-                "Knowledge tool call per model response. First evaluate the result "
-                "of the first call, then determine whether "
-                "another call is necessary.",
-            )
-            logger.info("knowledge_parallel_tool_call_rejected name=%s", call.name)
-            continue
-        await _execute_call(call, routes, enabled_server_names, knowledge_batch)
-    return calls, knowledge_batch.limit_notice_pending
+        await _execute_call(call, routes, enabled_server_names, knowledge_state)
+    return calls

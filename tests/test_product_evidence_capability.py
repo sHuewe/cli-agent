@@ -77,7 +77,7 @@ async def test_native_managed_capability_owns_evidence_and_plan_is_independent(m
     from cli_agent.runtime.product_phase import PhaseRunState
     runner = runtime.create_product_phase(owner, messages=messages, tools=state.tool_definitions(),
                                  routes={}, enabled_server_names=set(), max_tool_calls=3,
-                                 phase="main", knowledge_state=None, max_concept_reads=None, state=PhaseRunState())
+                                 phase="main", knowledge_state=None, state=PhaseRunState())
     assert await runner.run() == "21 C"
     assert seen_native == [("add_evidence", "evidence")]
     assert "plan_step_id" not in state.evidences["temperature"]
@@ -112,7 +112,7 @@ async def test_flow_cannot_call_native_evidence_outside_allowlist():
     runner = runtime.create_product_phase(owner, messages=[{"role": "system", "content": "rules"}],
                                  tools=state.tool_definitions(), routes={}, enabled_server_names=set(),
                                  max_tool_calls=3, phase="main", knowledge_state=None,
-                                 max_concept_reads=None, state=PhaseRunState())
+                                 state=PhaseRunState())
     assert await runner.run() == "done"
     assert not state.evidences
 

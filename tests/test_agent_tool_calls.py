@@ -9,7 +9,6 @@ import pytest
 from cli_agent.security.tool_arguments import parse_tool_arguments
 
 import cli_agent.runtime.agent_tool_calls as agent_tool_calls_module
-from cli_agent.context.agent_knowledge import _KnowledgeRunState
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.settings.config import LoggingConfig, McpServerConfig
 
@@ -72,7 +71,7 @@ def _tool_call(name: str, arguments, *, call_id: str = "call-1") -> dict:
 
 
 def _run(*, agent, tool_calls, routes=None, enabled=None, phase="main", state=None,
-         max_calls=10, calls=0, max_concept_reads=None, selection_only=False):
+         max_calls=10, calls=0):
     assistant = {"role": "assistant", "content": "", "tool_calls": tool_calls}
     messages = [{"role": "system", "content": "system"}, assistant]
     transient = []
@@ -87,9 +86,9 @@ def _run(*, agent, tool_calls, routes=None, enabled=None, phase="main", state=No
             max_tool_calls=max_calls,
             phase=phase,
             knowledge_state=state,
-            max_concept_reads=max_concept_reads,
+
             calls=calls,
-            knowledge_selection_only_mode=selection_only,
+
             transient_rejections=transient,
         )
     )
@@ -99,7 +98,7 @@ def _run(*, agent, tool_calls, routes=None, enabled=None, phase="main", state=No
 def test_unknown_tool_is_rejected_without_execution() -> None:
     agent = ToolAgent()
     call = _tool_call("missing__tool", {})
-    (calls, _), messages, transient = _run(agent=agent, tool_calls=[call])
+    calls, messages, transient = _run(agent=agent, tool_calls=[call])
     assert calls == 1
     assert transient
     assert "does not exist" in messages[-1]["content"]
@@ -127,7 +126,7 @@ def test_invalid_argument_envelope_never_reaches_noarg_tool(raw) -> None:
     session = FakeSession()
     config = McpServerConfig(name="external", command="unused")
     call = _tool_call("external__run", raw)
-    (_, _), messages, transient = _run(
+    _, messages, transient = _run(
         agent=agent, tool_calls=[call], routes={"external__run": (session, "run", config)},
     )
     assert session.calls == []
@@ -201,9 +200,8 @@ def test_approved_external_tool_is_executed_and_result_is_appended() -> None:
     config = McpServerConfig(name="external", command="unused")
     routes = {"external__run": (session, "run", config)}
     call = _tool_call("external__run", {"x": 1})
-    (calls, notice), messages, transient = _run(agent=agent, tool_calls=[call], routes=routes)
+    calls, messages, transient = _run(agent=agent, tool_calls=[call], routes=routes)
     assert calls == 1
-    assert notice is False
     assert transient == []
     assert session.calls == [("run", {"x": 1})]
     assert messages[-1] == {
@@ -224,113 +222,12 @@ def test_tool_call_limit_is_enforced_before_execution() -> None:
     assert session.calls == []
 
 
-def test_knowledge_parallel_calls_only_execute_first() -> None:
-    agent = ToolAgent()
-    result = SimpleNamespace(
-        structuredContent={"internal_links": []},
-        content=[],
-        isError=False,
-    )
-    session = FakeSession(result)
-    config = McpServerConfig(name="okf", command="unused", built_in=True)
-    routes = {
-        "okf__knowledge_index": (session, "knowledge_index", config),
-        "okf__knowledge_read": (session, "knowledge_read", config),
-    }
-    state = _KnowledgeRunState(
-        allowed_calls={".": {"knowledge_index"}, "a.md": {"knowledge_read"}}
-    )
-    calls = [
-        _tool_call("okf__knowledge_index", {"path": "."}, call_id="first"),
-        _tool_call("okf__knowledge_read", {"path": "a.md"}, call_id="second"),
-    ]
-    _result, messages, transient = _run(
-        agent=agent,
-        tool_calls=calls,
-        routes=routes,
-        phase="knowledge",
-        state=state,
-    )
-    assert session.calls == [("knowledge_index", {"path": "."})]
-    assert len(transient) == 1
-    assert "exactly one" in messages[-2]["content"] or "exactly one" in transient[0][2]["content"]
 
 
-def test_knowledge_undiscovered_path_is_rejected() -> None:
-    agent = ToolAgent()
-    session = FakeSession()
-    config = McpServerConfig(name="okf", command="unused", built_in=True)
-    routes = {"okf__knowledge_read": (session, "knowledge_read", config)}
-    state = _KnowledgeRunState(allowed_calls={"known.md": {"knowledge_read"}})
-    call = _tool_call("okf__knowledge_read", {"path": "invented.md"})
-    _result, messages, transient = _run(
-        agent=agent,
-        tool_calls=[call],
-        routes=routes,
-        phase="knowledge",
-        state=state,
-    )
-    assert session.calls == []
-    assert transient
-    assert "did not offer" in messages[-1]["content"]
 
 
-def test_duplicate_successful_knowledge_call_is_rejected() -> None:
-    agent = ToolAgent()
-    session = FakeSession()
-    config = McpServerConfig(name="okf", command="unused", built_in=True)
-    routes = {"okf__knowledge_read": (session, "knowledge_read", config)}
-    state = _KnowledgeRunState(allowed_calls={"a.md": {"knowledge_read"}})
-    state.seen_calls.add(("knowledge_read", '{"path":"a.md"}'))
-    call = _tool_call("okf__knowledge_read", {"path": "a.md"})
-    _result, messages, transient = _run(
-        agent=agent,
-        tool_calls=[call],
-        routes=routes,
-        phase="knowledge",
-        state=state,
-    )
-    assert session.calls == []
-    assert transient
-    assert "already completed successfully" in messages[-1]["content"]
 
 
-def test_successful_knowledge_read_registers_concept_and_hides_repository_id() -> None:
-    structured = {
-        "path": "a.md",
-        "kind": "concept",
-        "content": "full text",
-        "warning": None,
-        "summary": {"concept_id": "a", "title": "A"},
-        "internal_links": [],
-    }
-    result = SimpleNamespace(
-        structuredContent=structured,
-        content=[],
-        isError=False,
-    )
-    agent = ToolAgent()
-    session = FakeSession(result)
-    config = McpServerConfig(name="okf", command="unused", built_in=True)
-    routes = {"okf__knowledge_read": (session, "knowledge_read", config)}
-    state = _KnowledgeRunState(allowed_calls={"a.md": {"knowledge_read"}})
-    call = _tool_call("okf__knowledge_read", {"path": "a.md"})
-    (_calls, notice), messages, _ = _run(
-        agent=agent,
-        tool_calls=[call],
-        routes=routes,
-        phase="knowledge",
-        state=state,
-        max_concept_reads=1,
-    )
-    assert notice is True
-    assert len(state.concepts) == 1
-    token = next(iter(state.concepts))
-    payload = json.loads(messages[-1]["content"])
-    assert payload["agent_selection"]["token"] == token
-    assert payload["agent_selection"]["path"] == "a.md"
-    assert "concept_id" not in json.dumps(payload)
-    assert state.successful_followup_calls == 1
 
 
 def test_compression_failure_falls_back_to_original_result() -> None:
@@ -388,61 +285,10 @@ def test_tool_exception_is_propagated() -> None:
         _run(agent=agent, tool_calls=[call], routes=routes)
 
 
-def test_knowledge_rejection_suggests_only_discovered_index_directory() -> None:
-    agent = ToolAgent()
-    session = FakeSession()
-    config = McpServerConfig(name="okf", command="unused", built_in=True)
-    routes = {"okf__knowledge_index": (session, "knowledge_index", config)}
-    state = _KnowledgeRunState(allowed_calls={"area": {"knowledge_index"}})
-    call = _tool_call("okf__knowledge_index", {"path": "area/index.md"})
-    _result, messages, _ = _run(
-        agent=agent, tool_calls=[call], routes=routes, phase="knowledge", state=state,
-    )
-    assert session.calls == []
-    assert '"arguments": {"path": "area"}' in messages[-1]["content"]
 
 
-def test_knowledge_compression_preserves_navigation_and_selection() -> None:
-    links = [{"path": "area", "next_tool": "knowledge_index", "exists": True}]
-    raw = {"path": "a.md", "kind": "concept", "content": "full text " * 20,
-           "internal_links": links, "summary": {"title": "A"}, "warning": None}
-    session = FakeSession(SimpleNamespace(structuredContent=raw, content=[], isError=False))
-    config = McpServerConfig(name="okf", command="unused", built_in=True,
-                             compress_result=True, compress_min_chars=10)
-    agent = ToolAgent()
-    state = _KnowledgeRunState(allowed_calls={"a.md": {"knowledge_read"}})
-    _result, messages, _ = _run(
-        agent=agent, tool_calls=[_tool_call("okf__knowledge_read", {"path": "a.md"})],
-        routes={"okf__knowledge_read": (session, "knowledge_read", config)},
-        phase="knowledge", state=state,
-    )
-    payload = json.loads(messages[-1]["content"])
-    assert payload["okf_result"]["internal_links"] == links
-    assert payload["okf_result"]["path"] == "a.md"
-    assert payload["okf_result"]["content"] == "compressed"
-    assert agent.compressions[0]["result_text"] == raw["content"]
-    assert state.concepts[payload["agent_selection"]["token"]]["content"] == raw["content"]
-    assert state.allowed_calls["area"] == {"knowledge_index"}
 
 
-def test_reference_call_dispatches_real_path_and_rejects_wrong_tool() -> None:
-    agent = ToolAgent()
-    raw = {"kind": "concept", "path": "area/a.md", "content": "A", "internal_links": []}
-    session = FakeSession(SimpleNamespace(structuredContent=raw, content=[], isError=False))
-    config = McpServerConfig(name="okf", command="unused", built_in=True)
-    state = _KnowledgeRunState(use_navigation_refs=True, navigation_tools={"knowledge_read"},
-                               allowed_calls={"area/a.md": {"knowledge_read"}})
-    state.navigation_view({"entries": [{"path": "area/a.md", "next_tool": "knowledge_read"}]})
-    routes = {"okf__knowledge_read": (session, "knowledge_read", config)}
-    for arguments in ({"ref": "N9"}, {"path": "area/a.md"}):
-        _, messages, _ = _run(agent=agent, routes=routes, phase="knowledge", state=state,
-                              tool_calls=[_tool_call("okf__knowledge_read", arguments)])
-        assert "Unknown reference" in messages[-1]["content"]
-    assert session.calls == []
-    _, messages, _ = _run(agent=agent, routes=routes, phase="knowledge", state=state,
-                          tool_calls=[_tool_call("okf__knowledge_read", {"ref": "N1"})])
-    assert session.calls == [("knowledge_read", {"path": "area/a.md"})]
-    assert json.loads(messages[-1]["content"])["agent_selection"]["path"] == "area/a.md"
 
 
 @pytest.mark.parametrize("name,native,server_name", [
@@ -524,7 +370,7 @@ def test_skill_activation_is_denied_outside_main_scope(phase):
     _, messages, _ = _run(
         agent=agent, tool_calls=[_tool_call(ACTIVATE_SKILL, {})], phase=phase,
     )
-    assert "failed" in messages[-1]["content"]
+    assert "failed" in messages[-1]["content"] or "Knowledge scope" in messages[-1]["content"]
 
 
 def test_adversarial_simulated_compromised_model_cannot_dispatch_unapproved_tool(capsys):
@@ -598,8 +444,8 @@ async def test_cancel_during_schema_validation_never_approves_or_dispatches(monk
         assistant_message=assistant, messages=[assistant], tool_calls=calls,
         routes={"external__read": (session, "read", config)},
         enabled_server_names={"external"}, max_tool_calls=10,
-        phase="main", knowledge_state=None, max_concept_reads=None, calls=0,
-        knowledge_selection_only_mode=False, transient_rejections=[],
+        phase="main", knowledge_state=None, calls=0,
+        transient_rejections=[],
     ))
     try:
         async with asyncio.timeout(3):
@@ -709,7 +555,7 @@ def test_revocation_after_admission_never_dispatches_or_registers_source(change,
 
     agent._approve_tool_call = approve
     agent.event_callback = callback
-    (_, _), messages, transient = _run(
+    _, messages, transient = _run(
         agent=agent, routes=routes, enabled={"external"},
         tool_calls=[_tool_call(name, {"value": "SYNTHETIC_SECRET"})],
     )
@@ -794,7 +640,6 @@ async def test_named_knowledge_does_not_compress_authoritative_source_text():
     projection = await _project_result(
         agent, phase="knowledge", messages=[], exposed_name="docs__read", arguments={},
         server_config=config, result=result, metadata_only=False, is_error=False,
-        knowledge_state=None, knowledge_selection_token=None, knowledge_document_path=None,
     )
     assert json.loads(projection.visible)["content"] == "Original retrieval text"
     assert not projection.compressed

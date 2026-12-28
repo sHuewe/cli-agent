@@ -10,7 +10,6 @@ import pytest
 import cli_agent.runtime.agent_mcp as agent_mcp_module
 from cli_agent.settings.admin_config import McpPolicy, TrustedMcpServer
 from cli_agent.runtime.agent import CliAgent
-from cli_agent.context.agent_knowledge import _OkfOptions
 from cli_agent.settings.config import McpServerConfig
 from cli_agent.native.provider import NativeOllamaClient
 
@@ -344,71 +343,10 @@ def test_start_server_rejects_duplicate_native_tool_names(tmp_path: Path) -> Non
     asyncio.run(exercise())
 
 
-def test_optional_missing_knowledge_repository_is_ignored(tmp_path: Path) -> None:
-    async def exercise() -> None:
-        agent = make_agent(tmp_path)
-        agent._okf_options = _OkfOptions(
-            repository=tmp_path / "missing",
-            required=False,
-        )
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-        try:
-            await agent._start_knowledge_server(stack)
-            assert agent._knowledge_session is None
-        finally:
-            await stack.aclose()
-    asyncio.run(exercise())
 
 
-def test_required_missing_knowledge_repository_fails(tmp_path: Path) -> None:
-    async def exercise() -> None:
-        agent = make_agent(tmp_path)
-        agent._okf_options = _OkfOptions(
-            repository=tmp_path / "missing",
-            required=True,
-        )
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-        try:
-            with pytest.raises(ValueError, match="existiert nicht"):
-                await agent._start_knowledge_server(stack)
-        finally:
-            await stack.aclose()
-    asyncio.run(exercise())
 
 
-def test_knowledge_server_rejects_unexpected_tool_set(tmp_path: Path) -> None:
-    class Session:
-        async def list_tools(self):
-            return SimpleNamespace(
-                tools=[
-                    SimpleNamespace(
-                        name="knowledge_read",
-                        description="read",
-                        inputSchema={"type": "object"},
-                    )
-                ]
-            )
-
-    async def exercise() -> None:
-        repo = tmp_path / "okf"
-        repo.mkdir()
-        agent = make_agent(tmp_path)
-        agent._okf_options = _OkfOptions(repository=repo, required=True)
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-
-        async def connect(_stack, _config):
-            return Session(), None
-
-        agent._connect_server = connect
-        try:
-            with pytest.raises(RuntimeError, match="konnte nicht gestartet"):
-                await agent._start_knowledge_server(stack)
-        finally:
-            await stack.aclose()
-    asyncio.run(exercise())
 
 
 def test_close_clears_runtime_state(tmp_path: Path) -> None:
@@ -420,14 +358,12 @@ def test_close_clears_runtime_state(tmp_path: Path) -> None:
         agent._sessions["x"] = object()
         agent._active_servers.add("x")
         agent._server_untrusted_instructions["x"] = "reference"
-        agent._knowledge_session = object()
         agent.history.append({"role": "user", "content": "x"})
         await agent.close()
         assert agent._exit_stack is None
         assert agent._sessions == {}
         assert agent._active_servers == set()
         assert agent._server_untrusted_instructions == {}
-        assert agent._knowledge_session is None
         assert agent.history == []
         await agent.close()
     asyncio.run(exercise())

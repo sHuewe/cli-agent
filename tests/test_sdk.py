@@ -167,9 +167,9 @@ def test_sdk_builtin_mcp_uses_configless_mode_and_effective_pdf_limit(tmp_path):
     assert os_args[os_args.index("--max-pdf-pages") + 1] == "217"
 
 
-def test_sdk_okf_flag_on_runtime_and_effective_config(tmp_path):
+def test_sdk_named_knowledge_flag_on_runtime_and_effective_config(tmp_path):
     from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, prepare_agent
-    from cli_agent.settings.config import AppConfig, OkfConfig
+    from cli_agent.settings.config import AppConfig, KnowledgeConfig
     from dataclasses import replace
     captured = {}
     class FakeAgent:
@@ -183,15 +183,13 @@ def test_sdk_okf_flag_on_runtime_and_effective_config(tmp_path):
         create_model_client=lambda *_args, **_kwargs: object(),
         agent_type=FakeAgent,
     )
-    repo = tmp_path / "knowledge"
-    repo.mkdir()
-    config = replace(AppConfig(), okf=OkfConfig(repository=str(repo)))
+    config = replace(AppConfig(), knowledge=KnowledgeConfig(("os",)))
     prepare_agent(
         OneShotRunOptions(workspace=tmp_path, prompt="test"),
         dependencies=deps, project_config=config, admin_config=AdminConfig(),
     )
     assert captured["sdk_configless"] is True
-    assert captured["okf"] == config.okf
+    assert captured["knowledge_config"] == config.knowledge
 
 
 def test_sdk_project_file_remains_protected_in_both_builtin_servers(tmp_path):
@@ -935,99 +933,26 @@ def test_sdk_synchronous_event_callback_does_not_block_loop_and_preserves_order(
     assert all(tid != event_loop_thread[0] for _, tid in seen)
 
 
-def test_sdk_in_memory_okf_relative_path_resolves_from_workspace(tmp_path):
-    from cli_agent.platform.execution import (
-        ExecutionDependencies, OneShotRunOptions, prepare_agent,
-    )
-    from cli_agent.settings.config import AppConfig, OkfConfig
+def test_sdk_legacy_okf_configuration_rejected(tmp_path):
+    from cli_agent.settings.config import OkfConfig
+    with pytest.raises(ValueError, match="migrate to named"):
+        AgentBuilder().with_project_config(workspace=tmp_path, okf=OkfConfig(repository="knowledge"))
+
+
+def test_sdk_default_project_config_retains_path_for_named_knowledge(monkeypatch, tmp_path):
+    from cli_agent.settings.config import AppConfig, KnowledgeConfig
     from dataclasses import replace
-    from cli_agent.runtime.agent import CliAgent
-
-    repo = tmp_path / "knowledge"
-    repo.mkdir()
-    captured = {}
-    class FakeAgent:
-        def __init__(self, workspace, _client, _servers, **kwargs):
-            captured["workspace"] = workspace
-            captured.update(kwargs)
-
-    deps = ExecutionDependencies(
-        load_config=lambda _: (_ for _ in ()).throw(AssertionError("unexpected config load")),
-        load_admin_config=lambda: (_ for _ in ()).throw(AssertionError("unexpected admin load")),
-        configure_logging=lambda *_: None,
-        create_model_client=lambda *_a, **_k: object(),
-        agent_type=FakeAgent,
-    )
-    project = replace(AppConfig(), okf=OkfConfig(repository="knowledge"))
-    prepared = prepare_agent(
-        OneShotRunOptions(workspace=tmp_path, prompt="test"),
-        dependencies=deps, project_config=project, admin_config=AdminConfig(),
-    )
-    assert prepared.config.okf.repository == str(repo)
-    # Check the actual runtime's normalizer, not just the SDK config.
-    runtime = CliAgent(tmp_path, object(), (), okf=prepared.config.okf,
-                       config_file=captured["config_file"])
-    assert runtime._okf_options.repository == repo.resolve()
-
-    project_file = tmp_path / "config" / "project.toml"
-    project_file.parent.mkdir()
-    prepared_with_file = prepare_agent(
-        OneShotRunOptions(workspace=tmp_path, prompt="test", config_file=project_file),
-        dependencies=deps, project_config=project, admin_config=AdminConfig(),
-    )
-    assert prepared_with_file.config.okf.repository == "knowledge"
-    with_file_runtime = CliAgent(tmp_path, object(), (), okf=prepared_with_file.config.okf,
-                                 config_file=captured["config_file"])
-    assert with_file_runtime._okf_options.repository == (project_file.parent / "knowledge").resolve()
-
-
-def test_sdk_default_project_config_retains_path_for_relative_okf(monkeypatch, tmp_path):
-    from cli_agent.settings.config import AppConfig, OkfConfig
-    from dataclasses import replace
-    from cli_agent.platform.execution import (
-        ExecutionDependencies, OneShotRunOptions, prepare_agent,
-    )
-    from cli_agent.runtime.agent import CliAgent
-
-    configuration_directory = tmp_path / "settings"
-    configuration_directory.mkdir()
-    default_file = configuration_directory / "config.toml"
-    default_file.write_text("[okf]\nrepository = 'knowledge'\n")
-    repository = configuration_directory / "knowledge"
-    repository.mkdir()
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-
+    default_file = tmp_path / "config.toml"
+    default_file.write_text('[knowledge]\nmcp_servers = ["os"]\n')
     monkeypatch.setattr("cli_agent.sdk.builder.default_config_file", lambda: default_file)
     monkeypatch.setattr(
         "cli_agent.sdk.builder.load_config",
-        lambda path=None: replace(AppConfig(), okf=OkfConfig(repository="knowledge")),
+        lambda path=None: replace(AppConfig(), knowledge=KnowledgeConfig(("os",))),
     )
     loaded = AgentBuilder().with_project_config().build()
     assert loaded._config_path == default_file
-
-    configless = AgentBuilder().with_project_config(workspace=workspace, okf=OkfConfig(repository="knowledge")).build()
+    configless = AgentBuilder().with_project_config(workspace=tmp_path, knowledge=KnowledgeConfig(("os",))).build()
     assert configless._config_path is None
-
-    captured = {}
-    class FakeAgent:
-        def __init__(self, _workspace, _model_client, _servers, **kwargs):
-            captured.update(kwargs)
-
-    deps = ExecutionDependencies(
-        configure_logging=lambda *_: None,
-        create_model_client=lambda *_a, **_k: object(),
-        agent_type=FakeAgent,
-    )
-    prepared = prepare_agent(
-        OneShotRunOptions(workspace=workspace, prompt="test", config_file=loaded._config_path),
-        dependencies=deps,
-        project_config=loaded._config,
-        admin_config=AdminConfig(),
-    )
-    runtime = CliAgent(workspace, object(), (), okf=prepared.config.okf,
-                       config_file=captured["config_file"])
-    assert runtime._okf_options.repository == repository.resolve()
 
 
 def test_sdk_inline_system_prompt_precedence_and_snapshot(tmp_path):

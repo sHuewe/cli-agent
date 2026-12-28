@@ -19,7 +19,6 @@ from mcp.client.streamable_http import streamable_http_client
 
 from cli_agent.security.mcp_diagnostics import install_managed_mcp_diagnostics
 from cli_agent.security.mcp_path_policy import write_path_policy
-from cli_agent.context.agent_knowledge import EXPECTED_KNOWLEDGE_TOOLS
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.state.agent_types import EffectToolSession, ServerConfig, ToolRoute, _RuntimeMcpServerConfig
 from cli_agent.settings.config import McpServerConfig
@@ -187,12 +186,7 @@ class McpLifecycleMixin:
                 started = await self._start_server(server_config, stack)
                 if started is not False:
                     self._active_servers.add(server_config.name)
-            if self._okf_options is not None:
-                await self._start_knowledge_server(stack)
-            if self._vector_config is not None:
-                await self._start_vector_knowledge()
-            if (self._knowledge_session is not None or self._vector_session is not None
-                    or getattr(self, "_knowledge_config", None) is not None):
+            if getattr(getattr(self, "_knowledge_config", None), "mcp_servers", ()):
                 self._register_knowledge_reentry_tool()
             if getattr(self, "vision_enabled", False):
                 self._register_image_reentry_tool()
@@ -212,10 +206,7 @@ class McpLifecycleMixin:
                 self._debug_trace.close()
             await stack.aclose()
             self._sessions.clear(); self._server_stacks.clear(); self._server_configs.clear(); self._tool_routes.clear(); self._server_tools.clear(); self._server_instructions.clear(); self._server_untrusted_instructions.clear(); self._active_servers.clear()
-            if self._vector_session is not None:
-                self._vector_session.close()
-                self._vector_session = None
-            self._knowledge_session = None; self._knowledge_tools.clear(); self._knowledge_routes.clear(); self._knowledge_instructions = None; self.history.clear()
+            self.history.clear()
             raise
 
     def _resolve_external_stdio_server(self, server_config: ServerConfig) -> ServerConfig:
@@ -324,118 +315,6 @@ class McpLifecycleMixin:
         record_security_event(self, "mcp_connection", "connected", identifier=server_config.name)
         logger.info("mcp_server_connected name=%s transport=%s tools=%s", server_config.name, server_config.transport, json.dumps(tool_names, ensure_ascii=False))
         return True
-
-    async def _start_knowledge_server(self, stack: AsyncExitStack) -> None:
-        options = self._okf_options
-        if options is None: return
-        from cli_agent.security.local_sources import resolve_local_source
-        # Revalidate before starting/restarting the worker, even for an
-        # optional source: a forbidden destination is not ordinary absence.
-        resolve_local_source(options.repository)
-        if not options.repository.is_dir():
-            error = ValueError(f"Konfiguriertes OKF-Repository existiert nicht oder kein Verzeichnis: {options.repository}")
-            if options.required: raise error
-            logger.error("knowledge_server_disabled reason=%s", error); return
-        # The embeddable SDK can supply its project configuration purely in
-        # Python. It must not force the OKF subprocess to load a machine-local
-        # config file; the runtime already resolved its effective options.
-        config_args = (
-            ("--sdk-configless",)
-            if getattr(self, "_sdk_configless", False)
-            else ("--config-file", str(self.config_file))
-        )
-        server_config = _RuntimeMcpServerConfig(
-            name="okf",
-            command="{python}",
-            args=(
-                "-m", "cli_agent.okf_mcp_server.server",
-                "--project-directory", str(options.repository),
-                "--max-read-bytes", str(options.max_read_bytes),
-                "--max-index-entries", str(options.max_index_entries),
-                *config_args,
-            ),
-            compress_result=True,
-            compress_min_chars=options.compress_min_chars,
-        )
-        knowledge_stack = AsyncExitStack(); await knowledge_stack.__aenter__()
-        try:
-            session, instructions = await self._connect_server(knowledge_stack, server_config)
-            listed = await await_mcp_operation(
-                session.list_tools(),
-                timeout_seconds=MCP_LIST_TOOLS_TIMEOUT_SECONDS,
-                operation=f"MCP-Server {server_config.name!r}: list_tools",
-            )
-            await validate_mcp_server_metadata_async(
-                server_name=server_config.name,
-                instructions=instructions,
-                tools=list(listed.tools),
-            )
-            available_names = {tool.name for tool in listed.tools}
-            if available_names != EXPECTED_KNOWLEDGE_TOOLS:
-                raise RuntimeError(f"Der OKF-MCP-Server muss exakt die Tools {sorted(EXPECTED_KNOWLEDGE_TOOLS)} anbieten; erhalten: {sorted(available_names)}.")
-            knowledge_tools: list[dict[str, Any]] = []; knowledge_routes: dict[str, ToolRoute] = {}
-            for tool in listed.tools:
-                exposed_name = f"okf__{tool.name}"; knowledge_routes[exposed_name] = (session, tool.name, server_config)
-                knowledge_tools.append({"type": "function", "function": {"name": exposed_name, "description": f"Read-only OKF knowledge tool: {tool.description or ''}", "parameters": tool.inputSchema}})
-        except BaseException as exc:
-            await knowledge_stack.aclose(); logger.error("knowledge_server_start_failed error_type=%s", type(exc).__name__)
-            if not isinstance(exc, Exception): raise
-            if options.required: raise RuntimeError("Der konfigurierte OKF-Wissensserver konnte nicht gestartet werden.") from exc
-            return
-        stack.push_async_callback(knowledge_stack.aclose); self._knowledge_session = session; self._knowledge_tools = knowledge_tools; self._knowledge_routes = knowledge_routes; self._knowledge_instructions = instructions
-        logger.info("knowledge_server_connected repository=%s tools=%s", options.repository, json.dumps([tool["function"]["name"] for tool in knowledge_tools], ensure_ascii=False))
-
-    async def _start_vector_knowledge(self) -> None:
-        config = self._vector_config
-        if config is None:
-            return
-        try:
-            if config.mode == "okf" and self._knowledge_session is None:
-                raise RuntimeError("Hybrid RAG requires an available OKF server.")
-            if config.mode == "chroma":
-                from cli_agent.context.chroma_knowledge import ChromaKnowledgeSession
-                from cli_agent.settings.admin_config import AdminConfig
-
-                session = ChromaKnowledgeSession.open(
-                    config,
-                    config_file=self.config_file,
-                    admin_config=AdminConfig(
-                        network=self.network,
-                        model_credentials=self._model_credential_rules,
-                    ),
-                )
-            else:
-                from cli_agent.context.knowledge_vector import (
-                    VectorKnowledgeSession, db_path, source_root,
-                )
-
-                root = source_root(
-                    config,
-                    okf_root=self._okf_options.repository if self._okf_options else None,
-                    config_file=self.config_file,
-                )
-                path = db_path(config, config_file=self.config_file)
-                session = VectorKnowledgeSession(
-                    config, root=root, path=path,
-                    network=self.network, credential_rules=self._model_credential_rules,
-                    okf_max_read_bytes=self._okf_options.max_read_bytes,
-                )
-            self._vector_session = session
-            runtime = _RuntimeMcpServerConfig(name="vector", built_in=True)
-            search_tool = {"type": "function", "function": {
-                "name": "vector__knowledge_search",
-                "description": ("Search the externally created Chroma collection for full text chunks and sources." if config.mode == "chroma" else "Search the indexed OKF knowledge source for relevant document candidates. Read returned paths before selecting them."),
-                "parameters": {"type": "object", "properties": {
-                    "query": {"type": "string", "minLength": 1, "maxLength": 2000}
-                }, "required": ["query"], "additionalProperties": False},
-            }}
-            self._knowledge_tools.append(search_tool)
-            self._knowledge_routes["vector__knowledge_search"] = (session, "knowledge_search", runtime)
-        except Exception as exc:
-            if config.required:
-                raise
-            logger.warning("vector_knowledge_disabled error_type=%s", type(exc).__name__)
-            self._vector_session = None
 
     def _register_image_reentry_tool(self) -> None:
         from types import SimpleNamespace
@@ -572,7 +451,7 @@ class McpLifecycleMixin:
                 raise PermissionError("Untrusted built-in Knowledge MCP configuration.")
             from cli_agent.context.knowledge_mcp import open_source, connect_local_source
             server, close = open_source(
-                server_config, config_file=None if getattr(self, "_sdk_configless", False) else self.config_file,
+                server_config, config_file=self._knowledge_config_file,
                 workspace=self.workspace_directory, network=self.network,
                 credential_rules=self._model_credential_rules,
             )
@@ -741,10 +620,7 @@ class McpLifecycleMixin:
             return
         stack = self._exit_stack; self._exit_stack = None
         try:
-            if self._vector_session is not None:
-                self._vector_session.close()
-                self._vector_session = None
-            self._sessions.clear(); self._server_stacks.clear(); self._server_configs.clear(); self._tool_routes.clear(); self._server_tools.clear(); self._server_instructions.clear(); self._server_untrusted_instructions.clear(); self._active_servers.clear(); self._knowledge_session = None; self._knowledge_tools.clear(); self._knowledge_routes.clear(); self._knowledge_instructions = None; self.history.clear()
+            self._sessions.clear(); self._server_stacks.clear(); self._server_configs.clear(); self._tool_routes.clear(); self._server_tools.clear(); self._server_instructions.clear(); self._server_untrusted_instructions.clear(); self._active_servers.clear(); self.history.clear()
             await stack.aclose()
         finally:
             self._result_artifacts.cleanup()

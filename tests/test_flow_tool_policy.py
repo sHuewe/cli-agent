@@ -1,6 +1,5 @@
 """Per-step LLM tool allowlist and exact OS write-target regressions."""
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -191,33 +190,6 @@ def test_delegated_tools_respect_flow_allowlist(tmp_path, monkeypatch, allowed_e
 
 
 
-@pytest.mark.parametrize("allowed_tools", [
-    (),
-    ("os__read_file",),
-    ("agent__start_sub_run",),
-])
-@pytest.mark.parametrize("source", ["okf", "chroma"])
-def test_flow_policy_skips_forbidden_knowledge_preflight(allowed_tools, source):
-    """A forbidden implicit retrieval must not run before the main model loop."""
-    from cli_agent.runtime.agent_conversation import ConversationMixin
-
-    class ForbiddenSession:
-        async def search(self, *_args, **_kwargs):
-            raise AssertionError("Knowledge search must not run")
-
-        async def call_tool(self, *_args, **_kwargs):
-            raise AssertionError("Knowledge MCP tool must not run")
-
-    agent = SimpleNamespace(
-        _flow_tool_allowlist=frozenset(allowed_tools),
-        _okf_options=SimpleNamespace(required=True) if source == "okf" else None,
-        _okf_enabled=True,
-        _vector_config=SimpleNamespace(mode="chroma", required=True)
-        if source == "chroma" else None,
-        _vector_session=ForbiddenSession(),
-        _knowledge_session=ForbiddenSession(),
-    )
-    assert asyncio.run(ConversationMixin._collect_knowledge(agent, "test")) is None
 
 
 
@@ -250,118 +222,9 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
     assert PLAN_TOOL_NAME in names
 
 
-def test_policy_disabled_required_vector_does_not_block_okf(tmp_path, monkeypatch):
-    import json
-    import cli_agent.runtime.agent_conversation as conversation
-    from cli_agent.runtime.agent_conversation import ConversationMixin
-
-    class OkfSession:
-        async def call_tool(self, name, arguments):
-            assert name == "knowledge_index"
-            return SimpleNamespace(isError=False, structuredContent={}, content=[])
-
-    seen = []
-    async def fake_loop(**kwargs):
-        seen.append(kwargs)
-        return json.dumps({
-            "found_content": False, "selected_okf_tokens": [],
-            "reason_code": "not_applicable",
-        })
-
-    async def fake_operation(awaitable, **kwargs):
-        return await awaitable
-
-    monkeypatch.setattr(conversation, "await_mcp_operation", fake_operation)
-    monkeypatch.setattr(conversation, "tool_result_text", lambda result: "{}")
-    monkeypatch.setattr(conversation, "_knowledge_allowed_calls", lambda result: {})
-
-    session = OkfSession()
-    agent = SimpleNamespace(
-        _flow_tool_allowlist=frozenset({"okf__knowledge_index"}),
-        _okf_options=SimpleNamespace(required=True, max_tool_calls=10, max_concept_reads=10),
-        _okf_enabled=True,
-        _vector_config=SimpleNamespace(mode="okf", required=True),
-        _vector_session=SimpleNamespace(),
-        _knowledge_session=session,
-        _knowledge_routes={"okf__knowledge_index": (session, "knowledge_index", None)},
-        _knowledge_tools=[{"function": {"name": "okf__knowledge_index"}}],
-        history=[],
-        _build_knowledge_system_prompt=lambda **kwargs: "Test",
-        _trace_diagnostic=lambda *args: None,
-        _run_model_loop=fake_loop,
-    )
-    assert asyncio.run(ConversationMixin._collect_knowledge(agent, "check")) is None
-    assert len(seen) == 1
-    assert [tool["function"]["name"] for tool in seen[0]["tools"]] == ["okf__knowledge_index"]
 
 
 
-def test_knowledge_loop_retries_after_policy_rejects_entire_batch():
-    import json
-
-    from cli_agent.context.agent_knowledge import _KnowledgeRunState
-    from cli_agent.runtime.product_phase import PhaseRunState, run_product_phase
-
-    class Model:
-        def __init__(self):
-            self.calls = 0
-            self.feedback = False
-
-        async def chat(self, *, messages, tools):
-            self.calls += 1
-            if self.calls == 1:
-                return {
-                    "role": "assistant",
-                    "tool_calls": [{
-                        "id": "forbidden-call",
-                        "type": "function",
-                        "function": {"name": "okf__knowledge_read", "arguments": "{}"},
-                    }],
-                }
-            self.feedback = any(
-                msg.get("role") == "tool" and "not allowed" in msg.get("content", "")
-                for msg in messages
-            )
-            return {
-                "role": "assistant",
-                "content": json.dumps({
-                    "found_content": False,
-                    "selected_okf_tokens": [],
-                    "reason_code": "not_applicable",
-                }),
-            }
-
-    model = Model()
-    messages = [{"role": "user", "content": "Find related material"}]
-    state = PhaseRunState()
-
-    def append_error(history, call, name, reason):
-        result = {
-            "role": "tool", "tool_call_id": call["id"],
-            "content": "FEHLER: " + reason,
-        }
-        history.append(result)
-        return result
-
-    agent = SimpleNamespace(
-        model_client=model,
-        logging_config=SimpleNamespace(log_model_messages=False),
-        _flow_tool_allowlist=frozenset({"okf__knowledge_index"}),
-
-        _trace_diagnostic=lambda *args, **kwargs: None,
-        _append_tool_error=append_error,
-        _discard_rejected_tool_call=lambda *args, **kwargs: None,
-    )
-    result = asyncio.run(run_product_phase(
-        agent, messages=messages, tools=[], routes={},
-        enabled_server_names=None, max_tool_calls=5,
-        phase="knowledge", knowledge_state=_KnowledgeRunState(),
-        run_state=state,
-    ))
-    assert json.loads(result)["reason_code"] == "not_applicable"
-    assert model.calls == 2
-    assert model.feedback
-    assert state.tool_calls == 1
 
 
 @pytest.mark.parametrize("name", ["report.txt:stream", "dir./report.txt", "report.txt "])

@@ -3,9 +3,8 @@
 [Knowledge](README.md) · [Configuration](../configuration/README.md)
 
 Knowledge is a separate agent run. Explicitly select which MCP instances it
-may use; it decides when and how to query them. Without a configured source
-(and without legacy Knowledge configuration), there is no Knowledge run or
-Knowledge reentry tool. With Planning enabled, Planning requests focused
+may use; it decides when and how to query them. Without a configured source,
+there is no Knowledge run or Knowledge reentry tool. With Planning enabled, Planning requests focused
 Knowledge runs through its reentry tool; it does not receive the source tools.
 Main can request additional Knowledge subject to the existing shared reentry
 budget. A source may also be enabled in Main independently.
@@ -106,7 +105,19 @@ A configured source which fails to initialize is an error.
   only selected source records are retained in the Evidence snapshot; empty
   selections never receive a source reference. Named Knowledge does not apply
   LLM result compression because the delivered text is the source snapshot.
-- The legacy `[okf]` and `[knowledge.vector]` settings remain operational for
-  existing configurations, including the legacy SDK output schema. They cannot
-  be combined with the new named selection; migrate to named definitions to
-  use generic retrieval. The old SQLite hybrid is available only in legacy mode.
+
+## Migration from the removed runtime modes
+
+Remove old `[okf]` and `[knowledge.vector]` runtime tables; agent startup
+rejects these settings with a migration message. Use named `okf`,
+`chromadb`, or `lancedb` definitions instead. For old OKF, move
+`repository` and `max_read_bytes` into `mcp_servers.config`, and the
+call limit into `knowledge.max_tool_calls`. For Chroma, move database,
+collection and search_limit into `mcp_servers.config` and embedding
+provider/model/base_url/api_key_env into `mcp_servers.config.embedding`.
+The old `required`, `best_effort`, `structured_selection` and OKF
+compression options no longer control retrieval. Selected sources must
+initialize successfully. The runtime has no special SQLite hybrid retrieval
+path; existing standalone indexing and RAG CLI/SDK remain available.
+The SDK's historical KnowledgeOutput selection field is temporarily
+accepted for source references, not repository tokens.

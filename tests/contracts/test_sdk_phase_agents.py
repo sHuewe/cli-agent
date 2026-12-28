@@ -84,11 +84,9 @@ async def test_custom_knowledge_uses_host_read_and_source_selection(contract):
         assert SECRET not in text
         if count == 1:
             assert READ in {t.name for t in info.function_tools}
-            ref = re.search(r'"ref"\s*:\s*"(N[0-9]+)"', text)
-            assert ref
-            return ModelResponse(parts=[ToolCallPart(READ, {'ref': ref.group(1)}, tool_call_id='read1')])
+            return ModelResponse(parts=[ToolCallPart(READ, {'path': 'concept.md'}, tool_call_id='read1')])
         assert FACT in text
-        token = re.search(r'OKFSEL-[A-Za-z0-9_-]+', text)
+        token = re.search(r'\bK1\b', text)
         assert token
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
             'found_content': True, 'selected_okf_tokens': [token.group()], 'reason_code': 'selected',
@@ -135,7 +133,7 @@ async def test_exported_main_agent_has_constructor_tools_and_uses_worker(contrac
     assert not target.exists()
 
 
-async def test_exported_knowledge_runs_actual_okf_preflight_and_read(contract):
+async def test_exported_knowledge_runs_actual_okf_read(contract):
     import re
     from .test_knowledge_and_delegation import setup_repository, FACT, SECRET, READ
     from cli_agent.sdk.phases import KnowledgeDependencies, KnowledgeOutput
@@ -151,11 +149,9 @@ async def test_exported_knowledge_runs_actual_okf_preflight_and_read(contract):
         assert SECRET not in text
         if calls == 1:
             assert READ in {t.name for t in info.function_tools}
-            ref = re.search(r'"ref"\s*:\s*"(N[0-9]+)"', text)
-            assert ref
-            return ModelResponse(parts=[ToolCallPart(READ, {'ref': ref.group(1)}, tool_call_id='read1')])
+            return ModelResponse(parts=[ToolCallPart(READ, {'path': 'concept.md'}, tool_call_id='read1')])
         assert FACT in text
-        token = re.search(r'OKFSEL-[A-Za-z0-9_-]+', text)
+        token = re.search(r'\bK1\b', text)
         assert token
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
             'found_content': True, 'selected_okf_tokens': [token.group()], 'reason_code': 'selected',
@@ -339,7 +335,7 @@ async def test_exported_knowledge_rejects_caller_supplied_tokens(contract):
         result = await sdk.get_knowledge_agent().run('Unrelated question', deps=deps, model=FunctionModel(model))
         assert not result.output.found_content
         assert not deps.known_tokens
-        assert not deps.retrieved
+        assert not deps.retrieved["content"]
     assert count == 2
 
 

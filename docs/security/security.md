@@ -23,7 +23,7 @@ is an independent security certification.
 
 ### OKF as a separate local read boundary
 
-**Intentional trust-boundary choice:** The optional OKF root is **not** bound to the project workspace. `[okf].repository` is user/project configuration; it may be an absolute path or outside the workspace. No administrative `okf_allowed_roots` restriction currently exists.
+**Intentional trust-boundary choice:** The optional OKF root is **not** bound to the project workspace. `mcp_servers.config.repository` (named OKF source) is user/project configuration; it may be an absolute path or outside the workspace. No administrative `okf_allowed_roots` restriction currently exists.
 
 After resolution, the selected repository root is a fixed **read-only filesystem boundary**. Knowledge tools reject absolute follow-up paths, `..` traversal, symlink/reparse escapes and hardlink aliases. Retrieval has only the specified OKF read-only tools and accepts only follow-up paths offered by prior repository results.
 

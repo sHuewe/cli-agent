@@ -6,7 +6,8 @@ import pytest
 from pydantic_ai.tools import ToolDefinition
 
 from cli_agent.native.conversation_phase import MainPhase, SubPhase
-from cli_agent.native.knowledge_phase import KnowledgePhase
+from cli_agent.native.generic_knowledge_phase import GenericKnowledgePhase
+from cli_agent.runtime.generic_knowledge import SourceRegistry
 from cli_agent.native.runtime import create_product_phase
 from cli_agent.runtime.product_phase import PhaseRunState
 
@@ -15,7 +16,7 @@ def phase(name, agent, *, knowledge=None, tools=()):
     return create_product_phase(
         agent, phase=name, messages=[{"role": "system", "content": "base"}],
         tools=list(tools), routes={}, enabled_server_names=None,
-        max_tool_calls=10, knowledge_state=knowledge, max_concept_reads=None,
+        max_tool_calls=10, knowledge_state=knowledge,
         state=PhaseRunState(),
     )
 
@@ -26,16 +27,16 @@ def test_only_conversation_phases_use_the_request_budget_and_evidence():
         _flow_output_contract=object(), _evidence_state=object(),
     )
     tool = {"function": {"name": "read", "parameters": {"type": "object"}}}
-    knowledge = SimpleNamespace(chroma_budget_exhausted=False)
+    knowledge = SourceRegistry(10000)
     main = phase("main", agent, tools=[tool])
     sub = phase("sub", agent, tools=[tool])
     retrieval = phase("knowledge", agent, knowledge=knowledge, tools=[tool])
 
-    for runner, cls in [(main, MainPhase), (sub, SubPhase), (retrieval, KnowledgePhase)]:
+    for runner, cls in [(main, MainPhase), (sub, SubPhase), (retrieval, GenericKnowledgePhase)]:
         assert isinstance(runner, cls)
         runner.enable_native_evidence()
     assert main.get_tools() == sub.get_tools() == []
-    assert retrieval.get_tools() == [tool]
+    assert retrieval.get_tools() == []
     assert main.native_evidence_names == sub.native_evidence_names
     assert main.native_evidence_names
     assert not retrieval.native_evidence_names
@@ -67,21 +68,10 @@ async def test_main_prepares_once_before_projection_and_records_effective_catalo
     assert agent._run_pause_checkpoint.await_count == 2
 
 
-@pytest.mark.asyncio
-async def test_knowledge_progress_restricts_prepared_native_catalog():
-    knowledge = SimpleNamespace(
-        successful_followup_calls=0, rejected_rounds=0,
-        use_navigation_refs=False, concepts={"K1": {"path": "doc"}},
-    )
-    agent = SimpleNamespace(_run_pause_checkpoint=AsyncMock())
+def test_knowledge_budget_restricts_prepared_native_catalog():
+    knowledge = SourceRegistry(100)
+    agent = SimpleNamespace()
     retrieval = phase("knowledge", agent, knowledge=knowledge)
-    retrieval.stalled_rounds = 3
-    retrieval.last_attempt = True
-    tools, _ = await retrieval.prepare_request([ToolDefinition(name="read")], None)
-    assert tools == []
-    assert retrieval.selection_only
-    assert knowledge.retrieval_limited
-    assert knowledge.limit_reason == "no_progress"
-    assert knowledge.rejected_rounds == 1
-    assert not hasattr(agent, "_last_working_tools")
-    agent._run_pause_checkpoint.assert_not_awaited()
+    retrieval.state.tool_calls = retrieval.max_tool_calls
+    assert retrieval.get_tools() == []
+    assert knowledge.limited

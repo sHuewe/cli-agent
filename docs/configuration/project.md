@@ -127,8 +127,7 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `mcp_servers[].main_enabled` | boolean; external true, named built-in false | Include this instance in Main as well as any explicitly selected Knowledge catalog. |
 | `mcp_servers[].config` | table; backend-specific | See all [named Knowledge source options](../knowledge/named-knowledge-mcps.md). |
 
-Named sources replace, rather than combine with, legacy `[okf]` and
-`[knowledge.vector]`. Project arrays replace inherited lists.
+Legacy `[okf]` and `[knowledge.vector]` are no longer supported for agent retrieval. Project arrays replace inherited lists.
 
 ## A2A agents
 
@@ -140,33 +139,9 @@ Named sources replace, rather than combine with, legacy `[okf]` and
 | `a2a_agents[].enabled` | boolean; `true` | Field of a replacement array entry. Enable this peer. |
 | `a2a_agents[].timeout_seconds` | number; `300` | Field of a replacement array entry. Peer request timeout in seconds. |
 
-## OKF
+## Standalone indexing configuration
 
-| TOML key | Type / default | Project behavior |
-| --- | --- | --- |
-| `okf.repository` | path; required if table present | Overrides the user value. Explicit read-only repository root containing index.md. |
-| `okf.max_tool_calls` | integer; `25` | Overrides the user value. Knowledge MCP tool-call limit. |
-| `okf.max_read_bytes` | integer; `2560000` | Overrides the user value. Maximum bytes read. |
-| `okf.compress_min_chars` | integer; `20000` | Overrides the user value. Compression threshold. |
-| `okf.required` | boolean; `true` | Overrides the user value. Whether Knowledge failures are required failures. |
-| `okf.best_effort` | boolean; `false` | Overrides the user value. Enable best-effort retrieval behavior. |
-| `okf.structured_selection` | boolean; `false` | Overrides the user value. Enable structured selection. |
-
-## Vector knowledge
-
-| TOML key | Type / default | Project behavior |
-| --- | --- | --- |
-| `knowledge.vector.backend` | string; `sqlite` | Overrides the user value. `sqlite` (OKF required) or optional `chroma`. |
-| `knowledge.vector.mode` | string; `okf` | Overrides the user value. SQLite only; omit for Chroma. |
-| `knowledge.vector.database` | string; `knowledge.sqlite` | Overrides the user value. Database path; for backend-specific semantics see vector guide. |
-| `knowledge.vector.collection` | string; `knowledge` | Overrides the user value. Chroma only. |
-| `knowledge.vector.provider` | string; `ollama` | Overrides the user value. Embedding provider: `ollama` or `openai`. |
-| `knowledge.vector.model` | string; `embeddinggemma` | Overrides the user value. Embedding model identifier. |
-| `knowledge.vector.base_url` | string; `http://localhost:11434` | Overrides the user value. Embedding endpoint (not the Ollama chat `/v1` default). |
-| `knowledge.vector.api_key_env` | string; unset | Overrides the user value. Embedding credential environment variable name. |
-| `knowledge.vector.search_limit` | integer; `5` | Overrides the user value. 1–20 search results. |
-| `knowledge.vector.max_files` | integer; `10000` | Overrides the user value. SQLite only; 1–100000. |
-| `knowledge.vector.required` | boolean; `true` | Overrides the user value. Require configured vector retrieval. |
+The standalone SQLite indexing utility can still read its own legacy configuration; see [Vector knowledge](../knowledge/knowledge-vector.md). Agent startup rejects those sections.
 
 ## Skills
 
