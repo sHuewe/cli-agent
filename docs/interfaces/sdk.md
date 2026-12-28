@@ -895,8 +895,10 @@ async with (AgentBuilder()
     deps = KnowledgeDependencies()
     result = await knowledge.run("How does the AuthManager work?", deps=deps)
     assert isinstance(result.output, KnowledgeOutput)
-    # The verified selection, assembled from the real OKF / Chroma backend.
-    print(result.output)
+    # Selected host-issued references and advisory assessment.
+    print(result.output.source_refs)
+    print(result.output.summary)
+    # Verified selected source snapshots, assembled by the host.
     print(deps.retrieved)
     # Standard Pydantic AI interfaces for graph inspection:
     print(knowledge.toolsets)
@@ -950,16 +952,29 @@ runtime still accepts its existing JSON-text wire protocol for compatibility.
 Image extraction and Main use plain text. Image extraction getter requires
 explicitly enabled Vision and uses the resolved Vision model.
 
-`KnowledgeOutput` selects opaque **host-issued tokens**, not free-text
-assertions or purported verified documents. `selected_okf_tokens` is the
-historical name used by both OKF and Chroma. Pass a fresh
-`KnowledgeDependencies()` to receive the host-assembled retrieval payload in
-`deps.retrieved` (it can be empty on a negative selection).
+`KnowledgeOutput` is the shared selection contract for managed JSON-text
+retrieval, session-bound native agents, detached agents and SDK replacements:
+
+| Field | Meaning |
+| --- | --- |
+| `source_refs` | Up to 200 unique host-issued references to delivered tool results (e.g. `K1`) |
+| `summary` | Optional advisory assessment, at most 4000 characters |
+| `coverage` | `complete`, `partial` or `unknown`; complete requires sources and no open questions |
+| `open_questions` | Up to 8 objects containing nonblank question and reason and a high/medium/low priority |
+
+Only the host selects actual source snapshots and derives `found_content`,
+`reason_code` and `retrieval_incomplete`. Model summaries and coverage are not
+evidence. Pass a fresh `KnowledgeDependencies()` to receive the host-assembled
+retrieval payload in `deps.retrieved` and its selected references in
+`deps.known_source_refs`; the selection and content may be empty. Managed and
+session-bound runs ignore caller-supplied reference grants.
+
 For a standalone sub-run, `SubAgentDependencies.evidences` exposes the
 selected, source-linked findings from the temporary ledger. Detached Knowledge
-use still requires the backend's starting context and native search/read tools
-and a host-populated `known_tokens` registry. Neither dependency set is itself
-proof of provenance.
+use requires caller-provided search/read tools and a host-populated
+`known_source_refs` registry. Neither dependency set is itself proof of
+provenance. See the [migration guide](../configuration/v1.2.0-migration-guide.md#knowledge-sdk-contract)
+for the previous development contract.
 
 The exported native graph uses Pydantic AI's own history and usage handling.
 It shares the product preparation, scope and effect broker with the managed

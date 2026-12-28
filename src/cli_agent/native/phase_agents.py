@@ -47,8 +47,8 @@ def create_phase_agent(phase: str, model, instructions: str, *, toolsets=None, c
     if phase == 'knowledge':
         @native.output_validator
         def validate(ctx: RunContext, output: KnowledgeOutput) -> KnowledgeOutput:
-            if set(output.selected_okf_tokens) - set(getattr(ctx.deps, 'known_tokens', ())):
-                raise ModelRetry('Select only host-issued tokens from successfully read sources.')
+            if set(output.source_refs) - set(getattr(ctx.deps, 'known_source_refs', ())):
+                raise ModelRetry('Select only host-issued source_refs from successfully delivered sources.')
             return output
     elif phase == 'sub':
         @native.output_validator

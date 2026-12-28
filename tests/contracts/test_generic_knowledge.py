@@ -85,7 +85,8 @@ async def test_unknown_reference_requires_correction(contract):
 
 
 @pytest.mark.parametrize("backend", ["chromadb", "lancedb"])
-async def test_named_vector_sources_search_existing_data(contract, backend):
+@pytest.mark.parametrize("native_export", [False, True])
+async def test_named_vector_sources_search_existing_data(contract, backend, native_export):
     endpoint = contract.provider.url.removesuffix("/v1")
     database = contract.root / backend
     if backend == "chromadb":
@@ -145,10 +146,27 @@ base_url = {json.dumps(endpoint)}
         assert "docs__knowledge_search" not in offered(req)
         return "grounded answer"
 
-    contract.provider.script(search, embed, select, main)
-    async with contract.builder().with_knowledge_trace(include_content=True).build() as agent:
-        result = await agent.ask("Find fact")
-    assert result.answer == "grounded answer"
+    if native_export:
+        from cli_agent.sdk.phases import KnowledgeDependencies, KnowledgeOutput
+
+        def native_select(req):
+            value = json.loads(select(req))
+            output_name = next(name for name in offered(req) if name.startswith("final_result"))
+            return calls(call(output_name, value))
+
+        contract.provider.script(search, embed, native_select)
+        async with contract.builder().build() as agent:
+            deps = KnowledgeDependencies()
+            result = await agent.get_knowledge_agent().run("Find fact", deps=deps)
+            assert result.output == KnowledgeOutput(source_refs=["K1"], coverage="complete")
+            assert deps.known_source_refs == {"K1"}
+            assert FACT in str(deps.retrieved["content"])
+            assert "fixture.pdf" in str(deps.retrieved["content"])
+    else:
+        contract.provider.script(search, embed, select, main)
+        async with contract.builder().with_knowledge_trace(include_content=True).build() as agent:
+            result = await agent.ask("Find fact")
+        assert result.answer == "grounded answer"
     if backend == "chromadb":
         assert collection.count() == 1
         assert collection.get(ids=["record"])["documents"] == [FACT]
@@ -194,7 +212,7 @@ async def test_planning_can_only_delegate_retrieval_to_knowledge(contract):
         assert (await agent.ask("Find prerequisite")).answer == "planned answer"
 
 
-async def test_session_bound_knowledge_agent_retains_sdk_contract(contract):
+async def test_session_bound_knowledge_agent_uses_shared_selection_contract(contract):
     from cli_agent.sdk.phases import KnowledgeDependencies
     setup_sources(contract, selection='["docs"]')
 
@@ -204,15 +222,19 @@ async def test_session_bound_knowledge_agent_retains_sdk_contract(contract):
     def finish(req):
         output_name = next(name for name in offered(req) if name.startswith("final_result"))
         return calls(call(output_name, {
-            "found_content": True, "selected_okf_tokens": ["K1"], "coverage": "complete",
+            "source_refs": ["K1"], "coverage": "complete", "summary": "Advisory index assessment",
         }))
 
     contract.provider.script(index, finish)
     async with contract.builder().build() as agent:
         deps = KnowledgeDependencies()
         result = await agent.get_knowledge_agent().run("Retrieve index", deps=deps)
-        assert result.output.selected_okf_tokens == ["K1"]
+        assert result.output.source_refs == ["K1"]
         assert deps.retrieved["content"][0]["source_ref"] == "K1"
+        assert deps.known_source_refs == {"K1"}
+        assert deps.retrieved["summary"] == result.output.summary == "Advisory index assessment"
+        assert deps.retrieved["found_content"] is True
+        assert deps.retrieved["reason_code"] == "selected"
 
 
 @pytest.mark.parametrize("selected", [False, True])

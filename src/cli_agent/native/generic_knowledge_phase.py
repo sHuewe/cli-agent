@@ -50,7 +50,7 @@ class GenericKnowledgePhase(ProductPhase):
 
     def native_dependencies(self):
         deps = KnowledgeDependencies()
-        return deps, deps.known_tokens
+        return deps, deps.known_source_refs
 
     def validate_native(self, output):
         self.validate(output)

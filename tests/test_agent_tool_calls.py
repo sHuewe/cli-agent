@@ -322,7 +322,7 @@ def test_incomplete_knowledge_result_is_referenceable_only_with_sources(found_co
         "found_content": found_content, "retrieval_incomplete": True,
         "termination_reason": "tool_budget",
         **({"content": [{"concept": "a.md", "content": "Original source"}]}
-           if found_content else {"reason_code": "retrieval_incomplete", "selected_okf_tokens": []}),
+           if found_content else {"reason_code": "retrieval_incomplete", "content": []}),
     }}
     session = FakeSession(SimpleNamespace(structuredContent=payload, content=[], isError=False))
     config = McpServerConfig(name="knowledge_reentry", command="unused", built_in=True)

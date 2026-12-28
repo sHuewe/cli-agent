@@ -58,8 +58,7 @@ base_url = {json.dumps(endpoint)}
                              if m.get("role") != "system")
         token = re.search(r"\bK1\b", messages)
         assert token
-        return json.dumps({"found_content": True, "selected_okf_tokens": [token.group()],
-                           "warnings": [], "coverage": "complete", "covered_aspects": [],
+        return json.dumps({"source_refs": [token.group()], "coverage": "complete",
                            "open_questions": []})
 
     def main(req):
@@ -78,7 +77,7 @@ base_url = {json.dumps(endpoint)}
         async with contract.builder().build() as agent:
             deps = KnowledgeDependencies()
             result = await agent.get_knowledge_agent().run(QUERY, deps=deps)
-            assert result.output.found_content
+            assert result.output.source_refs == ["K1"]
             assert FACT in str(deps.retrieved)
             assert "fixture.pdf" in str(deps.retrieved)
     else:

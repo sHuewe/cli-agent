@@ -29,11 +29,13 @@ def test_context_budget_cannot_register_overflow_or_later_results():
     assert registry.assemble(registry.select({"source_refs": []}))["retrieval_incomplete"]
 
 
-def test_native_sdk_legacy_selection_contract_remains_accepted():
+def test_native_sdk_and_text_use_same_selection_contract():
     registry = SourceRegistry(1000)
     registry.project("docs__read", "fact", success=True)
-    result = registry.select(KnowledgeOutput(found_content=True, selected_okf_tokens=["K1"]))
+    result = registry.select(KnowledgeOutput(source_refs=["K1"], summary="Advisory only"))
+    assert result == registry.select(result.model_dump_json())
     assert result.source_refs == ["K1"]
+    assert registry.assemble(result)["summary"] == "Advisory only"
 
 
 @pytest.mark.parametrize("config", [
@@ -49,3 +51,41 @@ def test_named_config_and_default_budget():
     cfg = KnowledgeConfig(("docs",))
     assert cfg.max_tool_calls == 25
     assert knowledge_agent_options(AppConfig(knowledge=cfg))["knowledge_config"] == cfg
+
+
+@pytest.mark.parametrize("selection", [
+    {"selected_okf_tokens": ["K1"], "found_content": True},
+    {"source_refs": ["K1"], "found_content": True},
+    {"source_refs": ["K1"], "reason_code": "selected"},
+    {"source_refs": ["K1"], "content": [{"content": "fabricated"}]},
+    {"source_refs": ["K1", "K1"]},
+    {"source_refs": ["K2"]},
+    {"source_refs": [], "coverage": "complete"},
+    {"source_refs": ["K1"], "coverage": "complete", "open_questions": [
+        {"question": "Missing?", "reason": "Not read", "priority": "high"},
+    ]},
+    {"source_refs": ["K1"], "open_questions": [
+        {"question": " ", "reason": "Not read", "priority": "high"},
+    ]},
+    {"source_refs": ["K1"], "open_questions": [
+        {"question": "Missing?", "reason": "Not read", "priority": "high"},
+    ] * 9},
+    {"source_refs": [f"K{i}" for i in range(201)]},
+    {"source_refs": ["K1"], "summary": "a" * 4001},
+])
+def test_shared_selection_rejects_invalid_or_legacy_output(selection):
+    registry = SourceRegistry(1000)
+    registry.project("docs__read", "actual text", success=True)
+    with pytest.raises(ValueError):
+        registry.select(json.dumps(selection))
+
+
+def test_typed_selection_is_revalidated_by_host():
+    registry = SourceRegistry(1000)
+    registry.project("docs__read", "actual text", success=True)
+    output = KnowledgeOutput(source_refs=["K1"])
+    output.source_refs.append("K1")
+    with pytest.raises(ValueError, match="unique"):
+        registry.select(output)
+    with pytest.raises(ValueError, match="issued"):
+        registry.select(KnowledgeOutput.model_construct(source_refs=["K99"]))
