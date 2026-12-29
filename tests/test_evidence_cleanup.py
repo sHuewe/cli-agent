@@ -126,7 +126,7 @@ def cleanup_setup(reply, *, size_pressure=False):
                             history=[{"role": "user", "content": "Previous topic"},
                                      {"role": "assistant", "content": "Earlier answer"}])
     reset_cleanup_tracking(agent, "Current question")
-    _, capability = evidence_capabilities(SimpleNamespace(agent=agent, phase="main"))
+    _, capability = evidence_capabilities(SimpleNamespace(agent=agent, phase="main", get_tools=state.tool_definitions))
     return agent, capability, requests
 
 

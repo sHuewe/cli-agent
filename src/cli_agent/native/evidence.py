@@ -89,7 +89,7 @@ class EvidenceTransport:
         return list(native_messages([user_message("", originals)])[0].parts[0].content[1:])
 
     async def run(self, *, phase, model, instructions, payload, images, output_type,
-                  record=None, attempt=1):
+                  record=None, attempt=1, retry_available=True):
         from cli_agent.runtime.agent_conversation import _normalize_json_response
         from cli_agent.runtime.image_extraction import vision_client
         from cli_agent.models.model import isolated_model_client
@@ -149,7 +149,7 @@ class EvidenceTransport:
                 raise ValueError("Invalid evidence JSON.")
             output = output_type.model_validate_json(normalized)
             if validation:
-                diagnostic["processing_result"] = output.model_dump()
+                diagnostic["processing_result"] = output.model_dump(exclude_none=True)
             status = "success"
             return output
         except asyncio.CancelledError:
@@ -158,7 +158,7 @@ class EvidenceTransport:
         except Exception as exc:
             diagnostic["processing_result"].update(status="technical_error", error_type=type(exc).__name__)
             if validation:
-                diagnostic["processing_result"]["will_retry"] = attempt <= 1
+                diagnostic["processing_result"]["will_retry"] = retry_available
             raise
         finally:
             diagnostic["duration_ms"] = round((time.monotonic() - started) * 1000, 2)

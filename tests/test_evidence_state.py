@@ -34,7 +34,7 @@ def _history():
 
 def test_source_artifacts_are_attached_and_reference_is_auto_compacted():
     state = ProductEvidenceSession()
-    state.register_result("call-1", tool_name="data__select_data",
+    state.register_result("call-1", tool_name="data__select_data", content="data 1",
                           artifact_metadata={
                               "workspace_path": "mcp-data-123/r-1.json",
                               "records_path": "/rows",
@@ -64,7 +64,7 @@ def test_source_artifacts_are_attached_and_reference_is_auto_compacted():
 
 def test_new_evidence_preserves_only_cited_live_artifacts_without_duplicates():
     state = ProductEvidenceSession()
-    state.register_result("data", tool_name="data__derive_columns",
+    state.register_result("data", tool_name="data__derive_columns", content="derived data",
                           artifact_metadata={
                               "workspace_path": ".cli-agent/mcp-data-x/derived.json",
                               "records_path": "/rows", "row_count": 1936,
@@ -74,7 +74,7 @@ def test_new_evidence_preserves_only_cited_live_artifacts_without_duplicates():
     state.register_result("unused", tool_name="data__join_data",
                           artifact_metadata={"workspace_path": "unused.json",
                                              "records_path": "/rows"})
-    state.register_result("plain", tool_name="sensor__get_values")
+    state.register_result("plain", tool_name="sensor__get_values", content="plain result")
     state.add_evidence({"id": "diff", "type": "calculation",
                         "statement": "1936 differences calculated.",
                         "source_refs": ["S1", "S3"]})
@@ -115,8 +115,8 @@ def test_expired_evidence_artifacts_are_not_projected_into_next_task():
 
 def test_changed_user_evidence_releases_previously_compacted_source():
     state = ProductEvidenceSession()
-    state.register_result("call-1", tool_name="sensor")
-    state.register_result("call-2", tool_name="sensor")
+    state.register_result("call-1", tool_name="sensor", content="data 1")
+    state.register_result("call-2", tool_name="sensor", content="data 2")
     state.add_evidence(_entry())
     before = copy.deepcopy(state.evidences)
     state.set_user_evidence(_entry("S2"), create=False)
@@ -194,7 +194,7 @@ def test_internal_evidence_tool_call_is_transient_in_main_loop():
             return self.responses.pop(0)
 
     state = ProductEvidenceSession()
-    assert state.register_result("old-1", tool_name="sensor") == "S1"
+    assert state.register_result("old-1", tool_name="sensor", content="old result") == "S1"
     model = Model()
     agent = SimpleNamespace(
         _evidence_state=state,
@@ -254,7 +254,7 @@ def test_evidence_is_available_by_default_with_tools(tmp_path):
     }
     agent._active_servers = {"sensor"}
     names = {tool["function"]["name"] for tool in agent._model_tools()}
-    assert names == {"sensor__get_value", "agent__update_plan", "agent__add_evidence", "agent__update_evidence", "agent__remove_evidence", "agent__publish_artifact", "agent__start_sub_run"}
+    assert names == {"sensor__get_value", "agent__update_plan", "agent__add_evidence", "agent__update_evidence", "agent__remove_evidence", "agent__get_source", "agent__publish_artifact", "agent__start_sub_run"}
 
 
 def test_idless_ollama_tool_calls_support_evidence_compaction():
@@ -427,7 +427,7 @@ def test_evidence_updates_use_regular_tool_activity_events():
 
 def test_evidence_requires_at_least_one_verified_source():
     state = ProductEvidenceSession()
-    state.register_result("known-1", tool_name="measure")
+    state.register_result("known-1", tool_name="measure", content="measured result")
     with pytest.raises(EvidenceInputError):
         state.add_evidence({**_entry(), "source_refs": []})
     with pytest.raises(EvidenceInputError):
@@ -565,12 +565,12 @@ def test_compaction_ids_are_excluded_from_model_projection_but_in_debug_snapshot
     import json
 
     state = ProductEvidenceSession()
-    state.register_result("call-1", tool_name="sensor")
-    state.register_result("call-2", tool_name="sensor")
+    state.register_result("call-1", tool_name="sensor", content="data 1")
+    state.register_result("call-2", tool_name="sensor", content="data 2")
     state.add_evidence(_entry())
 
     model_state = state.model_snapshot()
-    assert set(model_state) == {"evidences"}
+    assert set(model_state) == {"evidences", "compacted_sources"}
     assert "compacted_tool_call_ids" not in model_state
     assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
 

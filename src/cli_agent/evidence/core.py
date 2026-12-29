@@ -12,8 +12,12 @@ import re
 from typing import Any
 
 from cli_agent.evidence.source_aliases import ContextSourceAliases
+from cli_agent.evidence.lineage import LINEAGE_FIELDS, expand_lineage, lineage_metadata
 
 MAX_SOURCE_CALLS = 1000
+MAX_SOURCE_RECALL_CHARS = 8192
+MAX_SOURCE_CATALOG_BYTES = 16 * 1024
+MAX_RECALL_CALLS = 2048
 USER_EVIDENCE_STATUS = "user_provided"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 
@@ -60,13 +64,35 @@ class EvidenceStore:
         self.context_source_aliases = ContextSourceAliases()
         self._next_source_number = 1
         self.compacted: set[str] = set()
+        self._source_recall_enabled = True
+        self._recall_excluded_calls: set[str] = set()
+        self._source_recall_calls: dict[str, set[str]] = {}
         # Task-local latest semantic rejection per evidence ID; never a source.
         self.rejected_evidence_calls: dict[str, str] = {}
 
 
     def register_result(self, call_id: str | None, *, tool_name: str,
-                        content: str | None = None) -> str | None:
-        return self._register_result(call_id, tool_name=tool_name, content=content)
+                        content: str | None = None, parent_source_refs: list[str] | None = None,
+                        operation_parameters: dict[str, Any] | None = None,
+                        lineage_complete: bool = True, metadata_only: bool = False) -> str | None:
+        """Register an authorized source and optional host-verified relationships atomically."""
+        metadata = {"metadata_only": True} if metadata_only is True else {}
+        if parent_source_refs is not None or operation_parameters is not None or not lineage_complete:
+            metadata.update(parent_source_refs=parent_source_refs if parent_source_refs is not None else [],
+                            operation_parameters=operation_parameters if operation_parameters is not None else {},
+                            lineage_complete=lineage_complete)
+        return self._register_result(call_id, tool_name=tool_name, content=content, metadata=metadata)
+
+    def lineage_sources(self, sources, *, strict=False, max_sources=None):
+        try:
+            return expand_lineage(sources, self.tool_results, strict=strict, max_sources=max_sources)
+        except ValueError as exc:
+            raise EvidenceInputError(f"insufficient_sources: {exc}") from exc
+
+    def cited_source_calls(self, entries=None) -> set[str]:
+        entries = self.evidences if entries is None else entries
+        return {source["call_id"] for source in self.lineage_sources(
+            [source for record in entries.values() for source in record["tool_calls"]])}
 
     def get_source_snapshot(self, ref: str) -> dict[str, Any]:
         """Return the immutable, stored textual snapshot of a source by reference.
@@ -84,7 +110,9 @@ class EvidenceStore:
         key, source = matches[0]
         return {"ref": ref, "kind": source.get("source_kind", "tool"),
                 "type": source.get("tool_name", ""), "label": source.get("label", ""),
-                "content": self.source_payloads.get(key)}
+                "content": self.source_payloads.get(key),
+                **({"metadata_only": True} if source.get("metadata_only") is True else {}),
+                **{field: copy.deepcopy(source[field]) for field in LINEAGE_FIELDS if field in source}}
 
     @property
     def source_limit(self) -> int:
@@ -102,10 +130,20 @@ class EvidenceStore:
             return
         if call_id in self.tool_results:
             return self.tool_results[call_id]["source_ref"]
+        metadata = metadata or {}
+        try:
+            lineage = lineage_metadata(metadata, {s["source_ref"] for s in self.tool_results.values()}
+                                       if any(key in metadata for key in LINEAGE_FIELDS) else set())
+        except ValueError as exc:
+            raise EvidenceInputError(str(exc)) from exc
         if len(self.tool_results) >= self.source_limit:
-            cited = {src["call_id"] for e in self.evidences.values() for src in e["tool_calls"]}
+            cited = self.cited_source_calls()
+            parents = set(lineage.get("parent_source_refs", []))
+            cited.update(source["call_id"] for source in self.lineage_sources([
+                {**source, "call_id": key} for key, source in self.tool_results.items()
+                if source.get("source_ref") in parents]))
             victim = next((key for key, meta in self.tool_results.items()
-                           if key not in cited
+                           if key not in cited and key not in self.compacted
                            and meta.get("source_ref") not in self.active_context_refs), None)
             if victim is None:
                 return None
@@ -115,7 +153,8 @@ class EvidenceStore:
         self._next_source_number += 1
         source: dict[str, Any] = {"tool_name": tool_name, "source_ref": source_ref}
         source.update({k: v for k, v in (metadata or {}).items()
-                       if k not in {"source_ref", "tool_name", "source_kind", "label"}})
+                       if k not in {"source_ref", "tool_name", "source_kind", "label", *LINEAGE_FIELDS}})
+        source.update(lineage)
         self.tool_results[call_id] = source
         self._remember_source_payload(call_id, content)
         return source_ref
@@ -148,10 +187,9 @@ class EvidenceStore:
             return None
         if call_id not in self.tool_results:
             if len(self.tool_results) >= self.source_limit:
-                cited = {source["call_id"] for e in self.evidences.values()
-                         for source in e["tool_calls"]}
+                cited = self.cited_source_calls()
                 victim = next((key for key, source in self.tool_results.items()
-                               if key not in cited
+                               if key not in cited and key not in self.compacted
                                and source.get("source_ref") not in self.active_context_refs), None)
                 if victim is None:
                     return None
@@ -192,22 +230,79 @@ class EvidenceStore:
             self.rejected_evidence_calls[evidence_id] = rejected_call_id
 
 
-    def compact_sources(self, sources: list[dict]) -> None:
-        self.compacted.update(source["call_id"] for source in sources
-                              if source.get("source_kind", "tool") == "tool")
+    def _source_recallable(self, call_id: str) -> bool:
+        source = self.tool_results.get(call_id)
+        return bool(source is not None and source.get("source_kind", "tool") == "tool"
+                    and call_id in self.source_payloads and call_id not in self._recall_excluded_calls)
 
+    def set_source_recall_enabled(self, enabled: bool) -> None:
+        self._source_recall_enabled = enabled
+        if not enabled:
+            # Do not keep original tool results hidden when a host's current
+            # tool policy disables recall (e.g. a restricted Flow step).
+            self.compacted.difference_update(self.tool_results)
+
+    def _source_catalog_entry(self, call_id: str) -> dict:
+        source = self.tool_results[call_id]
+        return {"tool_name": source["tool_name"][:96], "total_chars": len(self.source_payloads[call_id]),
+                **({"parent_source_refs": list(source["parent_source_refs"])}
+                   if source.get("parent_source_refs") else {})}
+
+    def compacted_source_catalog(self) -> dict[str, dict]:
+        return {source["source_ref"]: self._source_catalog_entry(call_id)
+                for call_id, source in self.tool_results.items()
+                if call_id in self.compacted and self._source_recallable(call_id)}
+
+    def recall_source(self, ref: str, offset: int = 0, *, recall_call_id: str | None = None) -> dict:
+        """Read a page of a hidden textual tool result, never re-run a tool."""
+        matches = [key for key, source in self.tool_results.items() if source.get("source_ref") == ref]
+        if (not self._source_recall_enabled or len(matches) != 1
+                or matches[0] not in self.compacted or not self._source_recallable(matches[0])):
+            raise EvidenceInputError("Compacted source is unavailable. Use an offered compacted source reference.")
+        call_id = matches[0]
+        content = self.source_payloads[call_id]
+        if type(offset) is not int or not 0 <= offset <= len(content):
+            raise EvidenceInputError("Invalid source offset.")
+        end = min(offset + MAX_SOURCE_RECALL_CHARS, len(content))
+        if recall_call_id and sum(map(len, self._source_recall_calls.values())) < MAX_RECALL_CALLS:
+            self._source_recall_calls.setdefault(call_id, set()).add(recall_call_id)
+        return {"status": "success", "source_ref": ref, "tool_name": self.tool_results[call_id]["tool_name"],
+                "content": content[offset:end], "offset": offset, "total_chars": len(content),
+                "next_offset": end if end < len(content) else None,
+                **({"metadata_only": True} if self.tool_results[call_id].get("metadata_only") is True else {})}
+
+    def compact_sources(self, sources: list[dict]) -> None:
+        """Compact only recoverable tool results in the trusted source chain."""
+        if not self._source_recall_enabled:
+            return
+        catalog = self.compacted_source_catalog()
+        for source in self.lineage_sources(sources):
+            call_id = source["call_id"]
+            if not self._source_recallable(call_id):
+                continue
+            if call_id not in self.compacted:
+                ref = source["source_ref"]
+                candidate = {**catalog, ref: self._source_catalog_entry(call_id)}
+                if len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > MAX_SOURCE_CATALOG_BYTES:
+                    # Do not hide a source we cannot advertise for recall.
+                    continue
+                catalog = candidate
+                self.compacted.add(call_id)
+            # If a source was recalled for another finding, compact the recall
+            # response with the original. It never acquires a new S reference.
+            self.compacted.update(self._source_recall_calls.get(call_id, ()))
 
     def begin_task(self) -> None:
         """Retain session findings, reset task-local visibility."""
         self.compacted.clear()
+        self._source_recall_calls.clear()
         self.rejected_evidence_calls.clear()
         self.active_context_refs.clear()
         self.current_user_source_ref = None
         self.evidence_source_refs.clear()
         # Keep cited historical snapshots for revisions; discard inactive,
         # uncited context snapshots. User-supplied context itself is untouched.
-        cited = {source["call_id"] for e in self.evidences.values()
-                 for source in e["tool_calls"]}
+        cited = self.cited_source_calls()
         for call_id, source in list(self.tool_results.items()):
             if source.get("source_kind", "tool") != "tool" and call_id not in cited:
                 self.tool_results.pop(call_id)
@@ -401,6 +496,9 @@ class EvidenceStore:
     def model_snapshot(self) -> dict[str, Any]:
         """Only task-relevant working memory; omit internal compaction IDs."""
         result = visible_evidence_state(self.evidences)
+        catalog = self.compacted_source_catalog()
+        if catalog:
+            result["compacted_sources"] = catalog
         if self.evidence_source_refs:
             result["evidence_source_refs"] = {
                 key: ref for key, ref in self.evidence_source_refs.items()

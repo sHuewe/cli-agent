@@ -342,7 +342,7 @@ def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcrip
 
     agent = ConversationHarness()
     evidence = ProductEvidenceSession()
-    evidence.register_result("call-sub", tool_name="sensor__get_value")
+    evidence.register_result("call-sub", tool_name="sensor__get_value", content="raw sensor output")
     evidence.add_evidence({
         "id": "E1", "type": "observation", "statement": "Measured 100 W.",
         "source_refs": ["S1"],

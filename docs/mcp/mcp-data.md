@@ -45,6 +45,34 @@ Dataset files are limited to **100 MB and 1,000,000 records**. `wrap_data` conte
 
 Tool results also have size bounds. `select_data` and `aggregate_data` **never truncate rows**: if the complete result exceeds the current **16 MB** limit, the call fails. With workspace access, large results are exposed to the LLM as session paths and metadata rather than raw rows.
 
+## Source lineage for Evidences
+
+Successful built-in Data calls that consume prior registered artifacts
+record their source references and admitted operation parameters (for
+example JSON pointers, selected columns, filters, join aliases, time
+columns and thresholds). A derived finding should cite the Data result
+that directly supports it; the Evidence validator automatically receives
+that result plus metadata, operation parameters, and bounded previews of
+the recorded input-source chain. When necessary it can request full
+authorized snapshots of selected preview sources in one additional
+tool-free validation call. Metadata-only results are never expanded into
+raw rows. This allows it to check the meaning of measurements and
+transformations, not just numbers.
+Once the finding is accepted, recoverable model-facing tool traffic of its
+known source chain is compacted. Authorized artifact paths remain
+available in the evidence state for subsequent Data operations;
+`agent__get_source` recalls a bounded page of the original model-authorized
+snapshot without reopening its artifact.
+
+Only backend-registered artifact paths and the trusted built-in Data
+route participate, not provenance supplied by an LLM or an external MCP
+response. Unregistered workspace files, ambiguous source matches and
+unavailable parameters are marked as incomplete. An omitted pointer is
+recorded as automatic selection, not as a guessed resolved pointer.
+Metadata-only inputs remain metadata-only; lineage never reads additional
+files or grants OS or ancestor artifact access. See the [standalone
+EvidenceCapability](../knowledge/evidence-capability.md#source-lineage).
+
 ## External data export: delivery only
 
 **Internal analysis artifacts and external exported files serve different purposes.** `select_data`, `aggregate_data`, `join_data` and other Data tools create reusable session artifacts. Pass their `workspace_path` and `records_path` directly to subsequent Data tools without exporting or rereading raw rows into the LLM.

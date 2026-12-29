@@ -168,7 +168,7 @@ def _knowledge_reentry_snapshot(result):
 
 
 def _record_result_source(agent, *, phase, result, exposed_name, tool_message,
-                          projection, metadata_only, is_error):
+                          projection, metadata_only, is_error, server_config, original_name, arguments):
     evidence = getattr(agent, "_evidence_state", None) if phase in {"main", "sub"} else None
     snapshot = projection.model if metadata_only else projection.raw
     if exposed_name == "knowledge_reentry__request_additional_knowledge":
@@ -185,9 +185,17 @@ def _record_result_source(agent, *, phase, result, exposed_name, tool_message,
             scope = getattr(agent, "_sub_run_artifact_refs", None)
             if scope is not None:
                 scope.add(metadata["workspace_path"])
+        from cli_agent.data.source_lineage import data_source_lineage
+        attributes = product_result_metadata(artifact_metadata=metadata)
+        if metadata_only:
+            attributes["metadata_only"] = True
+        attributes.update(data_source_lineage(
+            evidence, server_config, original_name, arguments,
+            permitted_artifacts=((getattr(agent, "_sub_run_artifact_refs", None) or set()) if phase == "sub" else None),
+        ))
         record_tool_result(
             agent, tool_message, str(exposed_name), source=True,
-            attributes=product_result_metadata(artifact_metadata=metadata),
+            attributes=attributes,
             # Preserve the actual authorized snapshot, not an abbreviation.
             snapshot=snapshot,
         )
@@ -250,5 +258,6 @@ async def deliver_mcp_result(call, route, arguments, result, event_id, event_cal
     _record_result_source(
         agent, phase=phase, result=result, exposed_name=exposed_name, tool_message=tool_message,
         projection=projection, metadata_only=metadata_only, is_error=is_error,
+        server_config=server_config, original_name=original_name, arguments=arguments,
     )
     await _deliver_user_message(agent, messages, exposed_name, original_name, user_message)

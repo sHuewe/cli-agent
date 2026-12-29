@@ -435,3 +435,22 @@ def test_stale_metadata_recovers_small_header_after_interrupted_update(tmp_path)
     path.write_text(json.dumps(document), encoding="utf-8")
     assert storage.list()[0]["name"] == "Longer new name"
     assert storage.load(saved["id"])["name"] == "Longer new name"
+
+
+def test_saved_session_retains_only_cited_source_lineage_payloads(tmp_path):
+    from cli_agent.evidence.validation import build_validation_payload
+
+    storage = SessionPersistence(tmp_path)
+    session = type("Session", (), {"_busy": False, "_closed": False, "_pending_interrupt": None,
+                                   "agent": FakeAgent(), "ui_messages": [], "agui_messages": []})()
+    state = session.agent._evidence_state
+    root = state.register_result("sensor", tool_name="sensor", content="Temperature in °C")
+    state.register_result("unrelated", tool_name="other", content="unrelated")
+    derived = state.register_result("mean", tool_name="mean", content="21", parent_source_refs=[root],
+                                    operation_parameters={"inputs": [{"json_pointer": "/measurements"}]})
+    state.add_evidence({"id": "mean", "type": "calculation", "statement": "21 °C", "source_refs": [derived]})
+    restored = storage.load(storage.save(session, "Lineage")["id"])["evidence"]
+    assert set(restored.source_payloads) == {"sensor", "mean"}
+    sources = build_validation_payload(restored, restored.evidences["mean"])[2]
+    assert [s["source_ref"] for s in sources] == [derived, root]
+    assert sources[0]["operation_parameters"]["inputs"][0]["json_pointer"] == "/measurements"

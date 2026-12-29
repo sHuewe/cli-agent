@@ -22,7 +22,7 @@ from cli_agent.runtime.knowledge_diagnostics import knowledge_stage
 from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
 from cli_agent.state.plan import PLAN_TOOL_NAME
 from cli_agent.evidence.capability import (
-    ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
+    ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME,
 )
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, register_artifact
 from cli_agent.platform.telemetry import traced_model_loop
@@ -157,7 +157,7 @@ def _partition_effects(agent, phase, tool_calls):
     frontend_names = (
         set(getattr(agent, "_agui_frontend_tools", {}) or {}) - {
             PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME,
-            REMOVE_EVIDENCE_TOOL_NAME, PUBLISH_TOOL_NAME, START_SUB_RUN,
+            REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME, PUBLISH_TOOL_NAME, START_SUB_RUN,
         } if phase == "main" else set()
     )
     internal = {name: [] for name in handlers}

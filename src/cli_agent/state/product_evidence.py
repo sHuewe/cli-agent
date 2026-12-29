@@ -22,36 +22,39 @@ def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
     Each source_ref appears at most once, regardless of how many findings cite
     it. No model-supplied paths or unrelated tool results enter this mapping.
     """
+    return _source_artifacts(source for evidence in entries.values() for source in evidence["tool_calls"])
+
+
+def _source_artifacts(sources) -> dict[str, dict[str, Any]]:
     artifacts: dict[str, dict[str, Any]] = {}
-    for evidence in entries.values():
-        for source in evidence["tool_calls"]:
-            ref = source.get("source_ref")
-            path = source.get("workspace_path")
-            if not isinstance(ref, str) or source.get("artifact_expired"):
-                continue
-            entry: dict[str, Any] = {}
-            sandbox_artifacts = source.get("sandbox_artifacts")
-            if isinstance(sandbox_artifacts, list) and sandbox_artifacts:
-                entry["artifacts"] = copy.deepcopy(sandbox_artifacts)
-            if not isinstance(path, str) or not path:
-                if entry:
-                    artifacts[ref] = entry
-                continue
-            entry["workspace_path"] = path
-            records_path = source.get("records_path")
-            if isinstance(records_path, str):
-                entry["records_path"] = records_path
-            record_sets = source.get("record_sets")
-            if isinstance(record_sets, list):
-                pointers = [
-                    {"records_path": item["records_path"]}
-                    for item in record_sets
-                    if isinstance(item, dict)
-                    and isinstance(item.get("records_path"), str)
-                ]
-                if pointers:
-                    entry["record_sets"] = pointers
-            artifacts[ref] = entry
+    for source in sources:
+        ref = source.get("source_ref")
+        path = source.get("workspace_path")
+        if not isinstance(ref, str) or source.get("artifact_expired"):
+            continue
+        entry: dict[str, Any] = {}
+        sandbox_artifacts = source.get("sandbox_artifacts")
+        if isinstance(sandbox_artifacts, list) and sandbox_artifacts:
+            entry["artifacts"] = copy.deepcopy(sandbox_artifacts)
+        if not isinstance(path, str) or not path:
+            if entry:
+                artifacts[ref] = entry
+            continue
+        entry["workspace_path"] = path
+        records_path = source.get("records_path")
+        if isinstance(records_path, str):
+            entry["records_path"] = records_path
+        record_sets = source.get("record_sets")
+        if isinstance(record_sets, list):
+            pointers = [
+                {"records_path": item["records_path"]}
+                for item in record_sets
+                if isinstance(item, dict)
+                and isinstance(item.get("records_path"), str)
+            ]
+            if pointers:
+                entry["record_sets"] = pointers
+        artifacts[ref] = entry
     return artifacts
 
 
@@ -59,6 +62,9 @@ def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
 class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
     def __init__(self):
         self._plan_state = PlanState()
+        # The coordinator already owns the session artifacts. A delegated
+        # run instead uses the same mutable scope as its trusted dispatcher.
+        self._lineage_artifact_scope: set[str] | None = None
         super().__init__()
 
     @property
@@ -98,18 +104,41 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
         # A manual edit/delete may invalidate a previous compaction decision.
         # Re-expose original tool results unless another unchanged record cites
         # them. Keep unrelated rejection compaction and immutable source IDs.
-        unchanged = {source["call_id"] for key, entry in self.evidences.items()
-                     if entry == before.get(key) for source in entry["tool_calls"]}
-        changed = {source["call_id"] for key, entry in before.items()
-                   if entry != self.evidences.get(key) for source in entry["tool_calls"]
-                   if source.get("source_kind", "tool") == "tool"}
+        unchanged = self.cited_source_calls({key: entry for key, entry in self.evidences.items()
+                                             if entry == before.get(key)})
+        changed = {source["call_id"] for source in self.lineage_sources([
+            source for key, entry in before.items() if entry != self.evidences.get(key)
+            for source in entry["tool_calls"]]) if source.get("source_kind", "tool") == "tool"}
         self.compacted.difference_update(changed - unchanged)
+
+    def _model_source_artifacts(self, entries):
+        """Keep compacted ancestor pointers visible without expanding delegation."""
+        direct = [source for entry in entries.values() for source in entry["tool_calls"]]
+        direct_ids = {source["call_id"] for source in direct}
+        ancestors = _source_artifacts(source for source in self.lineage_sources(direct)
+                                      if source["call_id"] not in direct_ids)
+        scope = self._lineage_artifact_scope
+        if scope is not None:
+            # Ancestor snapshots can be present in a child for validation
+            # without giving that child permission to reopen the artifacts.
+            for entry in ancestors.values():
+                if entry.get("workspace_path") not in scope:
+                    for key in ("workspace_path", "records_path", "record_sets"):
+                        entry.pop(key, None)
+                if "artifacts" in entry:
+                    allowed = [item for item in entry["artifacts"] if item.get("artifact") in scope]
+                    if allowed:
+                        entry["artifacts"] = allowed
+                    else:
+                        entry.pop("artifacts")
+        return {**{ref: entry for ref, entry in ancestors.items() if entry},
+                **_source_artifacts(direct)}
 
     def model_snapshot(self):
         snapshot = super().model_snapshot()
         if self.plan is not None:
             snapshot["plan"] = copy.deepcopy(self.plan)
-        artifacts = source_artifacts_from_evidences(self.evidences)
+        artifacts = self._model_source_artifacts(self.evidences)
         if artifacts:
             snapshot["source_artifacts"] = artifacts
         return snapshot
@@ -121,7 +150,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
         projected = visible_evidence_state(entries)
         for item in projected["evidences"]:
             item["validation_status"] = entries[item["id"]].get("validation_status", "not_validated")
-        artifacts = source_artifacts_from_evidences(entries)
+        artifacts = self._model_source_artifacts(entries)
         if artifacts:
             projected["source_artifacts"] = artifacts
         if len(json.dumps(projected, ensure_ascii=False).encode("utf-8")) > 32000:

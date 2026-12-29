@@ -128,7 +128,7 @@ async def test_host_native_results_capture_once_and_only_after_authorized_return
 
     state = ProductEvidenceSession()
     owner = SimpleNamespace(_evidence_state=state)
-    phase = SimpleNamespace(agent=owner, phase="main")
+    phase = SimpleNamespace(agent=owner, phase="main", get_tools=state.tool_definitions)
     cap = evidence_capabilities(phase)[-1]
     ctx = SimpleNamespace(run_id="run", model=None)
     good = {"role": "tool", "tool_call_id": "read", "content": '{"summary":"compressed"}'}

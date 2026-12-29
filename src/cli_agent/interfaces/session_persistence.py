@@ -372,9 +372,8 @@ class SessionPersistence:
                 # Snapshots are needed to revalidate cited findings after resume.
                 # Do not persist unrelated raw tool or context data.
                 "source_payloads": {
-                    key: value for key, value in evidence.source_payloads.items()
-                    if key in {source["call_id"] for item in evidence.evidences.values()
-                               for source in item["tool_calls"]}
+                    key: evidence.source_payloads[key] for key in evidence.cited_source_calls()
+                    if key in evidence.source_payloads
                 },
             },
         }

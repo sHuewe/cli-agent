@@ -18,12 +18,12 @@ def _plan():
 
 def test_short_source_refs_are_stable_and_verified():
     state = ProductEvidenceSession()
-    assert state.register_result("very-long-tool-call-1", tool_name="energy__history",
+    assert state.register_result("very-long-tool-call-1", tool_name="energy__history", content="history",
                                  artifact_metadata={"workspace_path": "mcp-data-a/r.json",
                                                     "records_path": "/points",
                                                     "row_count": 20}) == "S1"
     assert state.register_result("very-long-tool-call-1", tool_name="wrong") == "S1"
-    assert state.register_result("long-call-2", tool_name="data__resample_data",
+    assert state.register_result("long-call-2", tool_name="data__resample_data", content="resampled",
                                  artifact_metadata={"workspace_path": "mcp-data-a/r2.json",
                                                     "records_path": "/rows"}) == "S2"
     state.update_plan(_plan())

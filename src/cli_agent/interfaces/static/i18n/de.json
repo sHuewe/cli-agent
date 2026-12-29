@@ -130,6 +130,7 @@
   "toolNames.agent__add_evidence": "Erkenntnis hinzufügen",
   "toolNames.agent__update_evidence": "Erkenntnis aktualisieren",
   "toolNames.agent__remove_evidence": "Erkenntnis entfernen",
+  "toolNames.agent__get_source": "Quelle abrufen",
   "toolNames.agent__publish_artifact": "Datei zum Download bereitstellen",
   "toolNames.agent__start_sub_run": "Teilaufgabe delegieren",
   "toolNames.agent__activate_skill": "Skill aktivieren",

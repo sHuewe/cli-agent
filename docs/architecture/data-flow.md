@@ -86,7 +86,7 @@ enabled, the preparation Agent requests focused Knowledge as needed; the
 separate initial Knowledge path is used when Planning is disabled and
 Knowledge is enabled. Knowledge preparation has restricted tools and a separate
 budget. Evidence validation sends the proposed finding, cited available source
-snapshots and active skill instructions to the configured model. It does not
+snapshots, lineage metadata and bounded ancestor previews, and active skill instructions to the configured model. An isolated validator can request one bounded expansion of offered previews. It does not
 prove source correctness. Reference payloads are transient dialogue context,
 but evidence and explicit snapshots can retain source data. Source references
 and sub-run handoffs are not additional privileges.
@@ -321,7 +321,7 @@ cross-project OS isolation guarantee is provided.
 | --- | --- | --- | --- |
 | User / UI / API to agent | Prompts, answers, approval decisions, session operations | CLI in process; local HTTP/streaming API | Loopback API security and session lifecycle; host access controls |
 | Agent to LLM | System instructions, dialogue, selected context, tool definitions/results, model metadata | HTTP(S) | Model host allowlist; non-loopback HTTPS with TLS 1.2+; endpoint retention deployment-dependent |
-| Agent to validation model | Finding, cited snapshots, active Skill instructions | Same configured model transport | Optional, tool-free, bounded; may expose sensitive source text |
+| Agent to validation model | Finding, cited snapshots, registered source lineage, active Skill instructions | Same configured model transport | Optional, tool-free, bounded; may expose sensitive source text |
 | Agent to HTTP MCP | Tool metadata, arguments, results | Streamable HTTP / JSON-RPC | Host allowlist, identity-bound privileged profiles and approvals; MCP server's own permissions independent |
 | Agent to A2A peer | Delegated text request, peer responses and task metadata | HTTP(S) / A2A | Configured approved peer, host and transport policy; peer-side behavior outside the local runtime |
 | Agent to stdio MCP | Tool metadata, arguments, results | Child-process stdio / JSON-RPC | Admin launch profile and environment; not a process sandbox |

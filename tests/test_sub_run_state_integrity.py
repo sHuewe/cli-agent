@@ -92,7 +92,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
         assert "agent__start_sub_run" not in names
         assert "agent__update_plan" not in names
         assert "agent__publish_artifact" not in names
-        local.register_result("child-call", tool_name="server__read")
+        local.register_result("child-call", tool_name="server__read", content="Child calculation input")
         local.add_evidence({
             "id": "collision", "type": "calculation", "statement": "Child calculation",
             "source_refs": ["S3"],
@@ -137,7 +137,7 @@ async def test_blocked_or_failed_child_never_promotes_local_findings(monkeypatch
 
     async def child_loop(child_agent, **kwargs):
         local = child_agent._evidence_state
-        local.register_result("child-call", tool_name="server__read")
+        local.register_result("child-call", tool_name="server__read", content="Child calculation input")
         local.add_evidence({
             "id": "child-only", "type": "observation", "statement": "Not promoted",
             "source_refs": ["S2"],
@@ -164,7 +164,7 @@ async def test_evidence_budget_rejection_is_atomic_and_restores_parent(monkeypat
 
     async def child_loop(child_agent, **kwargs):
         local = child_agent._evidence_state
-        local.register_result("child-call", tool_name="server__read")
+        local.register_result("child-call", tool_name="server__read", content="Child calculation input")
         local.add_evidence({
             "id": "child-fact", "type": "observation", "statement": "Valid child finding",
             "source_refs": ["S2"],
