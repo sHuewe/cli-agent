@@ -314,7 +314,7 @@ class DataReadMixin:
             )
         if self.workspace is None:
             raise DataOperationError(
-                "Only registered session artifacts may be read without workspace access. "
+                "File access denied: only registered session artifacts may be read without workspace access. "
                 "For regular workspace files start cli-agent with "
                 "--with-os-read or --with-os-write."
             )
@@ -583,7 +583,7 @@ class DataReadMixin:
                 raise DataOperationError("inspect_json requires a .json file.")
         else:
             if self.workspace is None:
-                raise DataOperationError("Only registered session artifacts may be read without workspace access.")
+                raise DataOperationError("File access denied: only registered session artifacts may be read without workspace access.")
             file_path = self.workspace.resolve_readable_file(path, direct=True)
             if file_path.suffix.casefold() != ".json":
                 raise DataOperationError("inspect_json requires a .json file.")
