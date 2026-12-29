@@ -41,14 +41,30 @@ async def test_managed_builtin_workers_use_discovered_native_mcp_sessions(contra
     assert "knowledge_read" not in invoked
 
 
-async def test_data_artifact_pipeline_without_os_access(contract):
+async def test_data_artifact_pipeline_without_os_access(contract, monkeypatch):
     import json
+    from uuid import UUID, uuid4
+
     from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
+    from . import harness
+
+    # The test previously searched for 1234/7654 anywhere in the wire
+    # transcript, including random hexadecimal call IDs. Force that collision
+    # and use distinctive data canaries instead of weakening the leak check.
+    monkeypatch.setattr(harness, "uuid4", lambda: UUID(hex="12347654" + uuid4().hex[8:]))
+    private_value = 870123456789012
+    foreign_value = 880765432109876
+    private_canary = "PRIVATE-WORKSPACE-ROW-CANARY"
+    foreign_canary = "FOREIGN-SESSION-ROW-CANARY"
 
     contract.project(agent_options="evidence_validation_enabled = true")
-    (contract.workspace / "private.json").write_text('[{"v":1234}]', encoding="utf-8")
+    (contract.workspace / "private.json").write_text(
+        json.dumps([{"v": private_value, "canary": private_canary}]), encoding="utf-8",
+    )
     foreign = McpResultArtifacts(contract.workspace, ())
-    foreign_path = foreign.save('[{"v":7654}]', structured=True)
+    foreign_path = foreign.save(
+        json.dumps([{"v": foreign_value, "canary": foreign_canary}]), structured=True,
+    )
     artifact_refs = []
     source_refs = []
 
@@ -144,11 +160,17 @@ async def test_data_artifact_pipeline_without_os_access(contract):
         return calls(call("data__preview_data", {"path": "private.json"}))
 
     def deny_foreign(req):
-        assert not contains(req, "1234")
+        assert contains(req, "call_12347654")
+        assert not contains(req, str(private_value))
+        assert not contains(req, private_canary)
         return calls(call("data__preview_data", {"path": foreign_path}))
 
     def verify(req):
-        assert not contains(req, "7654")
+        assert contains(req, "call_12347654")
+        assert not contains(req, str(private_value))
+        assert not contains(req, private_canary)
+        assert not contains(req, str(foreign_value))
+        assert not contains(req, foreign_canary)
         return "done"
 
     contract.provider.script(start, analyze, export, evidence, validate, recall_ancestor, reuse_ancestor, publish, deny_workspace, deny_foreign, verify)
