@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from cli_agent.evidence.source_aliases import ContextSourceAliases
+from cli_agent.evidence.lineage import LINEAGE_FIELDS, expand_lineage, lineage_metadata
 
 MAX_SOURCE_CALLS = 1000
 USER_EVIDENCE_STATUS = "user_provided"
@@ -65,8 +66,27 @@ class EvidenceStore:
 
 
     def register_result(self, call_id: str | None, *, tool_name: str,
-                        content: str | None = None) -> str | None:
-        return self._register_result(call_id, tool_name=tool_name, content=content)
+                        content: str | None = None, parent_source_refs: list[str] | None = None,
+                        operation_parameters: dict[str, Any] | None = None,
+                        lineage_complete: bool = True) -> str | None:
+        """Register a source and optional host-verified relationships atomically."""
+        metadata = None
+        if parent_source_refs is not None or operation_parameters is not None or not lineage_complete:
+            metadata = {"parent_source_refs": parent_source_refs if parent_source_refs is not None else [],
+                        "operation_parameters": operation_parameters if operation_parameters is not None else {},
+                        "lineage_complete": lineage_complete}
+        return self._register_result(call_id, tool_name=tool_name, content=content, metadata=metadata)
+
+    def lineage_sources(self, sources, *, strict=False, max_sources=None):
+        try:
+            return expand_lineage(sources, self.tool_results, strict=strict, max_sources=max_sources)
+        except ValueError as exc:
+            raise EvidenceInputError(f"insufficient_sources: {exc}") from exc
+
+    def cited_source_calls(self, entries=None) -> set[str]:
+        entries = self.evidences if entries is None else entries
+        return {source["call_id"] for source in self.lineage_sources(
+            [source for record in entries.values() for source in record["tool_calls"]])}
 
     def get_source_snapshot(self, ref: str) -> dict[str, Any]:
         """Return the immutable, stored textual snapshot of a source by reference.
@@ -84,7 +104,8 @@ class EvidenceStore:
         key, source = matches[0]
         return {"ref": ref, "kind": source.get("source_kind", "tool"),
                 "type": source.get("tool_name", ""), "label": source.get("label", ""),
-                "content": self.source_payloads.get(key)}
+                "content": self.source_payloads.get(key),
+                **{field: copy.deepcopy(source[field]) for field in LINEAGE_FIELDS if field in source}}
 
     @property
     def source_limit(self) -> int:
@@ -102,8 +123,18 @@ class EvidenceStore:
             return
         if call_id in self.tool_results:
             return self.tool_results[call_id]["source_ref"]
+        metadata = metadata or {}
+        try:
+            lineage = lineage_metadata(metadata, {s["source_ref"] for s in self.tool_results.values()}
+                                       if any(key in metadata for key in LINEAGE_FIELDS) else set())
+        except ValueError as exc:
+            raise EvidenceInputError(str(exc)) from exc
         if len(self.tool_results) >= self.source_limit:
-            cited = {src["call_id"] for e in self.evidences.values() for src in e["tool_calls"]}
+            cited = self.cited_source_calls()
+            parents = set(lineage.get("parent_source_refs", []))
+            cited.update(source["call_id"] for source in self.lineage_sources([
+                {**source, "call_id": key} for key, source in self.tool_results.items()
+                if source.get("source_ref") in parents]))
             victim = next((key for key, meta in self.tool_results.items()
                            if key not in cited
                            and meta.get("source_ref") not in self.active_context_refs), None)
@@ -115,7 +146,8 @@ class EvidenceStore:
         self._next_source_number += 1
         source: dict[str, Any] = {"tool_name": tool_name, "source_ref": source_ref}
         source.update({k: v for k, v in (metadata or {}).items()
-                       if k not in {"source_ref", "tool_name", "source_kind", "label"}})
+                       if k not in {"source_ref", "tool_name", "source_kind", "label", *LINEAGE_FIELDS}})
+        source.update(lineage)
         self.tool_results[call_id] = source
         self._remember_source_payload(call_id, content)
         return source_ref
@@ -148,8 +180,7 @@ class EvidenceStore:
             return None
         if call_id not in self.tool_results:
             if len(self.tool_results) >= self.source_limit:
-                cited = {source["call_id"] for e in self.evidences.values()
-                         for source in e["tool_calls"]}
+                cited = self.cited_source_calls()
                 victim = next((key for key, source in self.tool_results.items()
                                if key not in cited
                                and source.get("source_ref") not in self.active_context_refs), None)
@@ -206,8 +237,7 @@ class EvidenceStore:
         self.evidence_source_refs.clear()
         # Keep cited historical snapshots for revisions; discard inactive,
         # uncited context snapshots. User-supplied context itself is untouched.
-        cited = {source["call_id"] for e in self.evidences.values()
-                 for source in e["tool_calls"]}
+        cited = self.cited_source_calls()
         for call_id, source in list(self.tool_results.items()):
             if source.get("source_kind", "tool") != "tool" and call_id not in cited:
                 self.tool_results.pop(call_id)

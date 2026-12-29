@@ -85,6 +85,44 @@ The capability is not durable-replay aware; the host owns persistence.
 Do not pass untrusted client-generated message history or mutate registry
 internals. The host must authorize the source data and model destination.
 
+## Source lineage
+
+A host can register a derived source independently of planning or any
+particular tool protocol:
+
+```python
+source = session.register_result(
+    "sensor-call", tool_name="sensor", content='{"signal":"temperature","unit":"°C"}',
+)
+derived = session.register_result(
+    "mean-call", tool_name="mean", content='{"mean":21}',
+    parent_source_refs=[source],
+    operation_parameters={"column": "temperature"},
+)
+```
+
+The same optional fields can be supplied through the trusted native
+`TrustedToolResult.attributes` resolver. Only the host registers lineage;
+the evidence tools do not accept these fields. Parents must already be
+registered, distinct references in the same session. Parameters are
+bounded JSON data, not instructions. `lineage_complete=False` records
+that some inputs or parameters could not be established.
+
+Citing the derived source is sufficient: the independent validator also
+receives the unique transitive input snapshots, marked as ancestors,
+along with operation parameters. Missing known ancestors, missing
+snapshots, cycles or exceeded bounds fail validation rather than quietly
+omitting context. Limits are 32 immediate parents, 8 KiB of parameters
+per source and 64 sources per validation request, in addition to the
+existing snapshot and validation size limits. Unknown inputs must not
+be invented; an incomplete chain cannot establish an unsupported premise.
+
+`get_source_snapshot(ref)` also exposes the optional lineage fields.
+The capability does not resolve artifact paths, read files, infer tool
+semantics, or grant access to ancestor artifacts. The host is responsible
+for registering verified relationships and authorizing the corresponding
+snapshots.
+
 ## Configuration
 
 | Parameter | Default | Description |
@@ -99,7 +137,7 @@ internals. The host must authorize the source data and model destination.
 
 Validation uses an isolated, uninstrumented native Agent with prompted
 structured output (`EvidenceValidationOutput`), no tools, and only the
-finding, cited source snapshots, supplied skill knowledge and cited
+finding, cited source snapshots and their recorded lineage, supplied skill knowledge and cited
 original images. Technical failure may retry once; semantic rejection
 does not retry automatically. On rejection or missing data, the proposed
 change and source compaction are not committed. Cleanup uses the same

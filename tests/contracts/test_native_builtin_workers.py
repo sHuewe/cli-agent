@@ -45,11 +45,12 @@ async def test_data_artifact_pipeline_without_os_access(contract):
     import json
     from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 
-    contract.project()
+    contract.project(agent_options="evidence_validation_enabled = true")
     (contract.workspace / "private.json").write_text('[{"v":1234}]', encoding="utf-8")
     foreign = McpResultArtifacts(contract.workspace, ())
     foreign_path = foreign.save('[{"v":7654}]', structured=True)
     artifact_refs = []
+    source_refs = []
 
     def last_tool(req):
         return json.loads([m["content"] for m in req["messages"] if m["role"] == "tool"][-1])
@@ -64,6 +65,7 @@ async def test_data_artifact_pipeline_without_os_access(contract):
     def analyze(req):
         artifact = last_tool(req)
         artifact_refs.append(artifact["workspace_path"])
+        source_refs.append(artifact["source_ref"])
         return calls(call("data__analyze_intervals", {
             "path": artifact["workspace_path"],
             "time_column": "t", "value_column": "v", "condition": "gt", "threshold": 0,
@@ -73,17 +75,39 @@ async def test_data_artifact_pipeline_without_os_access(contract):
     def export(req):
         artifact = last_tool(req)
         artifact_refs.append(artifact["workspace_path"])
+        source_refs.append(artifact["source_ref"])
         assert artifact["summary"]["total_seconds"] == 8
         return calls(call("data__export_data", {
             "path": artifact["workspace_path"], "records_path": artifact["records_path"],
             "format": "csv",
         }))
 
-    def publish(req):
+    def evidence(req):
         artifact = last_tool(req)
         artifact_refs.append(artifact["workspace_path"])
+        source_refs.append(artifact["source_ref"])
+        return calls(call("agent__add_evidence", {
+            "id": "duration", "type": "calculation", "statement": "Eight seconds above threshold",
+            "source_refs": [source_refs[1]],
+        }))
+
+    def validate(req):
+        assert not offered(req)
+        payload = json.loads(req["messages"][-1]["content"])
+        sources = payload["sources"]
+        assert [s["source_ref"] for s in sources] == [source_refs[1], source_refs[0]]
+        assert sources[0]["parent_source_refs"] == [source_refs[0]]
+        assert sources[0]["lineage_complete"] is True
+        assert sources[0]["operation_parameters"]["value_column"] == "v"
+        assert sources[0]["operation_parameters"]["threshold"] == 0
+        assert sources[1]["lineage_ancestor"] is True
+        assert not any('"v":2' in s["content"] for s in sources)
+        return json.dumps({"status": "supported", "reason": "source lineage verified"})
+
+    def publish(req):
+        assert contains(req, "supported")
         return calls(call("agent__publish_artifact", {
-            "path": artifact["workspace_path"], "filename": "intervals.csv",
+            "path": artifact_refs[-1], "filename": "intervals.csv",
         }))
 
     def deny_workspace(req):
@@ -97,7 +121,7 @@ async def test_data_artifact_pipeline_without_os_access(contract):
         assert not contains(req, "7654")
         return "done"
 
-    contract.provider.script(start, analyze, export, publish, deny_workspace, deny_foreign, verify)
+    contract.provider.script(start, analyze, export, evidence, validate, publish, deny_workspace, deny_foreign, verify)
     try:
         async with contract.builder(with_data=True).build() as agent:
             result = await agent.ask("Analyze and export the dataset")

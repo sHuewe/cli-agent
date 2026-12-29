@@ -56,8 +56,7 @@ def prepare_delegated_evidence(parent: ProductEvidenceSession, ids: list[str]) -
     local.context_source_aliases = parent.context_source_aliases
     local._sub_run_inherited_ids = set(ids)
     # Do not advertise undelegated sandbox sources as candidate evidence.
-    delegated_source_calls = {source["call_id"] for i in ids
-                              for source in parent.evidences[i]["tool_calls"]}
+    delegated_source_calls = parent.cited_source_calls({i: parent.evidences[i] for i in ids})
     # The current original user request is relevant to every delegated step.
     # Older user messages are transferred only when cited by an explicitly
     # delegated finding. Never register the generated task as user input.
@@ -136,9 +135,7 @@ def promote_delegated_evidence(parent: ProductEvidenceSession, local: ProductEvi
     for call_id, source in local.tool_results.items():
         if call_id not in parent.tool_results:
             parent.tool_results[call_id] = copy.deepcopy(source)
-    for entry in additions.values():
-        for source in entry["tool_calls"]:
-            call_id = source["call_id"]
-            parent._remember_source_payload(call_id, local.source_payloads.get(call_id))
+    for call_id in local.cited_source_calls(additions):
+        parent._remember_source_payload(call_id, local.source_payloads.get(call_id))
     parent._next_source_number = max(parent._next_source_number, local._next_source_number)
     result["evidence_ids"] = promoted_ids
