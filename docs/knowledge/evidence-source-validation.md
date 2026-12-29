@@ -37,11 +37,16 @@ evidence_validation_enabled = true
 ```
 
 The Python SDK also accepts `evidence_validation_enabled=True`. The current
-run's configured model performs one independent, tool-free validation call.
-It receives the exact proposed finding, the available snapshots of cited
-sources and their registered transitive lineage, and the complete SKILL.md of all skills active in that run. It does
-not receive the plan, conversation history or tool access. It returns
-supported, contradicted or insufficient_sources. Rejection, missing source
+run's configured model performs an independent, tool-free validation.
+It receives the exact proposed finding, full snapshots of cited sources,
+metadata and bounded deterministic previews of registered ancestors, and
+the complete SKILL.md of all skills active in that run. It does not receive
+the plan, conversation history or tool access. It returns supported,
+contradicted, insufficient_sources or needs_sources. The last status can
+request only offered preview references for one additional tool-free call
+with the complete authorized snapshots; a second expansion or unknown
+reference is rejected. Metadata-only results are never expanded into raw
+data. Rejection, missing source
 snapshots, an oversized request or provider/schema failure leaves the prior
 evidence and its source tool projection unchanged. The agent gets concise feedback.
 For a semantic rejection (contradicted or insufficient_sources), the tool
@@ -74,7 +79,8 @@ snapshots remain readable; revalidation may require retrieving the source.
 
 Prefer independently verifiable findings with individual supporting sources.
 A technical provider or response-format failure triggers at most one extra
-validator attempt with the same request; a domain rejection does not retry.
+validator attempt with the same request across both source rounds; a domain
+rejection does not retry.
 A failed retry leaves the evidence state unchanged.
 
 Each validator attempt is logged under the model phase

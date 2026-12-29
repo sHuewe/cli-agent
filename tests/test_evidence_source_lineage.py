@@ -149,7 +149,10 @@ def test_delegation_transfers_lineage_snapshots_without_granting_ancestor_artifa
     delegated.artifact_refs.add(child_path)
     child = local.register_result("child", tool_name="calculate", content="21", parent_source_refs=[intermediate])
     add_finding(local, child, "child-finding")
-    assert local.compacted == {"input", "mean", "intermediate", "child"}
+    assert local.compacted == {"intermediate", "child"}
+    with pytest.raises(EvidenceInputError, match="unavailable"):
+        local.recall_source(root)
+    assert local.recall_source(intermediate)["content"] == "21"
     assert local.model_snapshot()["source_artifacts"] == {intermediate: {"workspace_path": child_path}}
     result = {"status": "completed", "evidence_ids": ["child-finding"]}
     promote_delegated_evidence(parent, local, "run-1", result)

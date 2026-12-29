@@ -130,6 +130,7 @@
   "toolNames.agent__add_evidence": "Add evidence",
   "toolNames.agent__update_evidence": "Update evidence",
   "toolNames.agent__remove_evidence": "Remove evidence",
+  "toolNames.agent__get_source": "Retrieve source",
   "toolNames.agent__publish_artifact": "Publish artifact",
   "toolNames.agent__start_sub_run": "Delegate task",
   "toolNames.agent__activate_skill": "Activate skill",

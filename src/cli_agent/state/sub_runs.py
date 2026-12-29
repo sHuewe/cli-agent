@@ -10,7 +10,7 @@ from typing import Any
 
 from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.evidence.capability import (
-    ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
+    ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME,
 )
 from cli_agent.settings.config import validate_skill_names
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
@@ -280,10 +280,10 @@ def _delegated_tools(agent: Any, local: ProductEvidenceSession, child_skills, ch
         tools.extend(t for t in dynamic if agent._tool_is_enabled(t["function"]["name"]))
     tools = [
         tool for tool in tools if tool["function"]["name"] not in {
-            ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME
+            ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME
         }
     ] + [tool for tool in local.tool_definitions() if tool["function"]["name"] in {
-        ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME
+        ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME
     }]
     # Delegated runs inherit the Flow step boundary: local evidence definitions
     # must not reintroduce tools forbidden in the coordinator.

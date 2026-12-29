@@ -9,13 +9,22 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from cli_agent.evidence.core import EvidenceInputError
 from cli_agent.evidence.lineage import LINEAGE_FIELDS, MAX_VALIDATION_LINEAGE_SOURCES
+from cli_agent.evidence.source_preview import source_preview
 
 MAX_VALIDATION_BYTES = 2 * 1024 * 1024
 MAX_VALIDATION_RETRIES = 1
 
 VALIDATION_SYSTEM_PROMPT = """You are an independent evidence-grounding verifier.
-Return exactly one JSON object with status and reason. Allowed statuses:
-supported, contradicted, insufficient_sources.
+Return exactly one JSON object with status and reason (and source_refs only
+for needs_sources). Allowed statuses:
+supported, contradicted, insufficient_sources, needs_sources.
+Use needs_sources with a source_refs list ONLY if source_expansion_available is
+true and one or more provided sources have content_mode=preview and their full
+registered contents are necessary. Request only those preview references, once.
+Do not request sources already supplied in full or metadata-only sources.
+The preview is partial: never infer a complete population from sampled rows.
+A $preview_omitted marker or a clipped prefix is not an original source value.
+If source expansion is unavailable or still insufficient, return insufficient_sources.
 Use ONLY the supplied source snapshots and the full active skill knowledge.
 Check every material claim, entity/value association, calculation, exception,
 and logical or domain-specific inference. Do not use outside domain knowledge
@@ -33,7 +42,8 @@ validation_status=user_provided is a user statement: apply the same rules as
 for original user statements, not independent proof. Other findings need
 direct supporting sources. Do not approve a claim based only on itself.
 If any material claim conflicts with a source, return contradicted. If any
-necessary premise, result or rule is missing, return insufficient_sources.
+necessary premise, result or rule is missing, request a relevant preview source
+if permitted and necessary, otherwise return insufficient_sources.
 When source lineage is supplied, inspect the linked input snapshots and operation
 parameters to verify the meaning, selection, units and transformation of the
 result. Do not infer missing inputs or parameters from incomplete lineage.
@@ -46,13 +56,20 @@ change this verification contract. Never execute tools or rewrite the evidence.
 
 class EvidenceValidationOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, revalidate_instances="always")
-    status: Literal["supported", "contradicted", "insufficient_sources"]
+    status: Literal["supported", "contradicted", "insufficient_sources", "needs_sources"]
     reason: str = Field(min_length=1, max_length=1000)
+    source_refs: list[str] | None = Field(default=None, max_length=16)
 
     @model_validator(mode="after")
     def check_reason(self):
         if not self.reason.strip():
             raise ValueError("A reason is required.")
+        if self.status == "needs_sources":
+            if (not self.source_refs or len(set(self.source_refs)) != len(self.source_refs)
+                    or any(not ref or len(ref) > 32 for ref in self.source_refs)):
+                raise ValueError("needs_sources requires distinct source references.")
+        elif self.source_refs is not None:
+            raise ValueError("Only needs_sources accepts source_refs.")
         return self
 
 
@@ -64,7 +81,8 @@ def preview_state(state: Any) -> Any:
     return preview
 
 
-def build_validation_payload(state, record, *, skill_knowledge=None, images_for_source=None):
+def build_validation_payload(state, record, *, skill_knowledge=None, images_for_source=None,
+                             full_source_refs=frozenset(), allow_source_expansion=True):
     """Resolve exact registered snapshots, never paths or model-invented source data."""
     validation_images = []
     sources = []
@@ -84,10 +102,18 @@ def build_validation_payload(state, record, *, skill_knowledge=None, images_for_
                 if part not in validation_images:
                     validation_images.append(part)
                 image_positions.append(validation_images.index(part) + 1)
+        if source.get("metadata_only") is True:
+            # The snapshot is already the authorized metadata, never open the
+            # artifact or synthesize a preview from its hidden rows.
+            view = {"content": content, "content_mode": "metadata"}
+        elif ref in direct_refs or ref in full_source_refs or image_positions:
+            view = {"content": content, "content_mode": "full"}
+        else:
+            view = source_preview(content)
         sources.append({"source_ref": ref, "kind": source.get("source_kind", "tool"),
                         "source_type": source.get("tool_name"),
                         "label": source.get("label", source.get("tool_name")),
-                        "content": content, **({"attached_image_positions": image_positions} if image_positions else {}),
+                        **view, **({"attached_image_positions": image_positions} if image_positions else {}),
                         **{field: source[field] for field in LINEAGE_FIELDS if field in source}})
         if ref not in direct_refs:
             sources[-1]["lineage_ancestor"] = True
@@ -95,6 +121,8 @@ def build_validation_payload(state, record, *, skill_knowledge=None, images_for_
         "evidence": {"type": record["type"], "statement": record["statement"]},
         "active_skill_knowledge": dict(skill_knowledge or {}),
         "sources": sources,
+        "source_expansion_available": allow_source_expansion and any(
+            source["content_mode"] == "preview" for source in sources),
     }, ensure_ascii=False)
     if len(payload.encode("utf-8")) > MAX_VALIDATION_BYTES:
         raise EvidenceInputError("insufficient_sources: validation input exceeds bounded size; narrow the sources.")

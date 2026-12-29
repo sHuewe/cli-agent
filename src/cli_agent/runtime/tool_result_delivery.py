@@ -187,6 +187,8 @@ def _record_result_source(agent, *, phase, result, exposed_name, tool_message,
                 scope.add(metadata["workspace_path"])
         from cli_agent.data.source_lineage import data_source_lineage
         attributes = product_result_metadata(artifact_metadata=metadata)
+        if metadata_only:
+            attributes["metadata_only"] = True
         attributes.update(data_source_lineage(
             evidence, server_config, original_name, arguments,
             permitted_artifacts=((getattr(agent, "_sub_run_artifact_refs", None) or set()) if phase == "sub" else None),

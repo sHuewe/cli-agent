@@ -52,11 +52,17 @@ record their source references and admitted operation parameters (for
 example JSON pointers, selected columns, filters, join aliases, time
 columns and thresholds). A derived finding should cite the Data result
 that directly supports it; the Evidence validator automatically receives
-that result plus the recorded input-source chain. This allows it to
-check the meaning of measurements and transformations, not just numbers.
-Once the finding is accepted, the model-facing tool traffic of its known
-source chain is compacted; authorized artifact paths remain available in
-the evidence state for subsequent Data operations.
+that result plus metadata, operation parameters, and bounded previews of
+the recorded input-source chain. When necessary it can request full
+authorized snapshots of selected preview sources in one additional
+tool-free validation call. Metadata-only results are never expanded into
+raw rows. This allows it to check the meaning of measurements and
+transformations, not just numbers.
+Once the finding is accepted, recoverable model-facing tool traffic of its
+known source chain is compacted. Authorized artifact paths remain
+available in the evidence state for subsequent Data operations;
+`agent__get_source` recalls a bounded page of the original model-authorized
+snapshot without reopening its artifact.
 
 Only backend-registered artifact paths and the trusted built-in Data
 route participate, not provenance supplied by an LLM or an external MCP

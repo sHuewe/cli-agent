@@ -56,11 +56,14 @@ class ProductSourceRegistry:
         parent_source_refs: list[str] | None = None,
         operation_parameters: dict[str, Any] | None = None,
         lineage_complete: bool = True,
+        metadata_only: bool = False,
     ) -> str | None:
         source = product_result_metadata(
             artifact_metadata=artifact_metadata, sandbox_artifacts=sandbox_artifacts,
             sandbox_exit_code=sandbox_exit_code,
         )
+        if metadata_only is True:
+            source["metadata_only"] = True
         if parent_source_refs is not None or operation_parameters is not None or not lineage_complete:
             source.update(parent_source_refs=parent_source_refs if parent_source_refs is not None else [],
                           operation_parameters=operation_parameters if operation_parameters is not None else {},

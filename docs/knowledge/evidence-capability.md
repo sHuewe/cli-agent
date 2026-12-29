@@ -68,15 +68,25 @@ or knowledge repositories.
   lookup never substitutes a newer evidence revision or retrieves binary
   attachments. The host must authorize the reader, select the correct session
   and bound any remote response; the capability has no UI or planning knowledge.
-- The capability contributes the three tools `agent__add_evidence`,
-  `agent__update_evidence`, and `agent__remove_evidence`. No `plan_step_id`
-  or plan tool is present. It displays the latest state before model requests.
+- The capability contributes `agent__add_evidence`, `agent__update_evidence`,
+  `agent__remove_evidence`, and the read-only `agent__get_source`. No
+  `plan_step_id` or plan tool is present. It displays the latest state before
+  model requests.
 - After storing an accepted finding, cited tool returns and their registered
-  transitive ancestor tool returns are compacted in the
-  model-facing projection by short reference placeholders. Native call/
-  return pairing and canonical `result.all_messages()` remain intact.
-  Explicit source snapshots survive projection within the registry budget.
-  This is evidence-directed compaction, not destructive history pruning.
+  transitive ancestor tool returns are compacted in the model-facing
+  projection. Native call/return pairing and canonical
+  `result.all_messages()` remain intact. Only recoverable textual snapshots
+  are compacted; missing snapshots, binary tool results and sources that
+  cannot fit in the bounded recall catalog remain visible. This is
+  reversible evidence-directed compaction, not destructive history pruning.
+- The model-facing `compacted_sources` catalog (up to 16 KiB) describes
+  compacted source references. `agent__get_source(source_ref, offset=0)`
+  returns a page of at most 8,192 Unicode characters, with `next_offset`
+  for continuation and the original source reference unchanged. It never
+  invokes tools, reads artifacts, or registers a second source. A subsequent
+  accepted finding can compact recall responses along with the source.
+  The source remains available within the current task's registry budget.
+  If recall is excluded by a host's tool policy, tool results remain visible.
 
 An explicit `EvidenceSession` is in-memory and belongs to one trusted
 conversation. Use a distinct session for each user/tenant. Concurrent
@@ -109,11 +119,27 @@ registered, distinct references in the same session. Parameters are
 bounded JSON data, not instructions. `lineage_complete=False` records
 that some inputs or parameters could not be established.
 
-Citing the derived source is sufficient: the independent validator also
-receives the unique transitive input snapshots, marked as ancestors,
-along with operation parameters. Missing known ancestors, missing
-snapshots, cycles or exceeded bounds fail validation rather than quietly
-omitting context. Limits are 32 immediate parents, 8 KiB of parameters
+Citing the derived source is sufficient: initially the independent validator
+receives full cited snapshots, known metadata-only snapshots and bounded
+previews of the unique transitive ancestors, along with operation
+parameters. `content_mode` distinguishes `full`, `metadata` and `preview`.
+The deterministic preview samples at most five items per JSON data array
+(with bounded column schema retained) or the first five physical lines of
+text, capped at 4 KiB of content. Sampling, clipped prefixes and omitted
+subtrees are explicitly marked; they cannot establish a full population
+statistic by themselves.
+
+If a complete predecessor is necessary, the validator can return
+`{"status":"needs_sources","reason":"...","source_refs":["S1"]}`.
+The capability verifies that all requested references were offered as
+previews for this finding, then makes at most one more tool-free request
+with the selected full registered snapshots. No new references, file reads,
+metadata-only expansion or iterative tool loop are allowed. A shared
+single technical retry and the existing per-run/size budgets apply to both
+rounds. Repeated or out-of-scope requests fail closed as insufficient sources.
+
+Missing known ancestors, missing snapshots, cycles or exceeded bounds fail
+validation rather than quietly omitting context. Limits are 32 immediate parents, 8 KiB of parameters
 per source and 64 sources per validation request, in addition to the
 existing snapshot and validation size limits. Unknown inputs must not
 be invented; an incomplete chain cannot establish an unsupported premise.
@@ -121,7 +147,8 @@ be invented; an incomplete chain cannot establish an unsupported premise.
 `get_source_snapshot(ref)` also exposes the optional lineage fields.
 In cli-agent, live, already-authorized artifact pointers of compacted
 ancestors remain visible in the product evidence state; delegating a
-finding does not grant access to ancestor artifacts. Original snapshots
+finding does not grant access to ancestor artifacts. Sub-runs may only
+recall their own compacted tool results, not inherited validation snapshots. Original snapshots
 and direct citations are unchanged by compaction.
 
 The capability does not resolve artifact paths, read files, infer tool
@@ -144,8 +171,9 @@ snapshots.
 Validation uses an isolated, uninstrumented native Agent with prompted
 structured output (`EvidenceValidationOutput`), no tools, and only the
 finding, cited source snapshots and their recorded lineage, supplied skill knowledge and cited
-original images. Technical failure may retry once; semantic rejection
-does not retry automatically. On rejection or missing data, the proposed
+original images. A request can include one bounded source expansion; one
+technical retry is shared across both rounds. Semantic rejection does not
+retry automatically. On rejection or missing data, the proposed
 change and source compaction are not committed. Cleanup uses the same
 deterministic delta checks and validation gate; invalid cleanup leaves the
 store unchanged. Validation checks grounding, not the truth of sources or
@@ -153,7 +181,8 @@ the completeness of the final answer.
 
 Snapshot storage is bounded; unavailable snapshots cannot be validated.
 The product's existing 64-finding, 16-source-per-finding, 32 KB projected
-state and 16 MiB text-source registry limits apply. The native capability
+state and 16 MiB text-source registry limits apply. The separate compacted
+source catalog is bounded to 16 KiB. The native capability
 also caps original-image storage at 16 MiB and combined validation requests
 at 2 MiB. Validation and cleanup calls have independent one-request limits;
 the host should also set limits on the primary agent.
@@ -183,7 +212,10 @@ effect adapter supplies native success/failure outcomes and, for authorized
 results, a bounded one-time original snapshot and verified artifact metadata.
 A resolver matches the native return against the server-owned admitted result;
 caller-supplied native history or metadata alone cannot create a source.
-Metadata-only delivery remains metadata-only, while compressed text can still
+Hosts mark metadata-only snapshots with `register_result(..., metadata_only=True)`
+or trusted `metadata_only=True` transport attributes;
+this preserves that distinction in both validation and recall. Metadata-only
+delivery remains metadata-only, while compressed text can still
 be validated against its authorized original. Failed backend calls never
 receive an S alias; a successfully collected sandbox execution report may
 describe a nonzero program exit and is still a valid source. No special

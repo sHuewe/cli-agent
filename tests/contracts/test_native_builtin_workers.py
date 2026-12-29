@@ -101,10 +101,26 @@ async def test_data_artifact_pipeline_without_os_access(contract):
         assert sources[0]["operation_parameters"]["value_column"] == "v"
         assert sources[0]["operation_parameters"]["threshold"] == 0
         assert sources[1]["lineage_ancestor"] is True
+        assert sources[0]["content_mode"] == sources[1]["content_mode"] == "metadata"
+        assert not payload["source_expansion_available"]
         assert not any('"v":2' in s["content"] for s in sources)
         return json.dumps({"status": "supported", "reason": "source lineage verified"})
 
+    def recall_ancestor(req):
+        assert contains(req, "supported")
+        assert "agent__get_source" in offered(req)
+        state_message = next(m["content"] for m in req["messages"]
+                             if "[cli-agent evidence state:" in str(m.get("content", "")))
+        state = json.loads(state_message.split("\n", 1)[1])
+        assert source_refs[0] in state["compacted_sources"]
+        return calls(call("agent__get_source", {"source_ref": source_refs[0]}))
+
     def reuse_ancestor(req):
+        recalled = last_tool(req)
+        assert recalled["source_ref"] == source_refs[0]
+        assert recalled["metadata_only"] is True
+        assert json.loads(recalled["content"])["workspace_path"] == artifact_refs[0]
+        assert '"v":2' not in recalled["content"]
         assert contains(req, "supported")
         calls_in_context = [c["function"]["name"] for m in req["messages"] for c in m.get("tool_calls") or []]
         assert "data__wrap_data" not in calls_in_context
@@ -135,7 +151,7 @@ async def test_data_artifact_pipeline_without_os_access(contract):
         assert not contains(req, "7654")
         return "done"
 
-    contract.provider.script(start, analyze, export, evidence, validate, reuse_ancestor, publish, deny_workspace, deny_foreign, verify)
+    contract.provider.script(start, analyze, export, evidence, validate, recall_ancestor, reuse_ancestor, publish, deny_workspace, deny_foreign, verify)
     try:
         async with contract.builder(with_data=True).build() as agent:
             result = await agent.ask("Analyze and export the dataset")
@@ -143,6 +159,7 @@ async def test_data_artifact_pipeline_without_os_access(contract):
             assert len(artifact_refs) == 3
             assert "integral_value_seconds" in (contract.workspace / artifact_refs[-1]).read_text()
             assert any(t.name == "agent__publish_artifact" and t.status == "success" for t in result.tool_calls)
+            assert any(t.name == "agent__get_source" and t.status == "success" for t in result.tool_calls)
             rejected = [t for t in result.tool_calls if t.name == "data__preview_data" and t.status == "error"]
             assert any(t.name == "data__preview_data" and t.status == "success" for t in result.tool_calls)
             assert len(rejected) == 2 and all(t.status == "error" for t in rejected)

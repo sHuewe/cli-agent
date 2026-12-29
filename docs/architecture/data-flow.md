@@ -86,7 +86,7 @@ enabled, the preparation Agent requests focused Knowledge as needed; the
 separate initial Knowledge path is used when Planning is disabled and
 Knowledge is enabled. Knowledge preparation has restricted tools and a separate
 budget. Evidence validation sends the proposed finding, cited available source
-snapshots, their registered source lineage and active skill instructions to the configured model. It does not
+snapshots, lineage metadata and bounded ancestor previews, and active skill instructions to the configured model. An isolated validator can request one bounded expansion of offered previews. It does not
 prove source correctness. Reference payloads are transient dialogue context,
 but evidence and explicit snapshots can retain source data. Source references
 and sub-run handoffs are not additional privileges.
