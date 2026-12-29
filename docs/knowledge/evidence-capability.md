@@ -96,6 +96,29 @@ The capability is not durable-replay aware; the host owns persistence.
 Do not pass untrusted client-generated message history or mutate registry
 internals. The host must authorize the source data and model destination.
 
+## Optional temporary protection
+
+Hosts may temporarily freeze current finding versions against model-driven
+updates, removal (including a batch removal) and automatic cleanup:
+
+```python
+session.protect_evidences(["E3", "E5"])
+# ... run the agent ...
+session.unprotect_evidences(["E3", "E5"])
+# Or release all host-added protection:
+session.unprotect_evidences()
+```
+
+These are current E-version references, not finding IDs or raw S/C sources.
+An unknown or obsolete reference rejects the whole protection request.
+Protection is tracked by finding identity, appears in the model-facing
+`protected_evidence_ids` list, and does not affect using a finding as a
+source. Trusted human edits remain permitted; only the host controls the
+protection lifetime, even across runs. Unprotection takes the original
+protected references, not a newer revision. It never removes independent
+user-provided or inherited read-only rules. Without a protection request
+the capability behaves as before. No planning dependency is introduced.
+
 ## Source lineage
 
 A host can register a derived source independently of planning or any
@@ -199,7 +222,17 @@ flow allowlists, tool enablement and tool-call budgets apply to evidence tools t
 A `ProductEvidenceSession` extends the standalone `EvidenceSession` with
 trusted artifact provenance and a separate product `PlanState`. Evidence no
 longer has a required or optional `plan_step_id`; removing a plan step does
-not remove or invalidate a finding. Sub-run assignments may still identify a
+not remove or invalidate a finding. Instead, product plan steps must cite
+current E versions in `evidence_refs` when marked completed. The product
+checks these deterministically, requires them to be supported (or
+user-provided) when validation is enabled, and protects them for the current
+task. With validation disabled, saved unvalidated findings also qualify.
+Completing a step must be a separate model response from evidence mutations,
+including when a rejected mutation occurs in the same response. Protected
+findings survive pause/resume, JSON repair and removal of the plan step;
+the final answer or new task releases the protection. A trusted human edit
+at an authorized checkpoint may override protection without reopening the
+step. Planning without evidence remains unchanged. Sub-run assignments may still identify a
 coordinator plan step, but promoted findings are independent of it. The saved
 session format is retained; obsolete plan links are discarded on restore.
 

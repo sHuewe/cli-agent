@@ -83,7 +83,7 @@ async def test_bad_plan_reports_error_without_fake_success_and_keeps_next_answer
 
 
 @pytest.mark.asyncio
-async def test_evidence_update_failure_is_protocol_complete_and_redacted():
+async def test_evidence_update_failure_is_protocol_complete_and_correctable():
     output, agent, messages, events, model = await run_internal([
         call(ADD_EVIDENCE_TOOL_NAME, {
             "id": "fact", "type": "observation",
@@ -95,7 +95,7 @@ async def test_evidence_update_failure_is_protocol_complete_and_redacted():
     tool = next(m for m in messages if m.get("tool_call_id") == "evidence-1")
     assert "NOT applied" in tool["content"]
     internal = messages[1]["tool_calls"][0]
-    assert internal["function"]["arguments"] == {}
+    assert "S999" in str(internal["function"]["arguments"])
     assert events[-1][1]["status"] == "error"
 
 

@@ -75,8 +75,37 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
     def plan(self, value):
         self._plan_state.plan = value
 
-    def update_plan(self, args):
-        return self._plan_state.update(args)
+    def update_plan(self, args, *, validation_required=False, allow_completion=True):
+        """Check completed steps and commit plan/protection together."""
+        before = self.plan
+        candidate = self._plan_state.propose(args)
+        previous = {step["id"]: step for step in (before or {}).get("steps", [])}
+        completing = [step for step in candidate["steps"]
+                      if step["status"] == "completed" and step != previous.get(step["id"])]
+        # A trusted human override may change an old source; do not reopen or
+        # revalidate otherwise untouched completed steps.
+        if completing and not allow_completion:
+            raise ValueError("Complete plan steps in a separate model response after evidence changes.")
+        refs = set()
+        for step in completing:
+            step_refs = step.get("evidence_refs", [])
+            if not step_refs:
+                raise ValueError(f"Completed plan step {step['id']} requires evidence_refs.")
+            refs.update(step_refs)
+        if refs:
+            resolved = self.resolve_current_evidence_refs(sorted(refs))
+            accepted = {"supported", "user_provided"}
+            if not validation_required:
+                accepted.add("not_validated")
+            for step in completing:
+                if any(self.evidences[resolved[ref]].get("validation_status", "not_validated") not in accepted
+                       for ref in step["evidence_refs"]):
+                    raise ValueError(f"Plan step {step['id']} requires accepted evidence.")
+        result = self._plan_state.plan_response(before, candidate)
+        if refs:
+            self.protect_evidences(sorted(refs))
+        self.plan = candidate
+        return result
 
     compact_plan = staticmethod(PlanState.compact_plan)
 
@@ -84,6 +113,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
         from cli_agent.native.tool_results import clear_pending_tool_results
         clear_pending_tool_results(self)
         self.plan = None
+        self.unprotect_evidences()
         super().begin_task()
         for source in self.tool_results.values():
             self.expire_artifact_source(source)

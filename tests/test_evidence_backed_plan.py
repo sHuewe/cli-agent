@@ -1,0 +1,212 @@
+"""Plan completion contracts and optional host-owned evidence protection."""
+import copy
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from cli_agent.capabilities import EvidenceCapability, EvidenceSession
+from cli_agent.evidence.core import EvidenceInputError
+from cli_agent.native.evidence import EvidenceProductBridge
+from cli_agent.runtime.product_phase import run_product_phase
+from cli_agent.state.plan import PlanState
+from cli_agent.state.product_evidence import ProductEvidenceSession
+
+
+def finding(state, key="fact", *, status=None):
+    ref = state.register_context("knowledge", "reading", "Temperature 21 C")
+    state.add_evidence({"id": key, "type": "observation",
+                        "statement": "Temperature 21 C", "source_refs": [ref]})
+    if status:
+        state.evidences[key]["validation_status"] = status
+    state.sync_evidence_sources()
+    return state.evidence_source_refs[key]
+
+
+def plan():
+    return {"goal": "Check temperature", "steps": [
+        {"id": "read", "description": "Read temperature", "status": "in_progress"},
+        {"id": "answer", "description": "Answer", "status": "pending"},
+    ]}
+
+
+def complete(refs, step="read"):
+    return {"steps": [{"id": step, "status": "completed", "evidence_refs": refs}]}
+
+
+def test_planning_without_evidence_dependency_is_unchanged():
+    state = PlanState()
+    state.update(plan())
+    state.update({"steps": [{"id": "read", "status": "completed"}]})
+    assert state.plan["steps"][0]["status"] == "completed"
+
+
+@pytest.mark.parametrize("refs", [[], ["E999"], ["S1"], ["E1", "E1"], [123], "E1"])
+def test_completion_rejects_missing_or_invalid_refs_atomically(refs):
+    state = ProductEvidenceSession()
+    ref = finding(state, status="supported")
+    state.update_plan(plan())
+    before = copy.deepcopy(state.plan)
+    with pytest.raises(ValueError):
+        state.update_plan({"steps": [complete([ref])["steps"][0],
+                                     complete(refs, "answer")["steps"][0]]})
+    assert state.plan == before
+    assert not state.protected_evidence_ids
+
+
+def test_completion_requires_accepted_current_version_and_human_override():
+    state = ProductEvidenceSession()
+    ref = finding(state)
+    state.update_plan(plan())
+    with pytest.raises(ValueError, match="accepted evidence"):
+        state.update_plan(complete([ref]), validation_required=True)
+    state.update_evidence({"id": "fact", "statement": "Updated 21 C"})
+    with pytest.raises(ValueError, match="outdated"):
+        state.update_plan(complete([ref]))
+    state.set_user_evidence({"id": "fact", "type": "observation", "statement": "Human checked 21 C", "source_refs": []}, create=False)
+    state.sync_evidence_sources()
+    human_ref = state.evidence_source_refs["fact"]
+    response = state.update_plan(complete([human_ref]), validation_required=True)
+    assert response["plan"]["steps"][0]["evidence_refs"] == [human_ref]
+    assert state.protected_evidence_ids == {"fact"}
+
+    # A human override stays authoritative without unfreezing the finding
+    # or reopening the step; later, unrelated plan updates remain possible.
+    state.set_user_evidence({"id": "fact", "type": "observation", "statement": "Human corrected 22 C", "source_refs": []}, create=False)
+    state.update_plan({"steps": [{"id": "answer", "status": "in_progress"}]})
+    assert state.plan["steps"][0]["status"] == "completed"
+    assert state.protected_evidence_ids == {"fact"}
+    state.update_plan({"remove_step_ids": ["read"]})
+    assert state.protected_evidence_ids == {"fact"}
+    state.begin_task()
+    assert state.plan is None
+    assert not state.protected_evidence_ids
+    assert state.evidences["fact"]["statement"] == "Human corrected 22 C"
+
+
+@pytest.mark.asyncio
+async def test_standalone_opt_in_protection_and_release():
+    state = EvidenceSession()
+    first = finding(state, "first")
+    second = finding(state, "second")
+    cap = EvidenceCapability(session=state, registered_sources=True)
+    ctx = SimpleNamespace(run_id="run", tool_call_id="call", model=None)
+    with pytest.raises(EvidenceInputError):
+        state.protect_evidences([first, "E999"])
+    assert not state.protected_evidence_ids
+    state.protect_evidences([first, second])
+    assert state.model_snapshot()["protected_evidence_ids"] == ["first", "second"]
+    for name, args in [
+        ("agent__update_evidence", {"id": "first", "statement": "Changed"}),
+        ("agent__update_evidence", {"id": "first", "remove": True}),
+        ("agent__remove_evidence", {"evidence_ids": ["first", "second"]}),
+    ]:
+        result = await cap.invoke_registered_tool(ctx, name, args)
+        assert result["status"] == "error"
+        assert "protected" in result["reason"]
+    assert set(state.evidences) == {"first", "second"}
+    # Protected findings can be cited normally.
+    assert (await cap.invoke_registered_tool(ctx, "agent__add_evidence", {
+        "id": "derived", "type": "observation", "statement": "21 C", "source_refs": [first],
+    }))["status"] == "success"
+    state.unprotect_evidences([first])
+    assert (await cap.invoke_registered_tool(ctx, "agent__update_evidence", {
+        "id": "first", "statement": "Changed",
+    }))["status"] == "success"
+    assert state.protected_evidence_ids == {"second"}
+    state.unprotect_evidences()
+    assert (await cap.invoke_registered_tool(ctx, "agent__remove_evidence", {
+        "evidence_ids": ["second"],
+    }))["status"] == "success"
+    assert "protected_evidence_ids" not in state.model_snapshot()
+
+
+def tool(call_id, name, args):
+    return {"id": call_id, "type": "function",
+            "function": {"name": name, "arguments": args}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plan_first", [False, True])
+async def test_mixed_model_batch_cannot_complete_plan_and_preserves_rejection(plan_first):
+    state = ProductEvidenceSession()
+    valid = finding(state, status="supported")
+    state.update_plan(plan())
+    source_ref = state.evidences["fact"]["tool_calls"][0]["source_ref"]
+    bad_args = {"id": "bad", "type": "observation", "statement": "Wrong claim",
+                "source_refs": [source_ref]}
+    good_args = {**bad_args, "id": "good", "statement": "Temperature 21 C"}
+    rejected = tool("bad", "agent__add_evidence", bad_args)
+    accepted = tool("good", "agent__add_evidence", good_args)
+    closing = tool("close-early", "agent__update_plan", complete([valid]))
+    batch = [closing, rejected, accepted] if plan_first else [rejected, accepted, closing]
+    projections = []
+
+    class Model:
+        model = "test-validator"
+
+        async def chat(self, *, messages, tools):
+            if not tools:
+                payload = json.loads(messages[-1]["content"])
+                status = "contradicted" if "Wrong claim" in json.dumps(payload) else "supported"
+                return {"content": json.dumps({"status": status, "reason": "checked source"})}
+            projections.append(copy.deepcopy(messages))
+            if len(projections) == 1:
+                return {"role": "assistant", "content": "", "tool_calls": batch}
+            if len(projections) == 2:
+                assert state.plan["steps"][0]["status"] == "in_progress"
+                assert not state.protected_evidence_ids
+                assert "bad" not in state.evidences
+                assert state.evidences["good"]["validation_status"] == "supported"
+                feedback = {m["tool_call_id"]: json.loads(m["content"])
+                            for m in messages if m.get("role") == "tool"}
+                assert feedback["bad"]["status"] == "rejected"
+                assert feedback["close-early"]["status"] == "error"
+                assert "separate model response" in feedback["close-early"]["error"]
+                calls = {c["id"]: c["function"]["arguments"]
+                         for m in messages for c in m.get("tool_calls", [])}
+                args = calls["bad"]
+                assert (json.loads(args) if isinstance(args, str) else args) == bad_args
+                assert "close-early" in calls and calls["close-early"] not in ({}, "{}")
+                assert calls["good"] in ({}, "{}")
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    tool("close", "agent__update_plan", complete([state.evidence_source_refs["good"]]))]}
+            assert state.plan["steps"][0]["status"] == "completed"
+            assert state.protected_evidence_ids == {"good"}
+            return {"role": "assistant", "content": "done"}
+
+    from cli_agent.runtime.agent_conversation import ConversationMixin
+    owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True,
+                            model_client=Model(), _agui_frontend_tools={})
+    owner._append_tool_error = ConversationMixin._append_tool_error.__get__(owner)
+    owner._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(owner)
+    assert await run_product_phase(owner, messages=[{"role": "system", "content": "rules"}],
+                                   tools=state.tool_definitions(), routes={}, enabled_server_names=set(),
+                                   max_tool_calls=8, phase="main") == "done"
+
+
+@pytest.mark.asyncio
+async def test_override_bridge_tracks_unsplit_native_response():
+    from pydantic_ai.messages import ModelResponse, ToolCallPart, TextPart
+    phase = SimpleNamespace(allow_plan_completion=True)
+    bridge = EvidenceProductBridge(phase, override=True)
+    mixed = ModelResponse(parts=[ToolCallPart("agent__add_evidence", {}, "add"),
+                                 ToolCallPart("agent__update_plan", {}, "plan")])
+    assert await bridge.after_model_request(None, request_context=None, response=mixed) is mixed
+    assert not phase.allow_plan_completion
+    await bridge.after_model_request(None, request_context=None,
+                                     response=ModelResponse(parts=[TextPart("done")]))
+    assert phase.allow_plan_completion
+
+
+def test_failed_argument_retention_is_bounded():
+    from cli_agent.native.evidence import _retainable_failed_evidence_args
+    from cli_agent.runtime.product_phase import _bounded_plan_args
+    assert _retainable_failed_evidence_args({"statement": "correct me", "source_refs": ["S99"]})
+    assert not _retainable_failed_evidence_args({"statement": "x" * 8193})
+    assert not _retainable_failed_evidence_args("{}" + " " * 8193)
+    assert not _retainable_failed_evidence_args("invalid JSON")
+    assert _bounded_plan_args({"steps": [{"id": "read", "status": "completed"}]})
+    assert not _bounded_plan_args({"goal": "x" * 32769})
+    assert not _bounded_plan_args("{}" + " " * 32769)
+    assert not _bounded_plan_args("invalid JSON")

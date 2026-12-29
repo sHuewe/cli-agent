@@ -186,3 +186,25 @@ async def test_cleanup_cancellation_records_terminal_status_and_propagates():
         await capability.project_registered_request(SimpleNamespace(model=None, run_id="cleanup-test"), [])
     assert agent._evidence_state.snapshot() == before
     assert agent._cleanup_runs[0]["processing_result"]["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delta", [
+    {"remove": [{"id": "e0", "reason": "duplicate"}], "update": [], "merge": []},
+    {"remove": [], "update": [{"id": "e0", "statement": "changed"}], "merge": []},
+    {"remove": [], "update": [], "merge": [
+        {"target_id": "e0", "source_ids": ["e1"], "statement": "merged"}]},
+    {"remove": [], "update": [], "merge": [
+        {"target_id": "e1", "source_ids": ["e0"], "statement": "merged"}]},
+])
+async def test_protected_finding_cannot_participate_in_cleanup(delta):
+    agent, capability, requests = cleanup_setup(json.dumps(delta))
+    state = agent._evidence_state
+    state.sync_evidence_sources()
+    state.protect_evidences([state.evidence_source_refs["e0"]])
+    original = copy.deepcopy(state.evidences)
+    capability._completed_results = 10
+    await capability.project_registered_request(SimpleNamespace(model=None, run_id="protected"), [])
+    assert state.evidences == original
+    assert json.loads(requests[0][1]["content"])["evidence_state"]["protected_evidence_ids"] == ["e0"]
+    assert agent._cleanup_runs[0]["processing_result"]["status"] == "rejected"

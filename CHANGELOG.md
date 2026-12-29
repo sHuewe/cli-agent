@@ -18,6 +18,8 @@ All notable changes to cli-agent are documented here. The format is based on [Ke
 
 ### Fixed
 
+- Preserve bounded rejected Evidence and failed plan proposals for model correction. Require current accepted Evidence references for completed plan steps when Evidence is enabled, and reject completion in the same model response as Evidence mutations. Protect referenced findings against model changes and cleanup until the task ends; the standalone capability supports optional host-managed protection.
+
 - Honor cooperative AG-UI pause requests at safe Sub-run model boundaries; retain read-only Evidence inspection and the same delegated execution on resume.
 
 - Restore coordinator bindings and finalize sub-run diagnostics on cancellation or model-scope setup failure; reject recursive sub-run entry at the orchestration boundary.

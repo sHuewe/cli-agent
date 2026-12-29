@@ -419,3 +419,67 @@ async def test_override_native_tool_return_captured_as_evidence(contract):
 
 async def test_exported_native_tool_return_captured_as_evidence(contract):
     await _exercise_native_tool_evidence(contract, exported=True)
+
+
+async def _exercise_plan_evidence_completion(contract, *, exported):
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+    import json
+    from .test_external_mcp import configure_probe
+
+    configure_probe(contract)
+    calls = 0
+
+    def model(messages, info):
+        nonlocal calls
+        calls += 1
+        returns = {p.tool_call_id: p.content for m in messages if isinstance(m, ModelRequest)
+                   for p in m.parts if isinstance(p, ToolReturnPart)}
+        def payload(call_id):
+            value = returns[call_id]
+            return json.loads(value) if isinstance(value, str) else value
+
+        completion = {"steps": [{"id": "read", "status": "completed", "evidence_refs": ["E1"]}]}
+        if calls == 1:
+            return ModelResponse(parts=[
+                ToolCallPart("agent__add_evidence", {"id": "premise", "type": "observation",
+                             "statement": "User said 21 C", "source_refs": ["C1"]}, "add"),
+                ToolCallPart("agent__update_plan", {"goal": "Check temperature", "steps": [
+                    {"id": "read", "description": "Check", "status": "in_progress"}]}, "start"),
+            ])
+        if calls == 2:
+            assert payload("add")["status"] == "success"
+            return ModelResponse(parts=[
+                ToolCallPart("agent__update_plan", completion, "early"),
+                ToolCallPart("agent__add_evidence", {"id": "bad", "type": "observation",
+                             "statement": "Unknown", "source_refs": ["S999"]}, "bad"),
+            ])
+        if calls == 3:
+            assert "separate model response" in str(returns["early"])
+            assert payload("bad")["status"] == "error"
+            return ModelResponse(parts=[ToolCallPart("agent__update_plan", completion, "complete")])
+        if calls == 4:
+            assert payload("complete")["status"] == "updated"
+            return ModelResponse(parts=[ToolCallPart("agent__remove_evidence",
+                                                    {"evidence_ids": ["premise"]}, "remove")])
+        assert payload("remove")["status"] == "error"
+        assert "protected" in str(returns["remove"])
+        return ModelResponse(parts=[TextPart("done")])
+
+    builder = contract.builder()
+    if not exported:
+        builder.with_main_agent(Agent(FunctionModel(model)))
+    async with builder.build() as sdk:
+        if exported:
+            result = await sdk.get_main_agent().run("User said 21 C", model=FunctionModel(model))
+            assert result.output == "done"
+        else:
+            assert (await sdk.ask("User said 21 C")).answer == "done"
+    assert calls == 5
+
+
+async def test_override_plan_evidence_completion_barrier(contract):
+    await _exercise_plan_evidence_completion(contract, exported=False)
+
+
+async def test_exported_plan_evidence_completion_barrier(contract):
+    await _exercise_plan_evidence_completion(contract, exported=True)

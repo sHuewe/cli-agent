@@ -65,6 +65,7 @@ class ProductPhase:
         self.native_evidence_names = frozenset()
         self._native_evidence_active = False
         self.hosted_evidence = None
+        self.allow_plan_completion = True
 
     def phase_tools(self):
         """Phase-specific candidate catalog, prior to shared Flow restrictions."""
@@ -221,6 +222,7 @@ class ProductPhase:
                 state=self.state,
 
                 transient_rejections=self.rejections,
+                allow_plan_completion=self.allow_plan_completion,
             )
         # Session-bound SDK agents keep the worker lease as their effect
         # boundary. Invoke the same evidence capability behind that lease.
