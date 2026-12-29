@@ -119,8 +119,8 @@ For new Markdown, JSON, CSV, TSV, JSONL or NDJSON text, call
 wrap_data(content) once. For existing authorized files, pass their path directly.
 The first wrap_data result supplies verified workspace_path and records_path
 ('/rows' for one table, '/tables/N/rows' for multiple tables).
-Always propagate both to the next operation. For unknown JSON records_path,
-inspect_json(path) can discover it; for multi-table Markdown use table_index. Do not copy
+Always propagate both. If records_path is omitted, only a unique JSON table is
+inferred; inspect_json(path) can discover it otherwise. For multi-table Markdown use table_index. Do not copy
 or reserialize data between calls; await the input artifact before chaining.
 
 Tables contain all rows in structuredContent; the LLM sees bounded column

@@ -496,22 +496,63 @@ class DataReadMixin:
             rows.append(record)
         return columns, rows
 
-    @classmethod
-    def _read_json_array(
-        cls, data: str, *, records_path: str | None = None
-    ) -> tuple[list[str], list[Record]]:
-        try:
-            raw = json.loads(data, parse_float=Decimal, parse_constant=_reject_json_constant)
-        except json.JSONDecodeError as exc:
-            raise DataOperationError(
-                f"Invalid JSON: {exc.msg}"
-            ) from exc
+    @staticmethod
+    def _parse_json_for_records(data: str) -> Any:
+        raw = json.loads(data, parse_float=Decimal, parse_constant=_reject_json_constant)
         if isinstance(raw, dict) and raw.get("scalar_encoding") == SCALAR_ENCODING:
             # Generated artifacts encode genuine Decimal values explicitly;
             # their untagged JSON numbers originate from binary float64 and
             # must round-trip as floats, including subnormal values.
             raw = json.loads(data, parse_constant=_reject_json_constant)
-        selected = cls._resolve_json_pointer(raw, records_path)
+        return raw
+
+    @classmethod
+    def _read_json_array(
+        cls, data: str, *, records_path: str | None = None
+    ) -> tuple[list[str], list[Record]]:
+        try:
+            raw = cls._parse_json_for_records(data)
+        except json.JSONDecodeError as exc:
+            raise DataOperationError(f"Invalid JSON: {exc.msg}") from exc
+
+        # An explicit pointer (including the empty pointer for the root) is
+        # authoritative. Never substitute another table for an invalid pointer.
+        if records_path is not None:
+            return cls._normalize_selected_json_records(
+                raw, cls._resolve_json_pointer(raw, records_path), records_path,
+            )
+
+        root_error = None
+        if isinstance(raw, list):
+            if len(raw) > MAX_DATA_ROWS:
+                return cls._normalize_json_records(raw)
+            try:
+                return cls._normalize_json_records(raw)
+            except DataOperationError as exc:
+                root_error = exc
+
+        candidates, complete = cls._discover_json_record_sets(raw, max_candidates=2)
+        if len(candidates) > 1:
+            raise DataOperationError(
+                "Multiple JSON record arrays found; specify records_path (use inspect_json(path) to discover it)."
+            )
+        if not complete:
+            raise DataOperationError(
+                "JSON record discovery is incomplete; specify records_path (use inspect_json(path) to discover it)."
+            )
+        if not candidates:
+            if root_error is not None:
+                raise root_error
+            raise DataOperationError(
+                "No recognizable JSON record array found; specify records_path or use inspect_json(path)."
+            )
+        pointer = candidates[0]["records_path"]
+        return cls._normalize_selected_json_records(raw, cls._resolve_json_pointer(raw, pointer), pointer)
+
+    @classmethod
+    def _normalize_selected_json_records(
+        cls, raw: Any, selected: Any, records_path: str,
+    ) -> tuple[list[str], list[Record]]:
         if isinstance(raw, dict) and raw.get("scalar_encoding") == SCALAR_ENCODING and isinstance(selected, list):
             restored = []
             for row in selected:
@@ -591,30 +632,46 @@ class DataReadMixin:
                 raise DataOperationError("JSON file exceeds the size limit.")
         try:
             text = artifact if artifact is not None else file_path.read_text(encoding="utf-8")
-            raw = json.loads(text, parse_constant=_reject_json_constant)
+            raw = self._parse_json_for_records(text)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise DataOperationError("Could not parse JSON file.") from exc
+        discovered, complete = self._discover_json_record_sets(raw)
+        return json.dumps({"source": path, "record_sets": discovered, "complete": complete}, ensure_ascii=False)
+
+    @classmethod
+    def _discover_json_record_sets(
+        cls, raw: Any, *, max_candidates: int = 50,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Find readable tables, reporting when bounded discovery is incomplete."""
         discovered: list[dict[str, Any]] = []
         inspected = 0
         complete = True
 
-        def visit(value: Any, pointer: str, depth: int) -> None:
+        def visit(value: Any, pointer: str, depth: int, declared_table: bool = False) -> None:
             nonlocal inspected, complete
-            if depth > 16 or inspected >= 10_000 or len(discovered) >= 50:
+            if depth > 16 or inspected >= 10_000 or len(discovered) >= max_candidates:
                 complete = False
                 return
             inspected += 1
             if isinstance(value, list):
-                if value and all(isinstance(row, dict) for row in value):
-                    # Only describe arrays that the regular tabular reader accepts.
+                # Empty nested arrays are ambiguous unless a schema is
+                # explicitly declared next to /rows. An empty root array is
+                # also accepted by the ordinary reader.
+                if (value and all(isinstance(row, dict) for row in value)) or (
+                    not value and (pointer == "" or declared_table)
+                ):
                     try:
-                        columns, _ = self._normalize_json_records(value)
+                        columns, _ = cls._normalize_selected_json_records(raw, value, pointer)
                     except DataOperationError:
                         pass
                     else:
                         discovered.append({"records_path": pointer, "row_count": len(value), "columns": columns[:100], "columns_complete": len(columns) <= 100})
                         return
                 if len(value) > 20:
+                    # Scalar-only arrays (e.g. wide table column schemas)
+                    # cannot hide nested candidates, so no traversal is needed.
+                    if all(not isinstance(item, (dict, list)) for item in value):
+                        return
                     complete = False
                 for index, item in enumerate(value[:20]):
                     visit(item, f"{pointer}/{index}", depth + 1)
@@ -623,10 +680,10 @@ class DataReadMixin:
                     complete = False
                 for key, item in list(value.items())[:100]:
                     escaped = key.replace("~", "~0").replace("/", "~1")
-                    visit(item, f"{pointer}/{escaped}", depth + 1)
+                    visit(item, f"{pointer}/{escaped}", depth + 1, key == "rows" and "columns" in value)
 
         visit(raw, "", 0)
-        return json.dumps({"source": path, "record_sets": discovered, "complete": complete}, ensure_ascii=False)
+        return discovered, complete
 
     @classmethod
     def _read_json_lines_text(

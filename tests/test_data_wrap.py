@@ -139,10 +139,13 @@ async def test_precision_boolean_and_timestamps_survive_artifact_boundary(config
         assert row["value"] == {DECIMAL_SCALAR_KEY: "0.1234567890123456789012345"}
         assert row["timestamp"] == "2026-10-28T08:00:00.123456789+02:00"
         source = json.loads(store.metadata_result(wrapped, tool_result_text(wrapped)))
-        columns, rows = DataOperations(Workspace.from_directory(
+        ops = DataOperations(Workspace.from_directory(
             directory, McpServerConfig(name="data", built_in=True),
             allowed_paths=(AllowedPath(store.session_directory, "read"),)
-        ))._read_records(source["workspace_path"], records_path="/rows")
+        ))
+        columns, rows = ops._read_records(source["workspace_path"])
+        assert (columns, rows) == ops._read_records(source["workspace_path"], records_path="/rows")
+        assert json.loads(ops.inspect_json(source["workspace_path"]))["record_sets"][0]["records_path"] == "/rows"
         assert rows[0]["value"] == Decimal("0.1234567890123456789012345")
         assert isinstance(rows[0]["value"], Decimal)
         selected = await server._tool_manager.call_tool("select_data", {

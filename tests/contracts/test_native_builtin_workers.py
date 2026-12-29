@@ -65,7 +65,7 @@ async def test_data_artifact_pipeline_without_os_access(contract):
         artifact = last_tool(req)
         artifact_refs.append(artifact["workspace_path"])
         return calls(call("data__analyze_intervals", {
-            "path": artifact["workspace_path"], "records_path": artifact["records_path"],
+            "path": artifact["workspace_path"],
             "time_column": "t", "value_column": "v", "condition": "gt", "threshold": 0,
             "max_gap_seconds": 10,
         }))
