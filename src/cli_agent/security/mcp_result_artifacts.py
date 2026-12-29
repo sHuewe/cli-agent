@@ -28,6 +28,7 @@ METADATA_FOR_LLM_KEY = "io.github.shuewe.cli-agent/meta_data_for_llm"
 MAX_ARTIFACT_BYTES = 20_000_000
 MAX_SESSION_ARTIFACT_BYTES = 200_000_000
 MAX_MODEL_METADATA_CHARS = 100_000
+MAX_ARTIFACT_REGISTRY_BYTES = 16 * 1024 * 1024
 
 
 class ArtifactError(RuntimeError):
@@ -39,6 +40,68 @@ class _ArtifactRegistration:
     identity: tuple[int, int]
     size: int
     sha256: bytes
+
+
+def _read_verified_file(workspace: Workspace, path: Path, registration: _ArtifactRegistration) -> bytes:
+    relative = path.relative_to(workspace.directory).as_posix()
+    workspace._reject_protected_read(path)
+    # Reuse the pinned bounded descriptor reader: identity, regular type,
+    # link count and maximum size are checked on the actual opened object.
+    # The digest authenticates the bytes we return, not just its pathname.
+    try:
+        payload = read_bounded_regular_file(
+            workspace.directory, relative,
+            max_bytes=max(1, registration.size),
+            expected_identity=registration.identity,
+        )
+    except (OSError, ValueError) as exc:
+        raise ArtifactError("Session artifact was modified or is unavailable.") from exc
+    if len(payload) != registration.size or hashlib.sha256(payload).digest() != registration.sha256:
+        raise ArtifactError("Session artifact was modified.")
+    return payload
+
+
+class RegisteredArtifactReader:
+    """Worker-side, read-only view of host-authenticated current artifacts.
+
+    Registry transport is private and fixed by the host, never a tool argument.
+    Only exact workspace_path references are accepted. Ordinary workspace file
+    access (if enabled) is handled separately, with no private-directory grant.
+    """
+
+    def __init__(self, workspace: Workspace, registry_file: Path) -> None:
+        # Do not let a generic workspace path grant act as a registry root.
+        grants = workspace.allowed_paths
+        if (len(grants) != 1 or grants[0].access != "read"
+                or grants[0].path.parent != workspace.directory / ".cli-agent"
+                or not grants[0].path.name.startswith("mcp-data-")):
+            raise ArtifactError("Invalid session artifact root.")
+        self.workspace = workspace
+        self.directory = grants[0].path
+        self.registry_file = registry_file
+
+    def read(self, relative: str) -> bytes | None:
+        try:
+            with self.registry_file.open("rb") as handle:
+                raw = handle.read(MAX_ARTIFACT_REGISTRY_BYTES + 1)
+            if len(raw) > MAX_ARTIFACT_REGISTRY_BYTES:
+                raise ValueError("Oversized registry")
+            entries = json.loads(raw)
+            entry = entries.get(relative)
+            if entry is None:
+                return None
+            registration = _ArtifactRegistration(
+                tuple(entry["identity"]), entry["size"], bytes.fromhex(entry["sha256"]),
+            )
+            if (len(registration.identity) != 2 or not 0 <= registration.size <= MAX_ARTIFACT_BYTES
+                    or len(registration.sha256) != 32):
+                raise ValueError("Invalid registration")
+            path = self.workspace.resolve_direct_path(relative)
+            if path.parent != self.directory or relative != path.relative_to(self.workspace.directory).as_posix():
+                raise ValueError("Artifact is outside its registered session root.")
+            return _read_verified_file(self.workspace, path, registration)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, WorkspaceError, ArtifactError):
+            raise ArtifactError("Registered session artifact is unavailable or modified.") from None
 
 
 def _protected_paths(servers: tuple[McpServerConfig, ...]) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -241,22 +304,28 @@ class McpResultArtifacts:
         self._files[path] = registration
 
     def _read_verified(self, path: Path, registration: _ArtifactRegistration) -> bytes:
-        relative = path.relative_to(self.workspace.directory).as_posix()
-        self.workspace._reject_protected_read(path)
-        # Reuse the pinned bounded descriptor reader: identity, regular type,
-        # link count and maximum size are checked on the actual opened object.
-        # The digest authenticates the bytes we return, not just its pathname.
+        return _read_verified_file(self.workspace, path, registration)
+
+    def write_worker_registry(self, target: Path) -> None:
+        """Publish the current registrations to a private, host-owned worker file."""
+        entries = {
+            path.relative_to(self.workspace.directory).as_posix(): {
+                "identity": list(registration.identity),
+                "size": registration.size,
+                "sha256": registration.sha256.hex(),
+            }
+            for path, registration in self._files.items()
+        }
+        raw = json.dumps(entries, ensure_ascii=True).encode("utf-8")
+        if len(raw) > MAX_ARTIFACT_REGISTRY_BYTES:
+            raise ArtifactError("Session artifact registry exceeds its limit.")
+        temporary = target.with_name(f"registry-{uuid.uuid4().hex}.tmp")
         try:
-            payload = read_bounded_regular_file(
-                self.workspace.directory, relative,
-                max_bytes=max(1, registration.size),
-                expected_identity=registration.identity,
-            )
-        except (OSError, ValueError) as exc:
-            raise ArtifactError("Session artifact was modified or is unavailable.") from exc
-        if len(payload) != registration.size or hashlib.sha256(payload).digest() != registration.sha256:
-            raise ArtifactError("Session artifact was modified.")
-        return payload
+            with temporary.open("xb") as handle:
+                handle.write(raw)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def read_registered(self, relative: str) -> bytes:
         """Read the exact registered bytes, or fail closed."""

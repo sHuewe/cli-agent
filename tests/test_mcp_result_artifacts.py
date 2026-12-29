@@ -101,7 +101,7 @@ def _response(*, metadata: object = None, flag: object = True, error: bool = Fal
     )
 
 
-@pytest.mark.parametrize("access", ["read", "write"])
+@pytest.mark.parametrize("access", ["none", "read", "write"])
 def test_tool_result_exposes_only_metadata_and_session_path(tmp_path: Path, access: str) -> None:
     agent = _agent(tmp_path, access=access)
     try:
@@ -343,10 +343,10 @@ def test_session_artifact_store_rejects_forbidden_directories(tmp_path: Path) ->
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("mode", ["no-access", "no-store", "declined", "exception", "unexpected-exception"])
+@pytest.mark.parametrize("mode", ["no-store", "declined", "exception", "unexpected-exception"])
 def test_metadata_only_is_never_forwarded_to_model_or_evidence(tmp_path, monkeypatch, mode):
     from cli_agent.state.product_evidence import ProductEvidenceSession
-    agent = _agent(tmp_path, access="none" if mode == "no-access" else "read")
+    agent = _agent(tmp_path, access="none")
     agent._evidence_state = ProductEvidenceSession()
     if mode == "no-store":
         agent._result_artifacts = None

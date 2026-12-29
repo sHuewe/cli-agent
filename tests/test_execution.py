@@ -705,8 +705,8 @@ def test_data_server_access_is_derived_from_workspace_access() -> None:
 
     assert none.mcp_servers[0].name == "data"
     assert none.mcp_servers[0].allow_write_files() is False
-    assert none.mcp_servers[0].transport == "native"
-    assert none.mcp_servers[0].args == ()
+    assert none.mcp_servers[0].transport == "stdio"
+    assert none.mcp_servers[0].args[-2:] == ("--access", "artifacts")
 
     assert read.mcp_servers[0].name == "data"
     assert read.mcp_servers[0].allow_write_files() is False
@@ -754,7 +754,7 @@ def test_data_write_passes_workspace_protections_to_data_server(
     )
 
 
-def test_data_none_does_not_receive_workspace_protection_paths(
+def test_data_none_preserves_path_exclusions_for_session_artifacts(
     tmp_path: Path,
 ) -> None:
     protected = (tmp_path / "private.csv").resolve()
@@ -767,12 +767,12 @@ def test_data_none_does_not_receive_workspace_protection_paths(
     )
 
     server = config.mcp_servers[0]
-    assert server.transport == "native"
-    assert server.args == ()
-    assert server.literal_args == ()
+    assert server.transport == "stdio"
+    assert server.args[-2:] == ("--access", "artifacts")
+    assert server.literal_args == ("--protected-path", str(protected))
 
 
-def test_run_once_enables_payload_only_data_server_without_os_access(
+def test_run_once_enables_artifact_only_data_server_without_os_access(
     tmp_path: Path,
 ) -> None:
     captured: dict[str, object] = {}
@@ -812,8 +812,8 @@ def test_run_once_enables_payload_only_data_server_without_os_access(
     servers = captured["servers"]
     assert len(servers) == 1
     assert servers[0].name == "data"
-    assert servers[0].transport == "native"
-    assert servers[0].args == ()
+    assert servers[0].transport == "stdio"
+    assert servers[0].args[-2:] == ("--access", "artifacts")
     assert servers[0].allow_write_files() is False
 
 

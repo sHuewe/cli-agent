@@ -33,8 +33,8 @@ _FREQUENCY = re.compile(r"[1-9][0-9]{0,3}(?:s|min|h|d)\Z")
 
 class DataFrameOperations:
     def __init__(self, base: DataOperations) -> None:
-        if base.workspace is None:
-            raise DataOperationError("DataFrame tools require workspace file access.")
+        if not base.can_read_data:
+            raise DataOperationError("DataFrame tools require artifact or workspace file access.")
         self.base = base
 
     def _read_frame(self, path: str, records_path: str | None) -> pd.DataFrame:
@@ -301,16 +301,35 @@ class DataFrameOperations:
         covered_seconds = 0.0
         active_start = None
         active_end = None
+        values: list[float] = []
+        weighted_values: list[float] = []
 
         def finish() -> None:
             nonlocal active_start, active_end
             if active_start is not None:
+                duration = self._elapsed_seconds(active_start, active_end)
+                try:
+                    integral = math.fsum(weighted_values)
+                    mean = math.fsum(value / len(values) for value in values)
+                    weighted_mean = integral / duration
+                except (OverflowError, ValueError) as exc:
+                    raise DataOperationError("Interval statistics exceed the numeric range.") from exc
+                if not all(map(math.isfinite, (integral, mean, weighted_mean))):
+                    raise DataOperationError("Interval statistics exceed the numeric range.")
                 intervals.append({
                     "start_time": self._artifact_scalar(active_start),
                     "end_time": self._artifact_scalar(active_end),
-                    "duration_seconds": self._elapsed_seconds(active_start, active_end),
+                    "duration_seconds": duration,
+                    "sample_count": len(values),
+                    "min_value": min(values),
+                    "max_value": max(values),
+                    "mean_value": mean,
+                    "time_weighted_mean": weighted_mean,
+                    "integral_value_seconds": integral,
                 })
                 active_start = active_end = None
+                values.clear()
+                weighted_values.clear()
 
         for index in range(len(series) - 1):
             left, right = series.iloc[index], series.iloc[index + 1]
@@ -326,6 +345,9 @@ class DataFrameOperations:
                 if active_start is None:
                     active_start = left["timestamp"]
                 active_end = right["timestamp"]
+                value = float(left["value"])
+                values.append(value)
+                weighted_values.append(value * delta)
             else:
                 finish()
         finish()
@@ -336,8 +358,13 @@ class DataFrameOperations:
             "covered_seconds": covered_seconds, "skipped_gaps": skipped_gaps,
             "row_count": len(series), "interval_end_exclusive": True,
             "method": "sample_and_hold", "max_gap_seconds": gap_limit,
+            "value_column": value_column, "integral_time_unit": "seconds",
         }
-        result_frame = pd.DataFrame(intervals, columns=["start_time", "end_time", "duration_seconds"])
+        result_frame = pd.DataFrame(intervals, columns=[
+            "start_time", "end_time", "duration_seconds", "sample_count",
+            "min_value", "max_value", "mean_value", "time_weighted_mean",
+            "integral_value_seconds",
+        ])
         return self._result(result_frame, operation="analyze_intervals", summary=summary)
 
     def integrate_data(

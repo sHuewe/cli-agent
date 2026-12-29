@@ -64,7 +64,7 @@ def _metadata_projection(agent, exposed_name, result, raw_result_text):
     """Return safe metadata or a safe error, never the raw text."""
     store = getattr(agent, "_result_artifacts", None)
     try:
-        if store is None or getattr(agent, "workspace_access", "none") not in {"read", "write"}:
+        if store is None:
             raise ArtifactError("MCP artifact storage is unavailable.")
         metadata_result = store.metadata_result(result, raw_result_text)
         if metadata_result is None:

@@ -382,8 +382,9 @@ cli-agent --with-os-read --with-data
 cli-agent --with-os-write --with-data
 ```
 
-`--with-data` allein aktiviert den deterministischen Calculator. Alle
-tabellarischen Data-Tools benötigen `--with-os-read` oder `--with-os-write`.
+`--with-data` allein aktiviert alle Data-Tools für registrierte
+Session-Artefakte, ohne regulären Workspace-Zugriff. Nur für reguläre
+Workspace-Dateien ist `--with-os-read` oder `--with-os-write` nötig.
 Für neue Text-Datensätze ist `wrap_data(content)` der einzige Einstiegspunkt:
 Markdown, JSON, CSV, TSV und JSONL/NDJSON werden automatisch erkannt. Bereits
 vorhandene Datendateien lassen sich stattdessen direkt über `path` und bei
@@ -419,8 +420,8 @@ unterdrücken. Dazu liefert es in der MCP-`_meta` der **Toolantwort** beide Feld
 }
 ```
 
-Dies setzt vorhandenen Workspace-Lesezugriff (`--with-os-read` oder `--with-os-write`)
-voraus. Der Data-MCP ist dafür nicht erforderlich. Dann speichert
+Dies erfordert weder Workspace-Lesezugriff noch einen aktivierten Data-MCP.
+Dann speichert
 `cli-agent` das normalerweise modell-sichtbare MCP-Toolergebnis in einer
 **selbst benannten, workspace-relativen Datei** (`.json` bei strukturierten
 Ergebnissen, andernfalls `.txt`). An das LLM geht ausschließlich das vom MCP
@@ -429,14 +430,15 @@ Dateipfad. Ein etwaiges `workspace_path` des MCP-Servers wird dabei ersetzt;
 Dateinamen und Zielverzeichnisse können MCP-Server nicht vorgeben.
 
 Ist das Opt-in nicht exakt `true`, bleibt das bisherige Verhalten unverändert.
-Ist es exakt `true`, erhält das Modell auch bei fehlendem Workspacezugriff,
-nicht verfügbarer Ablage, ungültigen Metadaten oder gescheitertem Dateischreiben
+Ist es exakt `true`, erhält das Modell bei nicht verfügbarer Ablage,
+ungültigen Metadaten oder gescheitertem Dateischreiben
 nur eine feste Fehlermeldung **ohne den Rohdatensatz**. Eine Kompression durch
 ein LLM oder Registrierung der Rohdaten als Evidence findet dann ebenfalls nicht
 statt. Es gelten Größenlimits für Dateien und Metadaten.
 
 Die so erzeugten Dateien liegen in einem separaten, zufällig benannten Ordner
-`mcp-data-...` im Workspace. Sie bleiben **nach der Agentenantwort lesbar**
+`.cli-agent/mcp-data-...` im Workspace. Ohne OS-Zugriff können die Data-Tools
+nur auf registrierte Artefakte dieser Session zugreifen. Sie bleiben **nach der Agentenantwort lesbar**
 und werden erst **beim Beginn der nächsten regulären Benutzeranfrage** oder
 spätestens beim Session-Ende entfernt. `enable`-/`disable`-Kommandos sowie
 Frontend-Tool-Fortsetzungen starten keine neue Artefaktgeneration. Ein

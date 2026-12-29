@@ -3,6 +3,7 @@ from __future__ import annotations
 from cli_agent.data.data_core import *
 from cli_agent.data.data_readers import DataReadMixin
 from cli_agent.data.data_queries import DataQueryMixin
+from cli_agent.security.mcp_result_artifacts import RegisteredArtifactReader
 
 class DataOperations(DataReadMixin, DataQueryMixin):
     """Bounded, declarative operations for workspace-local tabular data.
@@ -12,8 +13,14 @@ class DataOperations(DataReadMixin, DataQueryMixin):
     pandas expressions, SQL, regexes, lambdas, or model-provided code.
     """
 
-    def __init__(self, workspace: Workspace | None) -> None:
+    def __init__(self, workspace: Workspace | None, *,
+                 artifact_reader: RegisteredArtifactReader | None = None) -> None:
         self.workspace = workspace
+        self.artifact_reader = artifact_reader
+
+    @property
+    def can_read_data(self) -> bool:
+        return self.workspace is not None or self.artifact_reader is not None
 
     @staticmethod
     def calculate(expression: str) -> str:

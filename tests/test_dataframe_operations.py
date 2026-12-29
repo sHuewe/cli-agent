@@ -1023,3 +1023,40 @@ def test_diff_accepts_unused_time_column_and_remains_row_based(frames, tmp_path)
         records_path="/measurements",
     )
     assert [row["change"] for row in result.structuredContent["rows"]] == [None, 30]
+
+
+def test_interval_statistics_use_qualifying_left_samples_and_actual_durations(frames, tmp_path):
+    _write_json(tmp_path, "irregular.json", [
+        {"t": "2026-06-24T00:00:00Z", "v": -2},
+        {"t": "2026-06-24T00:00:02Z", "v": -5},
+        {"t": "2026-06-24T00:00:08Z", "v": 20},  # exclusive endpoint: not part of the interval
+        {"t": "2026-06-24T00:00:09Z", "v": -8},
+        {"t": "2026-06-24T00:00:11Z", "v": None},  # null excludes preceding segment
+        {"t": "2026-06-24T00:00:12Z", "v": -1},
+        {"t": "2026-06-24T00:00:40Z", "v": -6},  # long gap excludes preceding segment
+        {"t": "2026-06-24T00:00:41Z", "v": -3},
+        {"t": "2026-06-24T00:00:43Z", "v": -100},  # final sample not extrapolated
+    ])
+    result = frames.analyze_intervals(
+        "irregular.json", time_column="t", value_column="v", condition="lt",
+        threshold=0, max_gap_seconds=10, records_path="/measurements",
+    )
+    first, second = result.structuredContent["rows"]
+    assert first["duration_seconds"] == 8
+    assert first["sample_count"] == 2
+    assert first["min_value"] == -5
+    assert first["max_value"] == -2
+    assert first["mean_value"] == -3.5
+    assert first["time_weighted_mean"] == -4.25
+    assert first["integral_value_seconds"] == -34
+    assert second["duration_seconds"] == 3
+    assert second["sample_count"] == 2
+    assert second["min_value"] == -6
+    assert second["max_value"] == -3
+    assert second["mean_value"] == -4.5
+    assert second["time_weighted_mean"] == -4
+    assert second["integral_value_seconds"] == -12
+    summary = result.meta[METADATA_FOR_LLM_KEY]["summary"]
+    assert summary["integral_time_unit"] == "seconds"
+    assert summary["value_column"] == "v"
+    assert summary["total_seconds"] == 11

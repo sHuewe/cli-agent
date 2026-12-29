@@ -202,7 +202,7 @@ async def test_metadata_only_results_never_reach_provider_as_raw_data(contract, 
 
     def verify(req):
         assert not contains(req, "SYNTHETIC_METADATA_ONLY_RAW_MARKER")
-        if access == "read" and failure is None:
+        if failure is None:
             assert contains(req, "SYNTHETIC_ALLOWED_SUMMARY")
         else:
             assert contains(req, "mcp_result_artifact_failed")

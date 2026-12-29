@@ -134,7 +134,7 @@ def test_read_mode_exposes_path_and_no_write_tools(monkeypatch) -> None:
     assert "path" in inspect.signature(server.tools["preview_data"]).parameters
     assert "path" in inspect.signature(server.tools["select_data"]).parameters
     assert "input_path" not in inspect.signature(server.tools["select_data"]).parameters
-    assert "workspace files" in server.instructions.lower()
+    assert "authorized workspace data files" in server.instructions.lower()
 
     assert server.tools["inspect_schema"](
         path="data.csv",
@@ -180,7 +180,7 @@ def test_write_mode_reuses_read_mode_tools_and_metadata(monkeypatch) -> None:
     assert set(server.tools) == BASE_TOOLS | {"inspect_json"}
     assert "path" in inspect.signature(server.tools["preview_data"]).parameters
     assert "wrap_data(content)" in server.instructions
-    assert "no normal tabular tool accepts inline data" in server.instructions
+    assert "no normal tabular tool accepts inline data" in server.instructions.lower()
     assert "limit" not in inspect.signature(server.tools["select_data"]).parameters
     assert "limit" not in inspect.signature(server.tools["aggregate_data"]).parameters
 

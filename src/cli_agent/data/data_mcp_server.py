@@ -96,12 +96,17 @@ def _serialize_filters(
 def _server_instructions(access: str) -> str:
     if access == "none":
         return (
-            "Only calculate is available without workspace read access. "
-            "Start cli-agent with --with-os-read --with-data for tabular tools."
+            "Only calculate is available without a managed artifact store or workspace access. "
+            "Start cli-agent with --with-data for session artifacts, or also --with-os-read for workspace files."
         )
-    return """\
-Use calculate for arithmetic. Tabular tools use workspace files;
-no normal tabular tool accepts inline data.
+    scope = (
+        "Tabular tools can read only registered session artifacts; regular workspace files are inaccessible."
+        if access == "artifacts" else
+        "Tabular tools can read registered session artifacts and authorized workspace data files."
+    )
+    return scope + """\
+
+Use calculate for arithmetic. No normal tabular tool accepts inline data.
 Use export_data(path, format) ONLY to deliver a finished dataset outside the
 agent, e.g. a downloadable CSV/JSON/Markdown file. It is an output-only step:
 exported rows are not returned to the LLM. NEVER use it for analysis,
@@ -111,7 +116,7 @@ artifacts via workspace_path and records_path. To deliver a dataset, finish
 analysis first, then export and publish the export's workspace_path with
 agent__publish_artifact.
 For new Markdown, JSON, CSV, TSV, JSONL or NDJSON text, call
-wrap_data(content) once. For existing files, pass their path directly.
+wrap_data(content) once. For existing authorized files, pass their path directly.
 The first wrap_data result supplies verified workspace_path and records_path
 ('/rows' for one table, '/tables/N/rows' for multiple tables).
 Always propagate both to the next operation. For unknown JSON records_path,
@@ -141,7 +146,7 @@ def create_data_toolset(
     artifact_handler: Callable[[CallToolResult], str] | None = None,
 ) -> DataFunctionToolset:
     """Native data operations; raw results require an explicit artifact sink."""
-    if access not in {"none", "read", "write"}:
+    if access not in {"none", "artifacts", "read", "write"}:
         raise ValueError(f"Unsupported Data MCP access mode: {access!r}")
     instructions = _server_instructions(access)
     if access != "none" and artifact_handler is None:
@@ -174,8 +179,7 @@ def create_data_toolset(
         return operations.calculate(expression)
 
     if access == "none":
-        # Artifact handoff requires OS read access. Do not expose unusable
-        # path-only tools or legacy inline alternatives in this mode.
+        # The standalone calculator contract has no managed artifact reader.
         return tools
 
     from cli_agent.data.data_result_metadata import (
@@ -416,8 +420,8 @@ def create_data_toolset(
         except (ValueError, TypeError, OverflowError) as exc:
             raise DataOperationError(str(exc)) from exc
 
-    if access in {"read", "write"}:
-        if getattr(operations, "workspace", None) is not None:
+    if access in {"artifacts", "read", "write"}:
+        if getattr(operations, "can_read_data", False):
             from cli_agent.data.dataframe_operations import DataFrameOperations
 
             frames = DataFrameOperations(operations)
@@ -558,7 +562,12 @@ def create_data_toolset(
                 extrapolation follows the final sample. Segments with null
                 endpoints or gaps longer than max_gap_seconds are excluded.
                 Metadata contains total/longest duration and interval count;
-                full [start_time,end_time) intervals are session artifacts.
+                each [start_time,end_time) artifact row includes the number
+                of contributing samples, minimum, maximum, arithmetic mean,
+                time-weighted mean and integral (input-value-units * seconds).
+                Statistics use only qualifying left samples and their valid
+                segment durations, without the exclusive right endpoint.
+                No measurement-specific interpretation or unit conversion.
                 """
                 return frames.analyze_intervals(
                     path, time_column=time_column, value_column=value_column,
@@ -661,9 +670,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--access",
-        choices=("none", "read", "write"),
+        choices=("none", "artifacts", "read", "write"),
         required=True,
-        help="Workspace access for file-based data tools; without it only calculate is available.",
+        help="Data input access: calculator only, managed artifacts only, or workspace and artifacts.",
     )
     parser.add_argument(
         "--protected-path",
@@ -684,6 +693,12 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=None,
         help="Private MCP path policy manifest (built-in servers only).",
+    )
+    parser.add_argument(
+        "--artifact-registry-file",
+        type=Path,
+        default=None,
+        help="Private host-managed registry of session artifacts (managed Data worker only).",
     )
     return parser.parse_args()
 
@@ -720,28 +735,45 @@ def main() -> None:
             *policy_paths["protected_paths"],
         )
         workspace = None
-        if args.access != "none":
+        registry_file = getattr(args, "artifact_registry_file", None)
+        artifact_reader = None
+        if args.access == "artifacts" and registry_file is None:
+            raise DataOperationError("Artifact-only access requires the managed artifact registry.")
+        if args.access in {"read", "write", "artifacts"}:
             mcp_config = McpServerConfig(
                 name="data",
                 config={"allow_write_files": args.access == "write"},
             )
-            workspace = Workspace.from_directory(
-                project_directory,
-                mcp_config,
-                protected_paths=(
-                    effective_config_file,
-                    *user_protected_paths,
-                ),
-                mutation_protected_paths=(
+            options = {
+                "protected_paths": (effective_config_file, *user_protected_paths),
+                "mutation_protected_paths": (
                     *getattr(args, "mutation_protected_path", ()),
                     *policy_paths["mutation_protected_paths"],
                 ),
-                **({"allowed_paths": tuple(
-                    AllowedPath(Path(entry["path"]), entry["access"])
-                    for entry in policy_paths["allowed_paths"]
-                )} if policy_paths["allowed_paths"] else {}),
+            }
+            grants = tuple(
+                AllowedPath(Path(entry["path"]), entry["access"])
+                for entry in policy_paths["allowed_paths"]
             )
-        operations = DataOperations(workspace)
+            if registry_file is not None:
+                from cli_agent.security.mcp_result_artifacts import RegisteredArtifactReader
+                # The ordinary workspace must not inherit the internal grant.
+                # Only the registered-byte reader may use it.
+                artifact_workspace = Workspace.from_directory(
+                    project_directory,
+                    McpServerConfig(name="data", config={"allow_write_files": False}),
+                    allowed_paths=grants,
+                    **options,
+                )
+                artifact_reader = RegisteredArtifactReader(artifact_workspace, registry_file)
+            if args.access in {"read", "write"}:
+                workspace = Workspace.from_directory(
+                    project_directory, mcp_config,
+                    **options,
+                    **({"allowed_paths": grants} if grants and registry_file is None else {}),
+                )
+        operations = (DataOperations(workspace, artifact_reader=artifact_reader)
+                      if artifact_reader is not None else DataOperations(workspace))
     except (WorkspaceError, DataOperationError) as exc:
         logger.exception("Data MCP server initialization failed")
         raise SystemExit(str(exc)) from exc
