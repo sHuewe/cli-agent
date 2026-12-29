@@ -43,6 +43,7 @@ def test_json_file_and_pointer_work_with_existing_tools(tmp_path):
         "readings.json", records_path="/measurements", sample_rows=1,
     ))
     assert sample["sample"] == [{"t": "2026-06-24T07:00:00", "w": -450}]
+    assert json.loads(operations.inspect_data("readings.json", sample_rows=1)) == sample
     assert "w" in operations.select_data("readings.json", records_path="/measurements")
     assert json.loads(operations.inspect_schema(
         "readings.json", records_path="/measurements",
@@ -60,6 +61,7 @@ def test_json_pointer_escaping_and_file_access_boundary(tmp_path):
     ops = _base(tmp_path)
     assert json.loads(ops.inspect_json("nested.json"))["record_sets"][0]["records_path"] == "/a~1b/x~0y"
     assert ops._read_records("nested.json", records_path="/a~1b/x~0y")[1] == [{"value": 10}]
+    assert ops._read_records("nested.json")[1] == [{"value": 10}]
     (tmp_path / "table.csv").write_text("value\n10\n", encoding="utf-8")
     with pytest.raises(DataOperationError, match="only for JSON"):
         ops.inspect_data("table.csv", records_path="/rows")
@@ -91,12 +93,13 @@ def test_inspect_json_reports_incomplete_when_traversal_is_truncated(tmp_path):
 
 def test_inspect_json_reports_complete_for_fully_examined_documents(tmp_path):
     (tmp_path / "complete.json").write_text(json.dumps({
-        "metadata": {"source": "sensor"},
+        "metadata": {"source": "sensor", "labels": [f"label{i}" for i in range(25)]},
         "measurements": [{"value": 1}, {"value": 2}],
     }), encoding="utf-8")
     result = json.loads(_base(tmp_path).inspect_json("complete.json"))
     assert result["complete"] is True
     assert result["record_sets"][0]["records_path"] == "/measurements"
+    assert _base(tmp_path)._read_records("complete.json")[1] == [{"value": 1}, {"value": 2}]
 
 
 def test_inline_json_pointer_and_root_json_array(tmp_path):
@@ -105,6 +108,45 @@ def test_inline_json_pointer_and_root_json_array(tmp_path):
     assert ops._read_records(data='{"rows":[{"x":2}]}', data_format="json", records_path="/rows")[1] == [{"x": 2}]
     with pytest.raises(DataOperationError):
         ops._read_records(data='{}', data_format="csv", records_path="/rows")
+
+
+@pytest.mark.parametrize("document", [
+    {"points": [{"value": 1}], "other": [{"value": 2}]},
+    {"points": [{"value": 1}], "other": {"columns": ["value"], "rows": []}},
+])
+def test_implicit_json_selection_rejects_multiple_tables(tmp_path, document):
+    (tmp_path / "ambiguous.json").write_text(json.dumps(document), encoding="utf-8")
+    ops = _base(tmp_path)
+    with pytest.raises(DataOperationError, match="Multiple JSON record arrays.*records_path"):
+        ops._read_records("ambiguous.json")
+    assert ops._read_records("ambiguous.json", records_path="/points") == (["value"], [{"value": 1}])
+    discovery = json.loads(ops.inspect_json("ambiguous.json"))
+    assert discovery["complete"] is True
+    assert len(discovery["record_sets"]) == 2
+
+
+def test_implicit_json_selection_requires_complete_discovery(tmp_path):
+    document = {"points": [{"value": 1}], **{f"field{i}": i for i in range(99)}, "hidden": [{"value": 2}]}
+    (tmp_path / "incomplete.json").write_text(json.dumps(document), encoding="utf-8")
+    ops = _base(tmp_path)
+    discovery = json.loads(ops.inspect_json("incomplete.json"))
+    assert discovery["complete"] is False
+    assert [table["records_path"] for table in discovery["record_sets"]] == ["/points"]
+    with pytest.raises(DataOperationError, match="discovery is incomplete.*records_path"):
+        ops._read_records("incomplete.json")
+    assert ops._read_records("incomplete.json", records_path="/hidden")[1] == [{"value": 2}]
+
+
+def test_implicit_json_selection_handles_wrappers_but_never_overrides_explicit_pointer():
+    ops = DataOperations(None)
+    data = '[{"wrapper":{"points":[{"value":1}],"metadata":[]}}]'
+    assert ops._read_records(data=data, data_format="json") == (["value"], [{"value": 1}])
+    for pointer in ("", "/0/wrapper", "/missing"):
+        with pytest.raises(DataOperationError):
+            ops._read_records(data=data, data_format="json", records_path=pointer)
+    with pytest.raises(DataOperationError, match="No recognizable JSON record array"):
+        ops._read_records(data='{"empty":[],"metadata":{"value":1}}', data_format="json")
+    assert ops._read_records(data='[{"value":1}]', data_format="json", records_path="") == (["value"], [{"value": 1}])
 
 
 @pytest.fixture
@@ -812,6 +854,11 @@ def test_empty_join_artifact_preserves_schema_for_followup_tools(frames, tmp_pat
         columns, rows = frames.base._read_records(path, records_path=records_path)
         assert columns == ["timestamp", "L1", "L2"]
         assert rows == []
+        assert frames.base._read_records(path) == (columns, rows)
+        discovery = json.loads(frames.base.inspect_json(path))
+        assert discovery["record_sets"] == [{
+            "records_path": records_path, "row_count": 0, "columns": columns, "columns_complete": True,
+        }]
         schema = json.loads(frames.base.inspect_schema(path, records_path=records_path))
         assert [column["name"] for column in schema["columns"]] == columns
         assert schema["row_count"] == 0

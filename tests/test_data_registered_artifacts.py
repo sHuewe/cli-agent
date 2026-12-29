@@ -19,7 +19,7 @@ def test_registered_data_only_reads_exact_current_session_bytes(tmp_path):
     own = McpResultArtifacts(workspace, ())
     other = McpResultArtifacts(workspace, ())
     registry = tmp_path / "registry.json"
-    good = own.save('{"rows":[{"t":"2026-01-01T00:00:00Z","v":1},{"t":"2026-01-01T00:00:02Z","v":3}]}', structured=True)
+    good = own.save('{"points":[{"t":"2026-01-01T00:00:00Z","v":1},{"t":"2026-01-01T00:00:02Z","v":3}]}', structured=True)
     foreign = other.save('{"rows":[{"v":99}]}', structured=True)
     (workspace / "normal.json").write_text('[{"v":42}]', encoding="utf-8")
     (workspace / ".cli-agent" / "project.toml").write_text("private", encoding="utf-8")
@@ -32,12 +32,13 @@ def test_registered_data_only_reads_exact_current_session_bytes(tmp_path):
     )
     reader = RegisteredArtifactReader(protected, registry)
     operations = DataOperations(None, artifact_reader=reader)
-    assert operations._read_records(good, records_path="/rows")[1][0]["v"] == 1
-    assert "/rows" in operations.inspect_json(good)
+    assert operations._read_records(good, records_path="/points")[1][0]["v"] == 1
+    assert operations._read_records(good) == operations._read_records(good, records_path="/points")
+    assert "/points" in operations.inspect_json(good)
     frames = DataFrameOperations(operations)
     result = frames.analyze_intervals(
         good, time_column="t", value_column="v", condition="gte",
-        threshold=1, max_gap_seconds=3, records_path="/rows",
+        threshold=1, max_gap_seconds=3,
     )
     assert result.structuredContent["rows"][0]["integral_value_seconds"] == 2
     exposed = json.loads(own.metadata_result(result, json.dumps(result.structuredContent)))
@@ -63,7 +64,7 @@ def test_registered_data_only_reads_exact_current_session_bytes(tmp_path):
     path = workspace / good
     path.write_text(path.read_text().replace('"v":1', '"v":9'), encoding="utf-8")
     with pytest.raises(DataOperationError):
-        operations._read_records(good, records_path="/rows")
+        operations._read_records(good, records_path="/points")
     with pytest.raises(DataOperationError):
         operations.inspect_json(good)
     own.cleanup()
