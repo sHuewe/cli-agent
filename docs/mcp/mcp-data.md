@@ -54,6 +54,9 @@ columns and thresholds). A derived finding should cite the Data result
 that directly supports it; the Evidence validator automatically receives
 that result plus the recorded input-source chain. This allows it to
 check the meaning of measurements and transformations, not just numbers.
+Once the finding is accepted, the model-facing tool traffic of its known
+source chain is compacted; authorized artifact paths remain available in
+the evidence state for subsequent Data operations.
 
 Only backend-registered artifact paths and the trusted built-in Data
 route participate, not provenance supplied by an LLM or an external MCP

@@ -224,7 +224,8 @@ class EvidenceStore:
 
 
     def compact_sources(self, sources: list[dict]) -> None:
-        self.compacted.update(source["call_id"] for source in sources
+        """Compact only tool results in the retained, trusted source chain."""
+        self.compacted.update(source["call_id"] for source in self.lineage_sources(sources)
                               if source.get("source_kind", "tool") == "tool")
 
 

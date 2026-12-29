@@ -104,8 +104,22 @@ async def test_data_artifact_pipeline_without_os_access(contract):
         assert not any('"v":2' in s["content"] for s in sources)
         return json.dumps({"status": "supported", "reason": "source lineage verified"})
 
+    def reuse_ancestor(req):
+        assert contains(req, "supported")
+        calls_in_context = [c["function"]["name"] for m in req["messages"] for c in m.get("tool_calls") or []]
+        assert "data__wrap_data" not in calls_in_context
+        assert "data__analyze_intervals" not in calls_in_context
+        assert "data__export_data" in calls_in_context
+        state_message = next(m["content"] for m in req["messages"]
+                             if "[cli-agent evidence state:" in str(m.get("content", "")))
+        state = json.loads(state_message.split("\n", 1)[1])
+        assert state["source_artifacts"][source_refs[0]]["workspace_path"] == artifact_refs[0]
+        return calls(call("data__preview_data", {"path": state["source_artifacts"][source_refs[0]]["workspace_path"],
+                                                "records_path": "/rows"}))
+
     def publish(req):
         assert contains(req, "supported")
+        assert "data__preview_data" in [c["function"]["name"] for m in req["messages"] for c in m.get("tool_calls") or []]
         return calls(call("agent__publish_artifact", {
             "path": artifact_refs[-1], "filename": "intervals.csv",
         }))
@@ -121,7 +135,7 @@ async def test_data_artifact_pipeline_without_os_access(contract):
         assert not contains(req, "7654")
         return "done"
 
-    contract.provider.script(start, analyze, export, evidence, validate, publish, deny_workspace, deny_foreign, verify)
+    contract.provider.script(start, analyze, export, evidence, validate, reuse_ancestor, publish, deny_workspace, deny_foreign, verify)
     try:
         async with contract.builder(with_data=True).build() as agent:
             result = await agent.ask("Analyze and export the dataset")
@@ -129,7 +143,8 @@ async def test_data_artifact_pipeline_without_os_access(contract):
             assert len(artifact_refs) == 3
             assert "integral_value_seconds" in (contract.workspace / artifact_refs[-1]).read_text()
             assert any(t.name == "agent__publish_artifact" and t.status == "success" for t in result.tool_calls)
-            rejected = [t for t in result.tool_calls if t.name == "data__preview_data"]
+            rejected = [t for t in result.tool_calls if t.name == "data__preview_data" and t.status == "error"]
+            assert any(t.name == "data__preview_data" and t.status == "success" for t in result.tool_calls)
             assert len(rejected) == 2 and all(t.status == "error" for t in rejected)
         assert all(not (contract.workspace / ref).exists() for ref in artifact_refs)
         assert (contract.workspace / foreign_path).is_file()

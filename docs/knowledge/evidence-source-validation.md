@@ -23,8 +23,9 @@ after that, new identities cannot be registered, while existing aliases
 remain valid whenever the corresponding source is available.
 
 Use the same `source_refs` field for mixed sources. Do not save raw context
-facts redundantly. Context sources are never compacted; tool results may be
-compacted only after a successful evidence operation. Resource-mode skill
+facts redundantly. Context sources are never compacted; tool results and
+their registered lineage ancestors may be compacted only after a successful
+evidence operation. The original snapshots remain available within their limits. Resource-mode skill
 files become S references when read via a tool; metadata-only catalogs are
 not source content. Existing trust levels and skill permissions are unchanged.
 
@@ -38,7 +39,7 @@ evidence_validation_enabled = true
 The Python SDK also accepts `evidence_validation_enabled=True`. The current
 run's configured model performs one independent, tool-free validation call.
 It receives the exact proposed finding, the available snapshots of cited
-sources, and the complete SKILL.md of all skills active in that run. It does
+sources and their registered transitive lineage, and the complete SKILL.md of all skills active in that run. It does
 not receive the plan, conversation history or tool access. It returns
 supported, contradicted or insufficient_sources. Rejection, missing source
 snapshots, an oversized request or provider/schema failure leaves the prior
@@ -65,7 +66,8 @@ Snapshots are bounded (16 MiB per registry, 2 MiB per validation request).
 Oversized or unavailable snapshots are never silently truncated for
 validation. Metadata-only tool results stay metadata-only; reading a
 registered data artifact is a separate authorized operation. Explicit saved
-sessions retain only snapshots cited by stored evidence and are still
+sessions retain only snapshots cited by stored evidence or needed for its
+registered source lineage and are still
 subject to the existing session size limit. Old saved sessions without
 snapshots remain readable; revalidation may require retrieving the source.
 

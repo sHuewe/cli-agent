@@ -1,4 +1,6 @@
 """Source lineage is backend metadata, not a model-selected evidence field."""
+import asyncio
+import copy
 import json
 from types import SimpleNamespace
 
@@ -10,6 +12,7 @@ from cli_agent.evidence.core import EvidenceInputError
 from cli_agent.evidence.validation import build_validation_payload
 from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.state.sub_run_evidence import prepare_delegated_evidence, promote_delegated_evidence
+from evidence_test_support import invoke_evidence
 
 
 def add_finding(state, ref, evidence_id="finding"):
@@ -39,6 +42,7 @@ def test_generic_lineage_deduplicates_transitive_sources_and_keeps_direct_citati
     assert sources[2]["lineage_ancestor"] is True
     assert "temperature" in payload and "°C" in payload
     assert state.model_snapshot()["evidences"][0]["source_refs"] == [mean]
+    assert state.compacted == {"root", "select", "mean"}
     assert state.get_source_snapshot(mean)["operation_parameters"] == {"column": "temperature"}
 
 
@@ -81,6 +85,7 @@ def test_cited_context_ancestor_survives_task_reset_and_eviction(monkeypatch):
     state.register_context("sdk", "other", "new")
     assert [s["source_ref"] for s in build_validation_payload(state, record)[2]] == [derived, root]
     assert "unused" not in state.tool_results
+    assert "result" not in state.compacted  # task reset does not compact history
 
 
 def artifact(state, call_id, path):
@@ -132,13 +137,27 @@ def test_delegation_transfers_lineage_snapshots_without_granting_ancestor_artifa
     assert "input" in local.source_payloads and "unrelated" not in local.source_payloads
     assert path not in delegated.artifact_refs
     assert unrelated not in delegated.context["source_artifacts"]
+    assert root in parent.model_snapshot()["source_artifacts"]
+    assert root not in delegated.context["source_artifacts"]
+    assert root not in local.model_snapshot().get("source_artifacts", {})
     assert [s["source_ref"] for s in build_validation_payload(local, local.evidences["finding"])[2]] == [derived, root]
-    child = local.register_result("child", tool_name="calculate", content="21", parent_source_refs=[derived])
+    child_path = ".cli-agent/mcp-data-session/child.json"
+    intermediate = local.register_result("intermediate", tool_name="select",
+                                         content="21", parent_source_refs=[derived],
+                                         artifact_metadata={"workspace_path": child_path})
+    # The actual dispatcher adds the new output to the same mutable scope.
+    delegated.artifact_refs.add(child_path)
+    child = local.register_result("child", tool_name="calculate", content="21", parent_source_refs=[intermediate])
     add_finding(local, child, "child-finding")
+    assert local.compacted == {"input", "mean", "intermediate", "child"}
+    assert local.model_snapshot()["source_artifacts"] == {intermediate: {"workspace_path": child_path}}
     result = {"status": "completed", "evidence_ids": ["child-finding"]}
     promote_delegated_evidence(parent, local, "run-1", result)
     assert [s["source_ref"] for s in build_validation_payload(parent, parent.evidences["child-finding"])[2]] == [
-        child, derived, root]
+        child, intermediate, derived, root]
+    assert parent.compacted == {"input", "mean", "intermediate", "child"}
+    assert parent.model_snapshot()["source_artifacts"] == {
+        root: {"workspace_path": path}, intermediate: {"workspace_path": child_path}}
 
 
 
@@ -150,3 +169,71 @@ def test_validation_lineage_limit_does_not_silently_truncate():
     record = add_finding(state, ref)
     with pytest.raises(EvidenceInputError, match="validation source limit"):
         build_validation_payload(state, record)
+
+
+
+def test_transitive_compaction_preserves_snapshots_context_and_unrelated_results():
+    state = ProductEvidenceSession()
+    context = state.register_context("sdk", "sensor", {"unit": "°C"})
+    root = state.register_result("read", tool_name="sensor", content="sensor output",
+                                 parent_source_refs=[context],
+                                 artifact_metadata={"workspace_path": ".cli-agent/data/root.json", "records_path": "/rows"})
+    unused = state.register_result("unused", tool_name="other", content="unrelated")
+    mean = state.register_result("mean", tool_name="mean", content="mean output",
+                                 parent_source_refs=[root])
+    original = [
+        {"role": "user", "content": "Calculate mean temperature"},
+        *[message for key, name, content in (
+            ("read", "sensor", "sensor output"), ("unused", "other", "unrelated"),
+            ("mean", "mean", "mean output")) for message in (
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": key, "type": "function", "function": {"name": name, "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": key, "content": content})],
+    ]
+    snapshots = copy.deepcopy(state.source_payloads)
+    canonical = copy.deepcopy(original)
+    add_finding(state, mean)
+    assert state.compacted == {"read", "mean"}
+    assert state.source_payloads == snapshots
+    projection = state.project(original)
+    assert original == canonical
+    assert [m["tool_call_id"] for m in projection if m["role"] == "tool"] == ["unused"]
+    assert state.model_snapshot()["source_artifacts"] == {
+        root: {"workspace_path": ".cli-agent/data/root.json", "records_path": "/rows"}}
+    assert [s["source_ref"] for s in build_validation_payload(state, state.evidences["finding"])[2]] == [
+        mean, root, context]
+    assert unused not in state.model_snapshot()["source_artifacts"]
+
+
+@pytest.mark.parametrize("status", ["supported", "contradicted"])
+def test_transitive_compaction_only_committed_after_acceptance(status):
+    state = ProductEvidenceSession()
+    root = state.register_result("read", tool_name="sensor", content="temperature")
+    mean = state.register_result("mean", tool_name="mean", content="21", parent_source_refs=[root])
+
+    class Validator:
+        async def chat(self, *, messages, tools):
+            # The preview must not modify live compaction while validating.
+            assert not state.compacted
+            return {"content": json.dumps({"status": status, "reason": "checked source"})}
+
+    agent = SimpleNamespace(_evidence_validation_enabled=True, model_client=Validator())
+    args = {"id": "finding", "type": "calculation", "statement": "Mean: 21 °C", "source_refs": [mean]}
+    result = asyncio.run(invoke_evidence(agent, state, "add_evidence", args))
+    assert result["validation_status"] == status
+    assert state.compacted == ({"read", "mean"} if status == "supported" else set())
+
+
+def test_user_edit_releases_ancestors_except_those_of_unchanged_findings():
+    state = ProductEvidenceSession()
+    root = state.register_result("read", tool_name="sensor", content="input")
+    intermediate = state.register_result("select", tool_name="select", content="selected", parent_source_refs=[root])
+    mean = state.register_result("mean", tool_name="mean", content="21", parent_source_refs=[intermediate])
+    alternative = state.register_result("other", tool_name="other", content="22", parent_source_refs=[root])
+    add_finding(state, mean)
+    add_finding(state, alternative, "other")
+    before = copy.deepcopy(state.evidences)
+    state.set_user_evidence({"id": "finding", "type": "calculation",
+                             "statement": "User correction", "source_refs": []}, create=False)
+    state.release_changed_evidence_sources(before)
+    assert state.compacted == {"read", "other"}

@@ -50,6 +50,7 @@ def prepare_delegated_evidence(parent: ProductEvidenceSession, ids: list[str]) -
             artifact_refs.add(entry["workspace_path"])
         artifact_refs.update(item["artifact"] for item in entry.get("artifacts", []))
     local = ProductEvidenceSession()
+    local._lineage_artifact_scope = artifact_refs
     # Share only the session-wide identity-to-alias allocator, never source
     # contents or visibility. Even an unsuccessful child reserves its aliases;
     # neither parent nor subsequent children can assign them to other sources.
@@ -128,13 +129,17 @@ def promote_delegated_evidence(parent: ProductEvidenceSession, local: ProductEvi
         additions[promoted_id] = entry
         promoted_ids.append(promoted_id)
     candidate = {**parent.evidences, **additions}
-    parent._check_budget(candidate)
+    # Check the final projection (including imported ancestor pointers) before
+    # mutating the coordinator. Keep the existing registry collision policy.
+    preview = copy.copy(parent)
+    preview.tool_results = {**local.tool_results, **parent.tool_results}
+    preview._check_budget(candidate)
     parent.evidences = candidate
-    for entry in additions.values():
-        parent.compact_sources(entry["tool_calls"])
     for call_id, source in local.tool_results.items():
         if call_id not in parent.tool_results:
             parent.tool_results[call_id] = copy.deepcopy(source)
+    for entry in additions.values():
+        parent.compact_sources(entry["tool_calls"])
     for call_id in local.cited_source_calls(additions):
         parent._remember_source_payload(call_id, local.source_payloads.get(call_id))
     parent._next_source_number = max(parent._next_source_number, local._next_source_number)

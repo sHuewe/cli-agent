@@ -71,7 +71,8 @@ or knowledge repositories.
 - The capability contributes the three tools `agent__add_evidence`,
   `agent__update_evidence`, and `agent__remove_evidence`. No `plan_step_id`
   or plan tool is present. It displays the latest state before model requests.
-- After storing a finding, cited tool return contents are replaced in the
+- After storing an accepted finding, cited tool returns and their registered
+  transitive ancestor tool returns are compacted in the
   model-facing projection by short reference placeholders. Native call/
   return pairing and canonical `result.all_messages()` remain intact.
   Explicit source snapshots survive projection within the registry budget.
@@ -118,6 +119,11 @@ existing snapshot and validation size limits. Unknown inputs must not
 be invented; an incomplete chain cannot establish an unsupported premise.
 
 `get_source_snapshot(ref)` also exposes the optional lineage fields.
+In cli-agent, live, already-authorized artifact pointers of compacted
+ancestors remain visible in the product evidence state; delegating a
+finding does not grant access to ancestor artifacts. Original snapshots
+and direct citations are unchanged by compaction.
+
 The capability does not resolve artifact paths, read files, infer tool
 semantics, or grant access to ancestor artifacts. The host is responsible
 for registering verified relationships and authorizing the corresponding
