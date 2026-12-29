@@ -258,12 +258,6 @@ def data_mcp_server_config(
 ) -> McpServerConfig:
     if access not in {"none", "read", "write"}:
         raise ValueError(f"Unsupported Data MCP access mode: {access!r}")
-    if access == "none":
-        # Only the bounded pure calculator is eligible for direct execution.
-        return McpServerConfig(
-            name=DATA_MCP_SERVER_NAME, transport="native", built_in=True,
-            config={"allow_write_files": False},
-        )
     return McpServerConfig(
         name=DATA_MCP_SERVER_NAME,
         transport="stdio",
@@ -276,7 +270,7 @@ def data_mcp_server_config(
             "--config-file",
             "{config_file}",
             "--access",
-            access,
+            "artifacts" if access == "none" else access,
         ),
         literal_args=(
             tuple(
@@ -328,11 +322,7 @@ def apply_data_override(
                 if access == "write"
                 else ()
             ),
-            excluded_paths=(
-                excluded_paths
-                if access in {"read", "write"}
-                else ()
-            ),
+            excluded_paths=excluded_paths,
         ),
     )
     return replace(config, mcp_servers=servers)

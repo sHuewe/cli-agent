@@ -142,10 +142,11 @@ loader**, not by OS or Data MCP file tools. Files directly inside
 `.cli-agent/` remain inaccessible through built-in workspace tools, including
 when an `allowed_paths` grant happens to cover a parent folder.
 
-This does **not** block existing explicitly permitted subdirectories such
-as `.cli-agent/mcp-data-123/`. Data MCP checkpoints and artifacts in those
-subdirectories remain readable and writable according to their existing
-`allowed_paths` grants. No blanket exclusion of `.cli-agent` is added.
+The host may create its own session artifact subdirectory (e.g.
+`.cli-agent/mcp-data-123/`). Managed Data tools can read only exact
+host-registered artifacts there, even without OS access. This exception is
+not a general read/write grant for `.cli-agent` or other session directories.
+Explicit path exclusions still take precedence.
 
 External MCP servers operate under their own capabilities and are not made
 private by the built-in file-access rules. Use trusted projects and controlled

@@ -586,9 +586,9 @@ einen Flow-Schritt hineintragen.
 Mit `with_data = true` aktiviert ein Flow-Schritt zusätzlich den eingebauten
 Data-MCP, analog zu `cli-agent --with-data`. Ohne Angabe ist Data-MCP
 deaktiviert. Der Data-MCP übernimmt die Dateirechte des Schritts aus
-`workspace_access`: bei `none` ist nur `calculate` verfügbar, bei `read`
-dürfen Workspace-Datendateien gelesen und automatische Session-Artefakte
-weiterverarbeitet werden. `write` erweitert lediglich die Rechte des OS-MCP;
+`workspace_access`: bei `none` sind alle Data-Tools für registrierte
+Session-Artefakte verfügbar, bei `read` dürfen zusätzlich reguläre
+Workspace-Datendateien gelesen werden. `write` erweitert lediglich die Rechte des OS-MCP;
 der Data-MCP bietet keine mutierenden Datei-Tools an. Die Option ist statisch in
 der Flow-Datei festgelegt und kann nicht aus LLM-Output parametrisiert werden.
 

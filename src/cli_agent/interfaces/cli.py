@@ -168,9 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-data",
         action="store_true",
         help=(
-            "Enable the built-in Data MCP server. Its workspace file access "
-            "follows --with-os-read/--with-os-write; without OS access only "
-            "calculate is available."
+            "Enable the built-in Data MCP server for session artifacts. "
+            "Regular workspace file access requires --with-os-read/--with-os-write."
         ),
     )
     parser.add_argument(

@@ -11,14 +11,11 @@ docstrings; it is not an independent tool implementation.
   The product broker reserves the complete provider batch and checks original
   arguments, routes, grants, applicable approvals, budgets and audit events
   before execution. Native tool registration is not permission.
-- With `--with-data` and no workspace grant, only the bounded pure arithmetic
-  calculator is registered. It executes directly through its native
-  `FunctionToolset`, without a subprocess, workspace, credentials, model call
-  or raw-data handler. Expressions have bounded length, AST complexity,
-  arithmetic precision and magnitude; the function cannot access files or run
-  arbitrary code. This internal execution profile cannot be selected by
-  external MCP configuration or by the model.
-- With workspace access, the Data, OS and OKF workers retain guarded stdio
+- With `--with-data` and no workspace grant, the guarded Data worker offers
+  all tabular tools but reads only host-registered session artifacts. The
+  separate standalone calculator-only native toolset remains usable without
+  a worker or artifact store.
+- Data, OS and OKF workers retain guarded stdio
   subprocess execution. Native `MCPToolset` now owns connection lifecycle
   and discovery for these workers as well as external MCP servers. The
   product invokes the discovered MCP tool by its exact raw route, preserving

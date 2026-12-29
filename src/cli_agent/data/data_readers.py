@@ -234,6 +234,36 @@ class DataReadMixin:
             raise DataOperationError("JSON contains too many tables (maximum 20).")
         return found
 
+    def _registered_artifact_text(self, path: str) -> str | None:
+        if self.artifact_reader is None:
+            return None
+        from cli_agent.security.mcp_result_artifacts import ArtifactError
+        try:
+            raw = self.artifact_reader.read(path)
+            if raw is None:
+                return None
+            if len(raw) > MAX_DATA_FILE_BYTES:
+                raise DataOperationError("Data artifact exceeds the file size limit.")
+            return raw.decode("utf-8")
+        except (ArtifactError, UnicodeError) as exc:
+            raise DataOperationError("Session artifact is unavailable or invalid.") from exc
+
+    def _read_text_records(self, data: str, data_format: str, *, table_index: int,
+                           records_path: str | None) -> tuple[list[str], list[Record]]:
+        if data_format == "markdown":
+            if records_path is not None:
+                raise DataOperationError("records_path is allowed only for JSON.")
+            return self._read_markdown_text(data, table_index=table_index)
+        if table_index != 0:
+            raise DataOperationError("table_index is allowed only for Markdown data.")
+        if data_format == "json":
+            return self._read_json_array(data, records_path=records_path)
+        if records_path is not None:
+            raise DataOperationError("records_path is allowed only for JSON.")
+        if data_format in {"csv", "tsv"}:
+            return self._read_delimited_text(data, delimiter="," if data_format == "csv" else "\t")
+        return self._read_json_lines_text(data)
+
     def _read_records(
         self,
         path: str | None = None,
@@ -267,38 +297,25 @@ class DataReadMixin:
                     "Unsupported inline data format. Allowed formats: "
                     "csv, tsv, json, jsonl, ndjson and markdown."
                 )
-            if normalized_format == "markdown":
-                if records_path is not None:
-                    raise DataOperationError("records_path is allowed only for JSON.")
-                return self._read_markdown_text(
-                    data,
-                    table_index=table_index,
-                )
-            if table_index != 0:
-                raise DataOperationError(
-                    "table_index is allowed only for Markdown data."
-                )
-            if normalized_format in {"csv", "tsv"}:
-                if records_path is not None:
-                    raise DataOperationError("records_path is allowed only for JSON.")
-                return self._read_delimited_text(
-                    data,
-                    delimiter="," if normalized_format == "csv" else "\t",
-                )
-            if normalized_format == "json":
-                return self._read_json_array(data, records_path=records_path)
-            if records_path is not None:
-                raise DataOperationError("records_path is allowed only for JSON.")
-            return self._read_json_lines_text(data)
+            return self._read_text_records(
+                data, normalized_format, table_index=table_index, records_path=records_path,
+            )
 
         if data_format is not None:
             raise DataOperationError(
                 "data_format may only be used together with data."
             )
+        artifact = self._registered_artifact_text(path)
+        if artifact is not None:
+            suffix = self._validate_suffix(Path(path))
+            fmt = "markdown" if suffix in {".md", ".markdown"} else suffix[1:]
+            return self._read_text_records(
+                artifact, fmt, table_index=table_index, records_path=records_path,
+            )
         if self.workspace is None:
             raise DataOperationError(
-                "File access is not enabled for Data MCP. "
-                "Use inline data or start cli-agent with "
+                "File access denied: only registered session artifacts may be read without workspace access. "
+                "For regular workspace files start cli-agent with "
                 "--with-os-read or --with-os-write."
             )
 
@@ -560,15 +577,21 @@ class DataReadMixin:
 
     def inspect_json(self, path: str) -> str:
         """Discover JSON record arrays without returning their values."""
-        if self.workspace is None:
-            raise DataOperationError("File access is not enabled.")
-        file_path = self.workspace.resolve_readable_file(path, direct=True)
-        if file_path.suffix.casefold() != ".json":
-            raise DataOperationError("inspect_json requires a .json file.")
-        if file_path.stat().st_size > MAX_DATA_FILE_BYTES:
-            raise DataOperationError("JSON file exceeds the size limit.")
+        artifact = self._registered_artifact_text(path)
+        if artifact is not None:
+            if Path(path).suffix.casefold() != ".json":
+                raise DataOperationError("inspect_json requires a .json file.")
+        else:
+            if self.workspace is None:
+                raise DataOperationError("File access denied: only registered session artifacts may be read without workspace access.")
+            file_path = self.workspace.resolve_readable_file(path, direct=True)
+            if file_path.suffix.casefold() != ".json":
+                raise DataOperationError("inspect_json requires a .json file.")
+            if file_path.stat().st_size > MAX_DATA_FILE_BYTES:
+                raise DataOperationError("JSON file exceeds the size limit.")
         try:
-            raw = json.loads(file_path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+            text = artifact if artifact is not None else file_path.read_text(encoding="utf-8")
+            raw = json.loads(text, parse_constant=_reject_json_constant)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise DataOperationError("Could not parse JSON file.") from exc
         discovered: list[dict[str, Any]] = []

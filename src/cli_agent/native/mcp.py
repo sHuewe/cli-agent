@@ -75,6 +75,21 @@ class NativeMCPSession:
         return await self.toolset.client.session.call_tool(name, arguments)
 
 
+class RegisteredDataMCPSession(NativeMCPSession):
+    """Refresh the private registration snapshot before invoking the Data worker."""
+
+    def __init__(self, toolset, store, registry_file):
+        super().__init__(toolset)
+        self.store = store
+        self.registry_file = registry_file
+
+    async def call_tool(self, name, arguments):
+        if name not in self._discovered:
+            raise PermissionError("MCP tool was not discovered on this connection.")
+        self.store.write_worker_registry(self.registry_file)
+        return await super().call_tool(name, arguments)
+
+
 @dataclass
 class AuthorizedMCPTools(WrapperToolset):
     """Native Agent integration with an explicit, immutable tool-name scope.

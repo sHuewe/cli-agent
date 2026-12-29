@@ -495,7 +495,8 @@ class McpLifecycleMixin:
         stack.callback(local.close)
         return local, _server_instructions("none")
 
-    async def _open_stdio_streams(self, stack: AsyncExitStack, server_config: ServerConfig):
+    async def _open_stdio_streams(self, stack: AsyncExitStack, server_config: ServerConfig,
+                                  *, artifact_registry: Path | None = None):
         if server_config.command is None:
             raise ValueError(f"stdio-MCP-Server {server_config.name!r} ohne command.")
         built_in = bool(getattr(server_config, "built_in", False))
@@ -555,8 +556,10 @@ class McpLifecycleMixin:
             if server_config.name == "data" and hasattr(self, "_result_artifacts"):
                 paths["allowed_paths"].append({
                     "path": str(self._result_artifacts.session_directory),
-                    "access": "write" if self.workspace_access == "write" else "read",
+                    "access": "read",
                 })
+                if artifact_registry is not None:
+                    literal_args.extend(("--artifact-registry-file", str(artifact_registry)))
             if any(paths.values()):
                 temp_directory = stack.enter_context(
                     tempfile.TemporaryDirectory(prefix="cli-agent-mcp-policy-")
@@ -621,15 +624,25 @@ class McpLifecycleMixin:
         if server_config.transport == "native":
             return await self._connect_native_data(stack, server_config)
         install_managed_mcp_diagnostics()
+        artifact_registry = None
         if server_config.transport == "stdio":
-            read_stream, write_stream = await self._open_stdio_streams(stack, server_config)
+            if server_config.built_in and server_config.name == "data":
+                directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="cli-agent-data-registry-"))
+                registry_directory = Path(directory).resolve()
+                if registry_directory.is_relative_to(self.workspace_directory.resolve()):
+                    raise PermissionError("Data registry must be outside the workspace.")
+                artifact_registry = registry_directory / "registry.json"
+                self._result_artifacts.write_worker_registry(artifact_registry)
+            read_stream, write_stream = await self._open_stdio_streams(
+                stack, server_config, artifact_registry=artifact_registry,
+            )
         elif server_config.transport == "streamable_http":
             read_stream, write_stream = await self._open_http_streams(stack, server_config)
         else:
             raise ValueError(f"Unsupported MCP transport: {server_config.transport!r}")
         # Built-ins are also native MCPToolsets. Retain the protected worker
         # transport and raw protocol result for the product effect broker.
-        from cli_agent.native.mcp import create_native_mcp, NativeMCPSession
+        from cli_agent.native.mcp import create_native_mcp, NativeMCPSession, RegisteredDataMCPSession
         toolset = create_native_mcp(
             read_stream, write_stream, CancellableClientSession,
             timeout=MCP_INITIALIZE_TIMEOUT_SECONDS + 1,
@@ -639,6 +652,8 @@ class McpLifecycleMixin:
             timeout_seconds=MCP_INITIALIZE_TIMEOUT_SECONDS,
             operation=f"MCP-Server {server_config.name!r}: initialize",
         )
+        if artifact_registry is not None:
+            return RegisteredDataMCPSession(toolset, self._result_artifacts, artifact_registry), toolset.instructions
         return NativeMCPSession(toolset), toolset.instructions
 
     async def close(self) -> None:

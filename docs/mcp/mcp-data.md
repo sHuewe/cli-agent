@@ -12,22 +12,22 @@ Enable Data MCP with:
 cli-agent --with-data
 ```
 
-Filesystem permissions are determined solely through the existing OS switches:
+The Data capability grants access to registered session artifacts; the existing OS switches separately grant access to ordinary workspace files:
 
 ```powershell
-# Calculator only; no workspace file access for Data
+# All Data tools, restricted to registered session artifacts
 cli-agent --with-data
 
-# wrap_data and tabular analysis over workspace files
+# Also allow reading ordinary authorized workspace data files
 cli-agent --with-os-read --with-data
 
 # Same Data pipeline; OS tools may also write
 cli-agent --with-os-write --with-data
 ```
 
-**Pandas is installed with every cli-agent installation.** With `--with-data --with-os-read` (also `--with-os-write`), `join_data`, `derive_columns`, `resample_data`, `describe_data`, `analyze_intervals`, `integrate_data` and `concat_data` are available. They require no generic code execution and accept no arbitrary Python/Pandas expressions.
+**Pandas is installed with every cli-agent installation.** With `--with-data`, `join_data`, `derive_columns`, `resample_data`, `describe_data`, `analyze_intervals`, `integrate_data` and `concat_data` are available. They require no generic code execution and accept no arbitrary Python/Pandas expressions.
 
-Without `--with-os-read` or `--with-os-write`, the built-in Data toolset creates no `Workspace` and exposes only `calculate`. In managed cli-agent this pure function runs directly through a native Pydantic AI toolset, without launching an MCP subprocess. File-processing Data tools remain in the guarded worker. See [native built-in toolsets](native-builtin-toolsets.md). Every tabular tool requires OS read access to store complete results as session artifacts and allow subsequent tools to read them. Data MCP registers no mutating file tools.
+Without `--with-os-read` or `--with-os-write`, all managed Data tools are available but can read only current registered session artifacts (including results of `wrap_data` and other MCP tools). cli-agent stores opted-in MCP result artifacts independently of OS access; the guarded Data worker reads the registered bytes using a private host-provided registry. It cannot read ordinary files or other contents of `.cli-agent`. See [native built-in toolsets](native-builtin-toolsets.md). Data MCP registers no mutating file tools. The standalone calculator-only toolset remains available to hosts without an artifact store.
 
 Data MCP is built in. Launch arguments are agent-generated, and OS permissions are derived from CLI capabilities outside model control.
 
@@ -74,7 +74,7 @@ If the user asks only a question about data, and no dataset needs delivery, **do
 
 To inspect largest/longest events, first sort with `select_data(sort_by=[...], descending=true)`, then pass its `workspace_path` and `records_path` to `preview_data(sample_rows=50, offset=0)`. Continue using `next_offset` until `null`. Preview limits affect only model-visible rows, not the complete underlying artifact.
 
-### Time series and DataFrames (Pandas, `--with-os-read`)
+### Time series and DataFrames (Pandas)
 
 Advanced tools are designed for many measurements. Their full output is structured JSON with `columns` and `rows`, but `cli-agent` does **not** place all of it in LLM context. Through `_meta.io.github.shuewe.cli-agent/only_metadata_to_llm`, the existing session artifact mechanism stores it separately.
 
@@ -134,7 +134,7 @@ After each table-producing step, pass `path=<returned workspace_path>` and `reco
 | `derive_columns(path, operations, records_path)` | Operations: `add`, `subtract`, `multiply`, `divide`, `diff`, `diff_per_time`, `cumsum`, `rolling_mean`. Binary operations accept columns or constants; `rolling_mean.window` counts rows. `diff_per_time` uses real intervals and an explicit gap limit. |
 | `resample_data(path, frequency, aggregations, time_column, records_path)` | Bounded grids such as `30s`, `5min`, `1h`, `1d`. Functions `mean`, `min`, `max`, `sum`, `count`; no interpolation. Output timestamp marks interval start. |
 | `describe_data(path, columns, time_column, records_path)` | Compact JSON statistics: count, nulls, min/max, mean, median, sample standard deviation, quartiles and first/last valid value. Optional time of extrema with `time_column`. Select numeric columns by default. Direct model result limited to 5 KB. |
-| `analyze_intervals(path, time_column, value_column, condition, threshold, max_gap_seconds, records_path)` | Contiguous periods using `lt`, `lte`, `gt`, `gte`, `eq`, `ne`. Return count, total duration and longest interval in metadata; complete intervals in session artifact. |
+| `analyze_intervals(path, time_column, value_column, condition, threshold, max_gap_seconds, records_path)` | Contiguous periods using `lt`, `lte`, `gt`, `gte`, `eq`, `ne`. Return count, total duration and longest interval in metadata; complete intervals with generic per-interval statistics in the session artifact. |
 | `integrate_data(path, time_column, value_column, max_gap_seconds, method, time_unit, records_path)` | Integrate irregular samples using trapezoids (`trapezoid`) or predecessor-held values (`previous`). Compact numeric result in value-unit × hours (default) or × seconds. Watts × hours yield Wh, **not** kWh. |
 | `concat_data(sources, sort_by, unique_by, keep)` | Append 2–8 datasets with identical column names, regardless of column order. Preserve duplicates/source ordering by default; sorting and deduplication on `unique_by` are opt-in. |
 
@@ -165,7 +165,7 @@ The first rate is `null`; equal timestamps, missing values or gaps exceeding the
 
 When sources have different offsets (e.g. at daylight saving transitions), `source_timezone` is omitted; the output remains unambiguously UTC. No time-zone information is invented for naive timestamps. To report local event times, apply the actual target time zone separately and inspect the series.
 
-For `analyze_intervals`, a sample holds from its timestamp until the next point; the last value is not extrapolated. `integrate_data` can instead use trapezoidal integration. Both require `max_gap_seconds` greater than zero and at most 604,800: larger gaps and missing endpoint values are excluded. Duplicate timestamps are rejected. Results report actual covered duration and excluded intervals so unobserved periods are not treated as measurements. Unit conversion (e.g. Wh to kWh) is **not automatic**.
+For `analyze_intervals`, a sample holds from its timestamp until the next point; the last value is not extrapolated. `integrate_data` can instead use trapezoidal integration. Both require `max_gap_seconds` greater than zero and at most 604,800: larger gaps and missing endpoint values are excluded. Duplicate timestamps are rejected. Results report actual covered duration and excluded intervals so unobserved periods are not treated as measurements. Unit conversion is **not automatic**. Each `analyze_intervals` row retains `start_time`, `end_time` and `duration_seconds` and adds `sample_count`, `min_value`, `max_value`, `mean_value` (arithmetic), `time_weighted_mean`, and `integral_value_seconds`. These statistics use the qualifying left samples of valid segments, not the exclusive right endpoint. The integral is the sum of value × segment duration in seconds; the time-weighted mean divides that integral by the interval duration. No variable-specific units or meanings are assumed.
 
 Joins reconcile timestamp precision (e.g. microseconds versus nanoseconds) losslessly. Nanoseconds remain intact even for timezone-aware timestamps. A source may contain ISO timestamps with varying fractional precision. Explicit timezone offsets are normalized to UTC, allowing multiple offsets together; naive and aware sources may **not** be mixed.
 
@@ -262,7 +262,7 @@ Existing float columns retain their float semantics for compatibility; nonfinite
 
 All table-producing tools return complete structured datasets in MCP `structuredContent` and model-appropriate metadata through the cli-agent-specific `_meta` protocol. The agent saves data as JSON under a self-selected verified session path; Data MCP does not write arbitrary chosen files. The LLM receives only `workspace_path`, `records_path`, schema, statistics and bounded preview, **even for one-row results**.
 
-Downstream tools read that data solely using `path` and supplied `records_path`. No raw rows are copied, parsed or reconstructed in model context. Other MCP clients still receive full `structuredContent`. Without OS read access, no tabular tools are registered.
+Downstream tools read that data solely using `path` and supplied `records_path`. No raw rows are copied, parsed or reconstructed in model context. Other MCP clients still receive full `structuredContent`. Artifact storage and chained Data operations do not require OS access.
 
 On clean shutdown, only agent-owned session files are removed; existing workspace data remain unchanged. Crashes may leave artifacts. After completed responses, artifacts are available for inspection until the next regular user request or history reset.
 
@@ -278,7 +278,7 @@ Paths are validated through the same `Workspace` boundary as OS MCP before parsi
 - Only the agent's own temporary session directory is created.
 - Active agent configuration remains protected.
 
-When OS access is enabled, `--exclude-path` is forwarded to both OS MCP and Data MCP. With only `--with-data`, Data MCP has no filesystem capability and needs no workspace exclusions.
+When OS access is enabled, `--exclude-path` is forwarded to both OS MCP and Data MCP. With only `--with-data`, Data MCP has no ordinary workspace access. The managed worker receives a private, refreshed registry of exact relative artifact paths, file identities, sizes and digests. It verifies the actual bytes and rejects unregistered, altered, linked and foreign-session files. Workspace exclusions still take precedence over the artifact grant.
 
 ## Implementation boundary
 

@@ -85,7 +85,7 @@ The agent resolves runtime placeholders such as `{workspace_directory}` itself, 
 
 Native OpenAI-compatible and Ollama chat do not inherit SDK environment headers (including `OPENAI_CUSTOM_HEADERS`). The native SDK uses JSON encoding and the guarded HTTP request reconstructs credentials and configured headers, authority, content type, length and encoding at the transport boundary. See [upstream trust-contract review](../architecture/pydantic-ai-trust-contracts.md) for the concrete regression and remaining independent MCP diagnostic logging finding.
 
-The built-in OS, file-processing Data and OKF MCP workers retain this restricted process environment. Their tool functions are native Pydantic AI toolsets; this does not justify removing the worker boundary. Only the bounded pure Data calculator without a workspace grant executes directly through the managed effect broker. The stdio worker is not an OS sandbox. See [native built-in toolsets](../mcp/native-builtin-toolsets.md).
+The built-in OS, file-processing Data and OKF MCP workers retain this restricted process environment. Their tool functions are native Pydantic AI toolsets; this does not justify removing the worker boundary. Managed Data tools retain the worker boundary even without OS access. In this mode only host-registered session artifacts can be read; exact paths, file identities and digests are verified, without granting ordinary workspace access. The stdio worker is not an OS sandbox. See [native built-in toolsets](../mcp/native-builtin-toolsets.md).
 
 For the built-in OS MCP Vision client (both explicit and legacy Vision configuration),
 the parent validates the **original** credential name against its effective host and
