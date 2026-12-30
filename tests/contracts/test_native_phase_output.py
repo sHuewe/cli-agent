@@ -229,3 +229,68 @@ async def test_sub_retries_multiple_outputs_without_repeating_evidence_effect(co
     assert result.answer == "done"
     assert sum(e.type == "tool_started" and e.tool == ADD for e in result.events) == 1
     assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)
+
+
+async def test_planning_compact_output_is_installed_with_host_step_ids(contract):
+    contract.project(agent_options="planning_enabled = true")
+
+    def plan(req):
+        schema = next(t["function"]["parameters"] for t in req["tools"]
+                      if t["function"]["name"] == FINAL)
+        serialized = json.dumps(schema)
+        assert '"PlanStep"' not in serialized
+        assert '"pending"' not in serialized
+        return calls(call(FINAL, {"plan": {"goal": "Two tasks", "steps": ["Read L1", "Read L2"]}}))
+
+    def main(req):
+        assert contains(req, "step_1") and contains(req, "step_2")
+        assert contains(req, "Read L1") and contains(req, "Read L2")
+        assert FINAL not in offered(req)
+        return "done"
+
+    contract.provider.script(plan, main)
+    async with contract.builder(workspace_access="read").build() as agent:
+        result = await agent.ask("Analyze two inputs")
+        assert result.answer == "done"
+
+
+@pytest.mark.parametrize("save_first", [False, True])
+async def test_native_sub_empty_output_uses_one_retry_and_preserves_saved_evidence(contract, save_first):
+    def delegate(req):
+        return calls(call(START, {"task": "Check the user-provided observation", "skills": []}))
+
+    def save(req):
+        task = next(json.loads(m["content"]) for m in req["messages"]
+                    if m["role"] == "user" and isinstance(m.get("content"), str)
+                    and '"user_message_sources"' in m["content"])
+        ref = task["user_message_sources"][0]["source_ref"]
+        return calls(call(ADD, {"id": "child", "type": "observation",
+                                "statement": "Verified user observation", "source_refs": [ref]}))
+
+    def empty(req):
+        assert FINAL in offered(req)
+        # Native output schema is carried by the output tool, not duplicated
+        # in system instructions; the effect schemas remain on the wire.
+        assert not contains(req, "Final response JSON Schema")
+        assert not contains(req, "Available tools (only these may be called)")
+        return ""
+
+    def retry(req):
+        assert FINAL in offered(req)
+        assert contains(req, "satisfying the phase contract")
+        assert not contains(req, "You produced neither an answer nor a tool call")
+        assert not contains(req, "Return only a JSON object")
+        return ""
+
+    def main(req):
+        assert contains(req, "consecutive empty responses")
+        assert not contains(req, "Last final answer is not a valid sub-run result")
+        assert contains(req, "Verified user observation") is save_first
+        assert FINAL not in offered(req)
+        return "done"
+
+    contract.provider.script(delegate, *([save] if save_first else []), empty, retry, main)
+    async with contract.builder(workspace_access="read").build() as agent:
+        result = await agent.ask("User supplied an observation")
+        assert result.answer == "done"
+    assert sum(e.type == "model_started" and e.phase == "sub" for e in result.events) == (3 if save_first else 2)
