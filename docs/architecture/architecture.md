@@ -295,7 +295,15 @@ permission.
 
 ### `WebContextCliAgent` (`web_context_agent.py`)
 
-Extends `CliAgent` with explicitly loaded web contexts, the `add_web_context <url>` and `clear_web_context` local commands, insertion into the shared transient untrusted reference payload, separate token usage tracking for main and Knowledge loops, and the local `tokens` command.
+Extends `CliAgent` with explicitly loaded web contexts, the `add_web_context <url>` and `clear_web_context` local commands, insertion into the shared transient untrusted reference payload, and the local `tokens` command. Usage is attributed at the logical model-request
+boundary to Main, Planning, Knowledge and delegated Sub-Runs (aggregate and
+per sub-run), without counting nested requests a second time in their parent
+phase. Isolated evidence validation, evidence cleanup, image extraction and
+compression requests have separate sections when used. Only provider-reported
+token counts are summed; unavailable reports remain explicitly incomplete.
+The latest question or history reset clears the local summary; reading it and
+resuming frontend tools do not. This does not change SDK session usage or
+enable diagnostic logging.
 
 URL validation/fetching is implemented by `web_context.py` and `network_policy.py`.
 

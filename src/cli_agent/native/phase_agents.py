@@ -106,13 +106,18 @@ async def run_replacement(owner, phase: str, messages, *, deps=None, request_lim
         # calls already record their own usage. Never persist native messages.
         from cli_agent.models.model import TokenUsage
         history = getattr(getattr(owner, 'model_client', None), 'usage_history', None)
+        usages = []
+        for message in result.new_messages():
+            if isinstance(message, ModelResponse):
+                usage = message.usage
+                usages.append(TokenUsage(usage.input_tokens, usage.output_tokens,
+                                         usage.input_tokens + usage.output_tokens)
+                              if usage.input_tokens or usage.output_tokens else None)
         if isinstance(history, list):
-            for message in result.new_messages():
-                if isinstance(message, ModelResponse):
-                    usage = message.usage
-                    history.append(TokenUsage(usage.input_tokens, usage.output_tokens,
-                                              usage.input_tokens + usage.output_tokens)
-                                   if usage.input_tokens or usage.output_tokens else None)
+            history.extend(usages)
+        recorder = getattr(owner, "_record_phase_usage", None)
+        if callable(recorder):
+            recorder(phase, usages)
         status = 'success'
     finally:
         if callback is not None:
