@@ -838,3 +838,63 @@ def test_invalid_tool_display_settings_rejected(tmp_path, definition, project):
         _project(tmp_path, definition)
     with pytest.raises(ValueError, match=r"ui\.tools"):
         load_config(user, workspace=tmp_path)
+
+
+def test_role_settings_are_optional_and_resolve_private_prompt_files(tmp_path):
+    from cli_agent.settings.project_config import agent_role_options
+
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("", encoding="utf-8")
+    assert agent_role_options(tmp_path, load_config(config_file).agent) == {}
+    folder = _project(tmp_path, """
+[agent]
+system_prompt = "common.md"
+[agent.main]
+system_prompt = "main.md"
+exclude_mcp = ["energy", "climate"]
+[agent.sub_run]
+system_prompt = "worker.md"
+exclude_mcp = ["data"]
+tool_description = "Read energy history."
+""")
+    for filename, body in (("common.md", "common"), ("main.md", "coordinator"),
+                           ("worker.md", "worker")):
+        (folder / filename).write_text(body, encoding="utf-8")
+    config = load_config(config_file, workspace=tmp_path)
+    assert config.agent.system_prompt == "common.md"
+    assert agent_role_options(tmp_path, config.agent) == {
+        "main_system_prompt": "coordinator",
+        "sub_run_system_prompt": "worker",
+        "main_exclude_mcp": ("energy", "climate"),
+        "sub_run_exclude_mcp": ("data",),
+        "sub_run_tool_description": "Read energy history.",
+    }
+
+
+@pytest.mark.parametrize("section,definition", [
+    ("main", 'exclude_mcp = "os"'),
+    ("sub_run", 'exclude_mcp = ["os", "os"]'),
+    ("main", 'exclude_mcp = [42]'),
+    ("sub_run", 'exclude_mcp = [" "]'),
+    ("main", 'tool_description = "Not valid in Main"'),
+    ("sub_run", 'tool_description = ""'),
+    ("sub_run", 'unknown = true'),
+])
+def test_role_options_reject_malformed_configuration(tmp_path, section, definition):
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("", encoding="utf-8")
+    _project(tmp_path, f"[agent.{section}]\n{definition}\n")
+    with pytest.raises(ValueError, match=f"agent.{section}"):
+        load_config(config_file, workspace=tmp_path)
+
+
+@pytest.mark.parametrize("role", ["main", "sub_run"])
+def test_role_prompt_cannot_escape_private_project_directory(tmp_path, role):
+    from cli_agent.settings.project_config import agent_role_options
+
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("", encoding="utf-8")
+    _project(tmp_path, f'[agent.{role}]\nsystem_prompt = "../secret.md"\n')
+    config = load_config(config_file, workspace=tmp_path)
+    with pytest.raises(ValueError, match="filename directly inside"):
+        agent_role_options(tmp_path, config.agent)
