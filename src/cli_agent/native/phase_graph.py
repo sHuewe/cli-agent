@@ -16,6 +16,9 @@ from cli_agent.native.phase_contracts import PHASE_CONTRACTS
 from cli_agent.native.phase_output import OUTPUT_NAME, STRUCTURED_PHASES, PhaseOutputFeedback, supports_native_output
 
 
+PLANNING_OUTPUT_RETRIES = 3
+
+
 class ProjectedModel(Model):
     """Expose only the effective definitions and authorized phase transcript."""
 
@@ -57,7 +60,7 @@ async def run_managed_graph(phase, *, prompt, request_limit, retries, validate, 
         capabilities = [PhaseOutputFeedback(phase), *capabilities]
         validate = phase.validate_native
         if phase.phase == "planning":
-            retries = {"tools": retries, "output": 1}
+            retries = {"tools": retries, "output": PLANNING_OUTPUT_RETRIES}
     native = AgentFactory(ProjectedModel(phase, structured=structured)).create(
         instructions="", output_type=ToolOutput(output_type, name=OUTPUT_NAME) if structured else str,
         deps_type=object, toolsets=[PolicyToolset(phase)],

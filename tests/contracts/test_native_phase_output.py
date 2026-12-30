@@ -57,12 +57,18 @@ async def test_planning_native_output_retry_cannot_reopen_tools(contract, invali
         assert not contains(req, "satisfying the phase contract")
         return "finished"
 
-    contract.provider.script(first, repair, main)
+    def invalid_repair(req):
+        assert offered(req) == {FINAL}
+        assert contains(req, "satisfying the phase contract")
+        return '{"plan":null}'
+
+    contract.provider.script(first, invalid_repair, invalid_repair, repair, main)
     async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
         result = await agent.ask("Prepare only")
         assert result.answer == "finished"
         assert FINAL not in {t.name for t in await agent.list_tools()}
     assert approvals == []
+    assert sum(e.type == "model_started" and e.phase == "planning" for e in result.events) == 4
     assert not any(e.type == "tool_started" for e in result.events)
 
 
@@ -133,22 +139,30 @@ async def test_sub_output_cannot_mint_evidence_or_reuse_inherited_ids(contract):
     assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)
 
 
-async def test_multiple_planning_outputs_exhaust_the_existing_repair_budget(contract):
-    contract.project(agent_options="planning_enabled = true")
+@pytest.mark.parametrize("valid_last", [False, True])
+async def test_planning_allows_three_output_repairs_even_without_tool_budget(contract, valid_last):
+    contract.project(agent_options="planning_enabled = true\nmax_planning_tool_calls = 0")
 
     def ambiguous(req):
         assert offered(req) == {FINAL}
         return calls(call(FINAL, {"plan": None}), call(FINAL, {"plan": None}))
 
+    def correct(req):
+        assert offered(req) == {FINAL}
+        assert contains(req, "satisfying the phase contract")
+        return calls(call(FINAL, {"plan": {"goal": "Two tasks", "steps": ["Read L1", "Read L2"]}}))
+
     def main(req):
         assert FINAL not in offered(req)
-        return "continued without a plan"
+        assert contains(req, "Read L1") == valid_last
+        assert contains(req, "Read L2") == valid_last
+        return "continued"
 
-    contract.provider.script(ambiguous, ambiguous, main)
+    contract.provider.script(ambiguous, ambiguous, ambiguous, correct if valid_last else ambiguous, main)
     async with contract.builder(workspace_access="write").build() as agent:
         result = await agent.ask("Prepare only")
-    assert result.answer == "continued without a plan"
-    assert sum(e.type == "model_started" and e.phase == "planning" for e in result.events) == 2
+    assert result.answer == "continued"
+    assert sum(e.type == "model_started" and e.phase == "planning" for e in result.events) == 4
     assert not any(e.type == "tool_started" for e in result.events)
 
 

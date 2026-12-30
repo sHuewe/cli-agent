@@ -4,8 +4,8 @@ from __future__ import annotations
 from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.native.provider import native_messages, native_tool_definition, product_messages, product_response, product_tool_definition
 from cli_agent.native.model_io import request_model, admitted_graph_response
-from cli_agent.native.phase_graph import run_managed_graph
-from cli_agent.native.phase_output import output_instructions, route_output
+from cli_agent.native.phase_graph import PLANNING_OUTPUT_RETRIES, run_managed_graph
+from cli_agent.native.phase_output import output_instructions, route_output, supports_native_output
 from cli_agent.native.toolsets import PolicyToolset
 from cli_agent.native import deferred
 
@@ -457,8 +457,12 @@ class PlanningPhase:
             self.result.plan = _parse_plan(output)
             self.messages.append({"role": "assistant", "content": output})
         else:
+            # Leave room for all output corrections even after the preparation
+            # tool budget is exhausted. Text-only providers retain one repair.
+            output_retries = PLANNING_OUTPUT_RETRIES if supports_native_output(self.agent.model_client) else 1
             await run_managed_graph(
-                self, prompt="Prepare the authorized task.", request_limit=self.budget + 3,
+                self, prompt="Prepare the authorized task.",
+                request_limit=self.budget + output_retries + 2,
                 retries=2, validate=self.validate,
             )
 
