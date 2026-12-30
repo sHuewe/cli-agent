@@ -1253,6 +1253,23 @@ def test_sdk_planning_project_options_reach_runtime(tmp_path):
         AgentBuilder().with_project_config(planning_enabled="true")
 
 
+@pytest.mark.parametrize("with_roles", [False, True])
+def test_sdk_agent_override_preserves_role_exclusions(tmp_path, with_roles):
+    # The builder validates asdict(config.agent), which preserves tuples.
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[agent.main]\nexclude_mcp = ["energy", "climate"]\n'
+        '[agent.sub_run]\nexclude_mcp = ["os"]\n'
+        if with_roles else "[agent]\n",
+        encoding="utf-8",
+    )
+    built = AgentBuilder().with_project_config(
+        path=path, workspace=tmp_path, planning_enabled=True,
+    ).build()
+    assert built._config.agent.planning_enabled is True
+    assert built._config.agent.main.exclude_mcp == (("energy", "climate") if with_roles else ())
+    assert built._config.agent.sub_run.exclude_mcp == (("os",) if with_roles else ())
+
 @pytest.mark.parametrize("override,expected", [(None, 10), (0, 0), (3, 3)])
 def test_sdk_additional_knowledge_limit_uses_config_unless_overridden(tmp_path, override, expected):
     from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, prepare_agent
