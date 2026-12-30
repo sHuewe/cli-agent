@@ -13,8 +13,21 @@ START = "agent__start_sub_run"
 ADD = "agent__add_evidence"
 
 
+def _assert_planning_native_prompt(req, *, has_knowledge):
+    system = next(m["content"] for m in req["messages"] if m["role"] == "system")
+    assert "When ready, call the final_result output tool exactly once and alone." in system
+    assert "Pass the arguments directly to the tool." in system
+    assert 'Return {"plan":null}' not in system
+    assert "Return only JSON text" not in system
+    assert "No preparation tools are available" not in system
+    assert ("No Knowledge requests are available. Call final_result now." in system) == (not has_knowledge)
+    final_tool = next(t["function"] for t in req["tools"] if t["function"]["name"] == FINAL)
+    assert "Submit the planning decision" in final_tool["description"]
+
+
 @pytest.mark.parametrize("invalid", [
     '{"plan":null}',  # valid JSON as text is not a native output
+    '```json\n{"plan":null}\n```',  # fenced JSON is not a native output either
     calls(call(FINAL, '{"plan":')),  # malformed raw arguments must not become {}
     calls(call(FINAL, {"plan": None}), call(FINAL, {"plan": None})),  # ambiguous valid outputs
     calls(call(FINAL, {"plan": {"goal": "invalid", "steps": [
@@ -36,6 +49,7 @@ async def test_planning_native_output_retry_cannot_reopen_tools(contract, invali
 
     def first(req):
         assert offered(req) == {REENTRY, FINAL}
+        _assert_planning_native_prompt(req, has_knowledge=True)
         assert req["tool_choice"] == "required"
         schema = next(t["function"]["parameters"] for t in req["tools"] if t["function"]["name"] == FINAL)
         assert schema["required"] == ["plan"]
@@ -43,7 +57,9 @@ async def test_planning_native_output_retry_cannot_reopen_tools(contract, invali
 
     def repair(req):
         assert offered(req) == {FINAL}
+        _assert_planning_native_prompt(req, has_knowledge=False)
         assert contains(req, "satisfying the phase contract")
+        assert contains(req, "Call the actual tool now, with its plan argument only.")
         if isinstance(invalid, dict):
             previous_calls = {c["id"] for c in invalid["tool_calls"]}
             returns = {m["tool_call_id"]: m["content"] for m in req["messages"] if m["role"] == "tool"}
@@ -59,7 +75,9 @@ async def test_planning_native_output_retry_cannot_reopen_tools(contract, invali
 
     def invalid_repair(req):
         assert offered(req) == {FINAL}
+        _assert_planning_native_prompt(req, has_knowledge=False)
         assert contains(req, "satisfying the phase contract")
+        assert contains(req, "Call the actual tool now, with its plan argument only.")
         return '{"plan":null}'
 
     contract.provider.script(first, invalid_repair, invalid_repair, repair, main)
@@ -145,10 +163,12 @@ async def test_planning_allows_three_output_repairs_even_without_tool_budget(con
 
     def ambiguous(req):
         assert offered(req) == {FINAL}
+        _assert_planning_native_prompt(req, has_knowledge=False)
         return calls(call(FINAL, {"plan": None}), call(FINAL, {"plan": None}))
 
     def correct(req):
         assert offered(req) == {FINAL}
+        _assert_planning_native_prompt(req, has_knowledge=False)
         assert contains(req, "satisfying the phase contract")
         return calls(call(FINAL, {"plan": {"goal": "Two tasks", "steps": ["Read L1", "Read L2"]}}))
 
@@ -249,6 +269,7 @@ async def test_planning_compact_output_is_installed_with_host_step_ids(contract)
     contract.project(agent_options="planning_enabled = true")
 
     def plan(req):
+        _assert_planning_native_prompt(req, has_knowledge=False)
         schema = next(t["function"]["parameters"] for t in req["tools"]
                       if t["function"]["name"] == FINAL)
         serialized = json.dumps(schema)

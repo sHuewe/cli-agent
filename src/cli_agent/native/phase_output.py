@@ -100,7 +100,13 @@ class PhaseOutputFeedback(AbstractCapability):
         self.phase._output_feedback = None
         name, call_id = pending
         feedback = "Return a single final_result call satisfying the phase contract and authorized references."
-        if self.phase.phase == "sub":
+        if self.phase.phase == "planning":
+            feedback = (
+                "Return a single final_result call satisfying the phase contract. "
+                "Call the actual tool now, with its plan argument only. "
+                "Do not print JSON, Markdown, explanations or questions as assistant text."
+            )
+        elif self.phase.phase == "sub":
             feedback = ("Use existing results; do not repeat completed work. If needed and offered, "
                         "save substantiated new findings using agent__add_evidence first. "
                         + feedback)
