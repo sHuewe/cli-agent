@@ -107,6 +107,19 @@ def test_evidence_rules_apply_without_mcp_tools(tmp_path: Path) -> None:
     assert "arbitrary file inventory" not in prompt
 
 
+def test_simple_planless_work_preserves_evidence_requirements_for_completed_steps(tmp_path: Path) -> None:
+    agent = _agent(tmp_path)
+    agent._active_servers = {"example"}
+    agent._server_tools = {"example": [{"function": {"name": "example__get_values"}}]}
+    prompt = agent._build_system_prompt()
+    assert "several independent lookups" in prompt
+    assert "plan_required=false" in prompt
+    assert "number of tool calls alone is not a reason to plan" in prompt
+    assert "evidence merely to restate those results" in prompt
+    assert "with its current E-version references in evidence_refs" in prompt
+    assert "cannot justify completion" in prompt
+
+
 def test_tool_reuse_rule_only_applies_when_tools_exist(tmp_path: Path) -> None:
     agent = _agent(tmp_path)
     agent._active_servers = {"example"}
