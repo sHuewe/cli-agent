@@ -2,6 +2,7 @@
 # The browser talks only to the Starlette API endpoints and never to agent.ask().
 from importlib.resources import files
 from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
+from cli_agent.settings.project_config import agent_role_options
 
 # Packaged browser code; keep the module-level API_APP_JS contract for callers.
 API_APP_JS = files("cli_agent.interfaces").joinpath("static", "app.js").read_text(encoding="utf-8")
@@ -113,6 +114,7 @@ async def run_web_ui_via_api(
             max_planning_tool_calls=config.agent.max_planning_tool_calls,
             max_additional_knowledge_calls=config.agent.max_additional_knowledge_calls,
             system_prompt=system_prompt,
+            **agent_role_options(workspace, config.agent),
             evidence_enabled=config.agent.evidence_enabled,
             evidence_validation_enabled=config.agent.evidence_validation_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,
