@@ -126,12 +126,13 @@ class ProductPhase:
             self.clear_rejections()
         output = route_output(self, response, message, output_tools)
         if output is not None:
+            self.empty_responses = 0
             self.pending = None
             self.accepted = []
             self.results = {}
             self.external_resolved = True
             return output
-        admitted = self.admit_response(message, {t.name for t in tools})
+        admitted = self.admit_response(message, {t.name for t in tools}, structured_output=bool(output_tools))
         return admitted_graph_response(response, admitted)
 
     def clear_rejections(self):
@@ -145,7 +146,7 @@ class ProductPhase:
     def before_tool_batch(self, calls):
         """Apply phase-specific termination rules before any effect is admitted."""
 
-    def admit_response(self, message: dict, permitted: set[str]) -> dict:
+    def admit_response(self, message: dict, permitted: set[str], *, structured_output=False) -> dict:
         """Apply product batch reservation before executing native effects."""
         agent, phase, messages = self.agent, self.phase, self.messages
         evidence = getattr(agent, "_evidence_state", None) if self.trusted_tool_results else None
@@ -164,7 +165,12 @@ class ProductPhase:
                 self.empty_responses += 1
                 if self.empty_responses >= 2:
                     self.finish_empty()
-                messages.append({"role": "user", "content": "You produced neither an answer nor a tool call. Return the required answer."})
+                # Structured graphs add their own output retry feedback via
+                # PhaseOutputFeedback. Do not mix it with text-only repairs.
+                if not structured_output:
+                    messages.append({"role": "user", "content": "You produced neither an answer nor a tool call. Return the required answer."})
+            else:
+                self.empty_responses = 0
             return message
         self.empty_responses = 0
         self.before_tool_batch(calls)
