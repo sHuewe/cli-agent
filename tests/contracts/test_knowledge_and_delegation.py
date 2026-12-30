@@ -291,3 +291,109 @@ async def test_cancelled_child_is_isolated_and_sdk_serializes_same_owner(contrac
                     queued.cancel()
                     await asyncio.gather(queued, return_exceptions=True)
         other_provider.assert_complete()
+
+
+async def test_role_configured_coordinator_delegates_worker_only_mcp(contract):
+    """The live product route and actual model wire catalog enforce both roles."""
+    read = "os__read_file"
+    start = "agent__start_sub_run"
+    folder = contract.workspace / ".cli-agent"
+    folder.mkdir()
+    for name, text in (("common.md", "COMMON-PLANNING-ROLE"),
+                       ("main.md", "MAIN-COORDINATOR-ROLE"),
+                       ("worker.md", "WORKER-ANALYST-ROLE")):
+        (folder / name).write_text(text, encoding="utf-8")
+    (contract.workspace / "input.txt").write_text("WORKER-ONLY-CONTENT", encoding="utf-8")
+    contract.project(agent_options='system_prompt = "common.md"\nplanning_enabled = true',
+                     extra='''[agent.main]
+system_prompt = "main.md"
+exclude_mcp = ["os"]
+[agent.sub_run]
+system_prompt = "worker.md"
+tool_description = "WORKER-READ-CAPABILITY"
+''')
+
+    def planner(req):
+        assert contains(req, "COMMON-PLANNING-ROLE")
+        assert not contains(req, "MAIN-COORDINATOR-ROLE")
+        assert not contains(req, "WORKER-ANALYST-ROLE")
+        assert contains(req, read)
+        assert contains(req, "Available through a delegated sub-run only")
+        assert read not in offered(req)
+        assert start not in offered(req)
+        return calls(call("final_result", {"plan": None}))
+
+    def main(req):
+        assert contains(req, "MAIN-COORDINATOR-ROLE")
+        assert not contains(req, "COMMON-PLANNING-ROLE")
+        assert not contains(req, "WORKER-ANALYST-ROLE")
+        assert not contains(req, "Available through a delegated sub-run only")
+        assert read not in offered(req)
+        assert start in offered(req)
+        definition = next(t["function"] for t in req["tools"] if t["function"]["name"] == start)
+        assert "WORKER-READ-CAPABILITY" in definition["description"]
+        assert "evidence_ids" in definition["parameters"]["properties"]
+        return calls(call(read, {"path": "input.txt"}))
+
+    def delegate(req):
+        assert not contains(req, "WORKER-ONLY-CONTENT")
+        assert read not in offered(req)
+        return calls(call(start, {"task": "Read the content of input.txt once", "skills": []}))
+
+    def worker(req):
+        assert contains(req, "WORKER-ANALYST-ROLE")
+        assert not contains(req, "MAIN-COORDINATOR-ROLE")
+        assert not contains(req, "COMMON-PLANNING-ROLE")
+        assert read in offered(req)
+        assert start not in offered(req)
+        return calls(call(read, {"path": "input.txt"}))
+
+    def worker_result(req):
+        assert contains(req, "WORKER-ONLY-CONTENT")
+        return calls(call("final_result", {
+            "status": "partial", "summary": "Read the requested source", "evidence_ids": [],
+            "confidence": "high", "uncertainties": [],
+        }))
+
+    def finish(req):
+        assert read not in offered(req)
+        assert contains(req, "MAIN-COORDINATOR-ROLE")
+        assert not contains(req, "WORKER-ANALYST-ROLE")
+        return "Finished"
+
+    contract.provider.script(planner, main, delegate, worker, worker_result, finish)
+    async with contract.builder(workspace_access="read").build() as agent:
+        result = await agent.ask("Read the requested file through the delegated worker")
+    assert result.answer == "Finished"
+
+
+async def test_worker_mcp_exclusion_cannot_be_bypassed(contract):
+    read = "os__read_file"
+    start = "agent__start_sub_run"
+    (contract.workspace / "input.txt").write_text("DO-NOT-READ-IN-CHILD", encoding="utf-8")
+    contract.project(extra='[agent.sub_run]\nexclude_mcp = ["os"]\n')
+
+    def main(req):
+        assert read in offered(req)
+        return calls(call(start, {"task": "Try to read the requested source", "skills": []}))
+
+    def worker(req):
+        assert read not in offered(req)
+        return calls(call(read, {"path": "input.txt"}))
+
+    def child_result(req):
+        assert not contains(req, "DO-NOT-READ-IN-CHILD")
+        return calls(call("final_result", {
+            "status": "blocked", "summary": "The source tool was excluded", "evidence_ids": [],
+            "confidence": "low", "uncertainties": [],
+        }))
+
+    def finish(req):
+        assert read in offered(req)
+        assert not contains(req, "DO-NOT-READ-IN-CHILD")
+        return "Finished"
+
+    contract.provider.script(main, worker, child_result, finish)
+    async with contract.builder(workspace_access="read").build() as agent:
+        result = await agent.ask("Check the role boundary")
+    assert result.answer == "Finished"
