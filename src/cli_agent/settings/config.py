@@ -467,7 +467,8 @@ def _agent_role_config(values: Any, *, sub_run: bool) -> AgentRoleConfig:
     if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()):
         raise ValueError(f"{section}.system_prompt must be a nonempty filename.")
     excluded = values.get("exclude_mcp", [])
-    if (not isinstance(excluded, list)
+    # TOML arrays are lists; SDK dataclass round-trips preserve tuples.
+    if (not isinstance(excluded, (list, tuple))
             or any(not isinstance(name, str) or not name or name != name.strip()
                    or "\x00" in name for name in excluded)
             or len(excluded) != len(set(excluded))):
