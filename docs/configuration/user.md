@@ -22,6 +22,11 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 | --- | --- | --- |
 | `agent.timezone` | IANA zone; unset | Use process local timezone by default; prompt time only. |
 | `agent.system_prompt` | filename; unset | Direct child of workspace `.cli-agent/`; nonempty UTF-8, max 256 KiB. |
+| `agent.main.system_prompt` | filename; unset | Optional Main-only base prompt; falls back to `agent.system_prompt`. Same file restrictions. |
+| `agent.main.exclude_mcp` | array of MCP server names; `[]` | Hide and prohibit these MCP servers in Main only. |
+| `agent.sub_run.system_prompt` | filename; unset | Optional worker-only base prompt; falls back to `agent.system_prompt`. Same file restrictions. |
+| `agent.sub_run.exclude_mcp` | array of MCP server names; `[]` | Hide and prohibit these MCP servers in delegated sub-runs only. |
+| `agent.sub_run.tool_description` | string; unset | Append worker capability guidance to the built-in delegation description (max 4000 characters). |
 | `agent.evidence_enabled` | boolean; `true` | Enable Evidence and plan tools; false also disables sub-runs. |
 | `agent.sub_runs_enabled` | boolean; `true` | Enable bounded delegation when Evidence is enabled. |
 | `agent.evidence_validation_enabled` | boolean; `false` | Enable optional evidence validation phase. |

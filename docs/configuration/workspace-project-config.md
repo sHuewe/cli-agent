@@ -53,8 +53,51 @@ An invalid or missing explicitly configured prompt is a startup error.
 With no `system_prompt` setting, cli-agent uses its existing built-in
 base prompt.
 
-The configured base prompt applies to the main agent and delegated sub-runs.
+The configured base prompt is the common fallback for Main, delegated
+sub-runs and Planning (which also receives its dedicated preparation instructions).
 Knowledge-specific prompts remain unchanged.
+
+### Optional Main/worker roles
+
+```toml
+[agent]
+system_prompt = "system.md"
+planning_enabled = true
+
+[agent.main]
+system_prompt = "orchestrator.md"
+exclude_mcp = ["signaldeck_energy", "signaldeck_climate"]
+
+[agent.sub_run]
+system_prompt = "analyst.md"
+exclude_mcp = []
+tool_description = "Workers can retrieve energy and climate measurements and analyze time series."
+```
+
+All three prompt files follow the same private workspace-file rules above.
+Main and sub-runs independently select their role-specific prompt if set,
+otherwise the common base prompt (including existing Flow/SDK base-prompt
+selection), otherwise the built-in default. Planning continues to use the
+common base prompt, not either role override. The product-generated policy
+and capability instructions remain in place. The custom worker description
+is appended to the built-in delegation tool description; it does not replace
+its technical contract or grant access.
+
+By default both roles receive the same configured MCP servers as before
+(subject to their existing intrinsic capability restrictions). Each exclusion
+list removes exact MCP server names only from its own role, both from the
+model's callable tools and from runtime authorization. A server excluded
+from Main can still be available to workers. The lists do not enable servers,
+override administrative approvals, bypass session disables or Flow tool
+allowlists, or alter the separate Knowledge phase. Planning retains its
+bounded informational catalog, showing worker-only MCP tools as available
+through delegation, not as callable Planning tools. Main receives no new
+informational worker catalog; use the delegation description and role prompts
+to explain worker responsibilities.
+
+These optional settings are also supported in the user configuration;
+project overrides take precedence. With neither role configured, the existing
+behavior is retained.
 
 ### Optional browser session system-prompt editor
 
@@ -65,9 +108,10 @@ allow_system_prompt_override = true
 ```
 
 This opt-in defaults to false and is rejected in the global user config.
-The embedded browser UI can edit only the same base prompt that
-`agent.system_prompt` replaces (or the built-in base prompt if no file is
-configured). Harness-generated tool, context and policy instructions are not
+The embedded browser UI edits the effective Main base prompt. If Main has
+its own configured prompt, this changes only Main; otherwise the editor
+continues to change the common base prompt as before. Harness-generated
+tool, context and policy instructions are not
 editable through this control. The editor requires the current browser
 session's authenticated tab lease; standalone API clients cannot use it.
 The value must be nonempty UTF-8 text of at most 256 KiB.

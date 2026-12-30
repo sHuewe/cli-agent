@@ -613,3 +613,23 @@ def test_eval_fixture_has_two_comparable_events_and_distinct_dst_instants() -> N
     assert first.astimezone(summer).strftime("%H:%M%z") == "02:30+0200"
     assert second.astimezone(winter).strftime("%H:%M%z") == "02:30+0100"
     assert second - first == timedelta(hours=1)
+
+
+def test_native_sub_run_does_not_restart_graph_after_invalid_result(monkeypatch, tmp_path):
+    import asyncio
+    from cli_agent.state.sub_runs import execute_sub_run
+    import cli_agent.runtime.product_phase as product_phase
+
+    seen = []
+    async def invalid_native_result(agent, *, messages, **kwargs):
+        seen.append(list(messages))
+        return "Invalid native output"
+
+    monkeypatch.setattr(product_phase, "run_product_phase", invalid_native_result)
+    agent = _agent(tmp_path)
+    with pytest.raises(ValueError, match="Sub-run did not return valid JSON"):
+        asyncio.run(execute_sub_run(agent, {
+            "task": "Investigate a bounded source and return a finding.", "skills": [],
+        }))
+    assert len(seen) == 1
+    assert agent._sub_runs[0]["status"] == "failed"

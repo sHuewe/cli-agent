@@ -945,8 +945,13 @@ connections. For individually reusable tools see the
 
 Types are exported from `cli_agent.sdk.phases`. Use the matching
 `*Dependencies` type (or a native agent with no declared dependencies).
-`PlanningOutput.plan` is nullable; when present it contains the existing
-`goal` and pending `steps`. The structured outputs are native Pydantic schemas;
+`PlanningOutput.plan` is nullable. The model-facing input schema contains a
+`goal` and up to 16 nonblank step descriptions (strings), e.g.
+`{"plan":{"goal":"Investigate","steps":["Read source","Compare results"]}}`.
+The host assigns deterministic `step_1`, `step_2`, ... IDs and pending statuses.
+SDK consumers still receive the existing typed `Plan` and `PlanStep` objects;
+fully validated legacy pending step objects remain accepted for compatibility.
+The structured outputs are native Pydantic schemas;
 models must support the selected native output mode. The managed default
 runtime still accepts its existing JSON-text wire protocol for compatibility.
 Image extraction and Main use plain text. Image extraction getter requires

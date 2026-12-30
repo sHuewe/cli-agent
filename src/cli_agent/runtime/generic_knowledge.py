@@ -27,13 +27,14 @@ def knowledge_catalog(agent):
     if config is None:
         return [], {}
     tools, routes = [], {}
+    enabled = getattr(agent, "_tool_is_globally_enabled", agent._tool_is_enabled)
     for server in config.mcp_servers:
         if server in INTERNAL_SERVERS or server not in agent._active_servers:
             continue
         for tool in agent._server_tools.get(server, ()):
             name = tool["function"]["name"]
             route = agent._tool_routes.get(name)
-            if route is None or route[2].name != server or not agent._tool_is_enabled(name):
+            if route is None or route[2].name != server or not enabled(name):
                 continue
             if (server == "os" and getattr(route[2], "built_in", False)
                     and route[1] not in OS_KNOWLEDGE_READ_TOOLS):

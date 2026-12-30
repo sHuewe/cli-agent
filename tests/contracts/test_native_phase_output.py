@@ -57,12 +57,18 @@ async def test_planning_native_output_retry_cannot_reopen_tools(contract, invali
         assert not contains(req, "satisfying the phase contract")
         return "finished"
 
-    contract.provider.script(first, repair, main)
+    def invalid_repair(req):
+        assert offered(req) == {FINAL}
+        assert contains(req, "satisfying the phase contract")
+        return '{"plan":null}'
+
+    contract.provider.script(first, invalid_repair, invalid_repair, repair, main)
     async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
         result = await agent.ask("Prepare only")
         assert result.answer == "finished"
         assert FINAL not in {t.name for t in await agent.list_tools()}
     assert approvals == []
+    assert sum(e.type == "model_started" and e.phase == "planning" for e in result.events) == 4
     assert not any(e.type == "tool_started" for e in result.events)
 
 
@@ -133,22 +139,30 @@ async def test_sub_output_cannot_mint_evidence_or_reuse_inherited_ids(contract):
     assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)
 
 
-async def test_multiple_planning_outputs_exhaust_the_existing_repair_budget(contract):
-    contract.project(agent_options="planning_enabled = true")
+@pytest.mark.parametrize("valid_last", [False, True])
+async def test_planning_allows_three_output_repairs_even_without_tool_budget(contract, valid_last):
+    contract.project(agent_options="planning_enabled = true\nmax_planning_tool_calls = 0")
 
     def ambiguous(req):
         assert offered(req) == {FINAL}
         return calls(call(FINAL, {"plan": None}), call(FINAL, {"plan": None}))
 
+    def correct(req):
+        assert offered(req) == {FINAL}
+        assert contains(req, "satisfying the phase contract")
+        return calls(call(FINAL, {"plan": {"goal": "Two tasks", "steps": ["Read L1", "Read L2"]}}))
+
     def main(req):
         assert FINAL not in offered(req)
-        return "continued without a plan"
+        assert contains(req, "Read L1") == valid_last
+        assert contains(req, "Read L2") == valid_last
+        return "continued"
 
-    contract.provider.script(ambiguous, ambiguous, main)
+    contract.provider.script(ambiguous, ambiguous, ambiguous, correct if valid_last else ambiguous, main)
     async with contract.builder(workspace_access="write").build() as agent:
         result = await agent.ask("Prepare only")
-    assert result.answer == "continued without a plan"
-    assert sum(e.type == "model_started" and e.phase == "planning" for e in result.events) == 2
+    assert result.answer == "continued"
+    assert sum(e.type == "model_started" and e.phase == "planning" for e in result.events) == 4
     assert not any(e.type == "tool_started" for e in result.events)
 
 
@@ -229,3 +243,68 @@ async def test_sub_retries_multiple_outputs_without_repeating_evidence_effect(co
     assert result.answer == "done"
     assert sum(e.type == "tool_started" and e.tool == ADD for e in result.events) == 1
     assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)
+
+
+async def test_planning_compact_output_is_installed_with_host_step_ids(contract):
+    contract.project(agent_options="planning_enabled = true")
+
+    def plan(req):
+        schema = next(t["function"]["parameters"] for t in req["tools"]
+                      if t["function"]["name"] == FINAL)
+        serialized = json.dumps(schema)
+        assert '"PlanStep"' not in serialized
+        assert '"pending"' not in serialized
+        return calls(call(FINAL, {"plan": {"goal": "Two tasks", "steps": ["Read L1", "Read L2"]}}))
+
+    def main(req):
+        assert contains(req, "step_1") and contains(req, "step_2")
+        assert contains(req, "Read L1") and contains(req, "Read L2")
+        assert FINAL not in offered(req)
+        return "done"
+
+    contract.provider.script(plan, main)
+    async with contract.builder(workspace_access="read").build() as agent:
+        result = await agent.ask("Analyze two inputs")
+        assert result.answer == "done"
+
+
+@pytest.mark.parametrize("save_first", [False, True])
+async def test_native_sub_empty_output_uses_one_retry_and_preserves_saved_evidence(contract, save_first):
+    def delegate(req):
+        return calls(call(START, {"task": "Check the user-provided observation", "skills": []}))
+
+    def save(req):
+        task = next(json.loads(m["content"]) for m in req["messages"]
+                    if m["role"] == "user" and isinstance(m.get("content"), str)
+                    and '"user_message_sources"' in m["content"])
+        ref = task["user_message_sources"][0]["source_ref"]
+        return calls(call(ADD, {"id": "child", "type": "observation",
+                                "statement": "Verified user observation", "source_refs": [ref]}))
+
+    def empty(req):
+        assert FINAL in offered(req)
+        # Native output schema is carried by the output tool, not duplicated
+        # in system instructions; the effect schemas remain on the wire.
+        assert not contains(req, "Final response JSON Schema")
+        assert not contains(req, "Available tools (only these may be called)")
+        return ""
+
+    def retry(req):
+        assert FINAL in offered(req)
+        assert contains(req, "satisfying the phase contract")
+        assert not contains(req, "You produced neither an answer nor a tool call")
+        assert not contains(req, "Return only a JSON object")
+        return ""
+
+    def main(req):
+        assert contains(req, "consecutive empty responses")
+        assert not contains(req, "Last final answer is not a valid sub-run result")
+        assert contains(req, "Verified user observation") is save_first
+        assert FINAL not in offered(req)
+        return "done"
+
+    contract.provider.script(delegate, *([save] if save_first else []), empty, retry, main)
+    async with contract.builder(workspace_access="read").build() as agent:
+        result = await agent.ask("User supplied an observation")
+        assert result.answer == "done"
+    assert sum(e.type == "model_started" and e.phase == "sub" for e in result.events) == (3 if save_first else 2)

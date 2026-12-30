@@ -123,6 +123,17 @@ class SubPhase(ConversationPhase):
             return [t for t in offered if _name(t) == ADD_EVIDENCE_TOOL_NAME]
         return offered
 
+    def finish_empty(self):
+        # Stop on consecutive empty answers rather than restarting the full
+        # child graph. Only return findings already accepted by the registry.
+        ids = sorted(self.native_tokens())[:16]
+        raise PhaseFinished(json.dumps({
+            "status": "partial" if ids else "failed",
+            "summary": "The sub-run model returned consecutive empty responses.",
+            "evidence_ids": ids, "confidence": "low",
+            "uncertainties": ["The assigned investigation could not be completed."],
+        }, ensure_ascii=False))
+
     def before_tool_batch(self, calls):
         if ((self.state.tool_calls < SUB_RUN_SOFT_TOOL_LIMIT
                 and self.state.tool_calls + len(calls) > SUB_RUN_SOFT_TOOL_LIMIT)

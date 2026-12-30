@@ -202,7 +202,9 @@ class AgentSession:
                 raise ValueError("System prompt must be valid UTF-8.") from exc
             if size > MAX_SYSTEM_PROMPT_BYTES:
                 raise ValueError("System prompt exceeds the size limit.")
-        self.agent.base_system_prompt = self._default_system_prompt if prompt is None else prompt
+        target = ("main_system_prompt" if getattr(self.agent, "main_system_prompt", None) is not None
+                  else "base_system_prompt")
+        setattr(self.agent, target, self._default_system_prompt if prompt is None else prompt)
         self._system_prompt_override = prompt
 
     def _manually_paused(self) -> bool:
@@ -314,7 +316,8 @@ class AgentSession:
             async with agent:
                 self.agent = agent
                 agent._run_pause_checkpoint = self.pause_checkpoint
-                self._default_system_prompt = getattr(agent, "base_system_prompt", None)
+                self._default_system_prompt = (getattr(agent, "main_system_prompt", None)
+                                               or getattr(agent, "base_system_prompt", None))
                 if not self._startup_ready.done():
                     self._startup_ready.set_result(None)
                 for initial_command in self.initial_commands:

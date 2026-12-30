@@ -26,6 +26,27 @@ class Plan(_Contract):
     goal: str = Field(min_length=1, max_length=300)
     steps: list[PlanStep] = Field(min_length=1, max_length=16)
 
+    @field_validator(
+        'steps', mode='before',
+        json_schema_input_type=Annotated[
+            list[Annotated[str, Field(min_length=1, max_length=320)]],
+            Field(min_length=1, max_length=16),
+        ],
+    )
+    @classmethod
+    def assign_step_ids(cls, value):
+        # The model-facing schema requests only descriptions. Keep the
+        # normalized SDK result and accept legacy fully validated pending
+        # step objects (e.g. existing SDK replacements and serialized plans).
+        if isinstance(value, list) and len(value) > 16:
+            raise ValueError("Plan requires at most 16 steps.")
+        if isinstance(value, list) and all(isinstance(step, str) for step in value):
+            return [
+                {'id': f'step_{index}', 'description': step, 'status': 'pending'}
+                for index, step in enumerate(value, 1)
+            ]
+        return value
+
     @model_validator(mode='after')
     def check_plan(self):
         from cli_agent.state.plan import validate_plan

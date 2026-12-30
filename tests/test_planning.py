@@ -246,11 +246,23 @@ def test_planning_catalog_bounds_serialized_descriptions_and_total_size():
         tool["function"]["description"] = "a" * 250000
     agent._model_tools = lambda: offered
     catalog = json.loads(_planning_main_tool_catalog(agent).split("\n", 1)[1])
-    assert 0 < len(catalog["tools"]) < len(offered)
+    assert len(catalog["tools"]) == len(offered)
     assert len(json.dumps(catalog["tools"])) <= MAX_PLANNING_TOOL_CATALOG_CHARS
-    assert len(catalog["tools"]) + catalog["omitted_tools"] == len(offered)
-    assert all(len(entry["description"]) == MAX_PLANNING_TOOL_DESCRIPTION_CHARS
+    assert catalog["omitted_tools"] == 0
+    assert all(0 < len(entry["description"]) <= MAX_PLANNING_TOOL_DESCRIPTION_CHARS
                and entry["description"].endswith("...") for entry in catalog["tools"])
+
+
+def test_planning_catalog_preserves_worker_only_marker_when_descriptions_shrink():
+    agent = PlanningHarness([], knowledge=False)
+    agent._model_tools = lambda: [_tool(f"main__tool_{i}") for i in range(100)]
+    agent._planning_worker_mcp_tools = lambda _: [_tool(f"worker__tool_{i}") for i in range(30)]
+    catalog = json.loads(_planning_main_tool_catalog(agent).split("\n", 1)[1])
+    assert len(json.dumps(catalog["tools"])) <= MAX_PLANNING_TOOL_CATALOG_CHARS
+    assert len(catalog["tools"]) + catalog["omitted_tools"] == 130
+    assert all(entry["description"].startswith("Available through a delegated sub-run only.")
+               for entry in catalog["tools"] if entry["name"].startswith("worker__"))
+    assert any(entry["name"].startswith("worker__") for entry in catalog["tools"])
 
 
 @pytest.mark.parametrize("knowledge,policy", [(False, None), (True, set()), (True, {REENTRY})])
@@ -632,3 +644,25 @@ def test_planning_mismatched_native_name_never_executes_original_call(monkeypatc
     assert observed == [REENTRY]
     assert result.status == "failed"
     assert not agent.questions and not agent._skills.calls
+
+
+def test_compact_planning_steps_are_normalized_and_legacy_steps_still_work():
+    expected = {"goal": "Scope", "steps": [
+        {"id": "step_1", "description": "Analyze each source", "status": "pending"},
+        {"id": "step_2", "description": "Compare findings", "status": "pending"},
+    ]}
+    compact = {"goal": "Scope", "steps": ["Analyze each source", "Compare findings"]}
+    assert _parse_plan(json.dumps({"plan": compact})) == expected
+    assert _parse_plan(json.dumps({"plan": PLAN})) == PLAN
+    agent = PlanningHarness([_answer(compact)], knowledge=False)
+    result = asyncio.run(run_planning(agent, "Investigate the sources"))
+    assert result.plan == expected
+    build_planning_handoff(agent, result)
+    assert agent._evidence_state.plan == expected
+
+
+@pytest.mark.parametrize("steps", [[], [" "], ["x" * 321], ["x"] * 17,
+                                    ["valid", {"id": "spoof", "description": "x", "status": "pending"}]])
+def test_compact_planning_rejects_invalid_steps(steps):
+    with pytest.raises(ValueError):
+        _parse_plan(json.dumps({"plan": {"goal": "Scope", "steps": steps}}))
