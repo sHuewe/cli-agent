@@ -73,6 +73,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         workspace_access: str | None = None,
         agent_timezone: str | None = None,
         system_prompt: str | None = None,
+        main_system_prompt: str | None = None,
+        sub_run_system_prompt: str | None = None,
+        main_exclude_mcp: tuple[str, ...] = (),
+        sub_run_exclude_mcp: tuple[str, ...] = (),
+        sub_run_tool_description: str | None = None,
         sdk_configless: bool = False,
         tool_allowlist: tuple[str, ...] | None = None,
         request_tool_limit: int | None = None,
@@ -117,6 +122,11 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         self.telemetry_config = TelemetryConfig()  # Set by configured entry points.
         self.config_file = config_file
         self.base_system_prompt = system_prompt if system_prompt is not None else BASE_SYSTEM_PROMPT
+        self.main_system_prompt = main_system_prompt
+        self.sub_run_system_prompt = sub_run_system_prompt
+        self._main_exclude_mcp = frozenset(main_exclude_mcp)
+        self._sub_run_exclude_mcp = frozenset(sub_run_exclude_mcp)
+        self._sub_run_tool_description = sub_run_tool_description
         self._knowledge_config_file = knowledge_config_file if sdk_configless else config_file
         self.agent_timezone = agent_timezone
         self._timezone = ZoneInfo(agent_timezone) if agent_timezone is not None else None
@@ -294,9 +304,12 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
             for name, instructions in self._server_instructions.items()
             if name in self._active_servers
             and getattr(self._server_configs.get(name), "main_enabled", True)
+            and self._mcp_server_in_role(name, role="main")
         ]
+        from cli_agent.state.sub_runs import configured_worker_delegation
         return render_main_prompt(
-            base_system_prompt=self.base_system_prompt,
+            base_system_prompt=self.main_system_prompt or self.base_system_prompt,
+            worker_delegation_configured=configured_worker_delegation(self),
             current_time=self._format_current_time(datetime.datetime.now(datetime.UTC)),
             available_tool_names=available_tool_names,
             active_instructions=active_instructions,
