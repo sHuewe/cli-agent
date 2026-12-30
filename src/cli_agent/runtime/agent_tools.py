@@ -75,7 +75,8 @@ class AgentToolsMixin:
         if not known and tool_name not in getattr(self, "_a2a_clients", {}):
             raise ValueError(f"Unbekanntes MCP-Tool oder A2A-Tool: {tool_name}")
 
-        was_enabled = self._tool_is_enabled(tool_name)
+        # The toggle controls shared availability, not the current role filter.
+        was_enabled = self._tool_is_globally_enabled(tool_name)
         if enabled:
             self._disabled_tools.discard(tool_name)
         else:
@@ -84,6 +85,7 @@ class AgentToolsMixin:
         return was_enabled != enabled
 
     def tool_states_snapshot(self) -> list[dict[str, Any]]:
+        """Shared toggle states; the model tool catalog reflects role availability."""
         result: list[dict[str, Any]] = []
         for server_name, tools in self._server_tools.items():
             for tool in tools:
@@ -100,7 +102,7 @@ class AgentToolsMixin:
                         "server_enabled": server_enabled,
                         "enabled": (
                             server_enabled
-                            and self._tool_is_enabled(name)
+                            and self._tool_is_globally_enabled(name)
                         ),
                     }
                 )
@@ -108,7 +110,7 @@ class AgentToolsMixin:
             result.append({"server": "A2A", "name": name,
                            "description": client.description or "",
                            "server_enabled": client.description is not None,
-                           "enabled": client.description is not None and self._tool_is_enabled(name)})
+                           "enabled": client.description is not None and self._tool_is_globally_enabled(name)})
         return result
 
     def _skill_tools(self) -> list[dict[str, Any]]:
