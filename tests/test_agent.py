@@ -1368,6 +1368,49 @@ def test_per_tool_runtime_toggle_filters_model_tools(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("excluded_role", ["main", "sub"])
+def test_role_exclusions_do_not_change_session_tool_toggle_state(tmp_path, excluded_role):
+    from cli_agent.runtime.sub_run_scope import sub_run_scope
+
+    agent = make_agent(tmp_path)
+    name = "demo__read"
+    server = McpServerConfig(name="demo", command="unused")
+    agent._server_configs["demo"] = server
+    agent._active_servers.add("demo")
+    agent._server_tools["demo"] = [
+        {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}},
+    ]
+    agent._tool_routes[name] = (FakeSession(), "read", server)
+    if excluded_role == "main":
+        agent._main_exclude_mcp = frozenset({"demo"})
+    else:
+        agent._sub_run_exclude_mcp = frozenset({"demo"})
+
+    def enabled():
+        state = next(tool for tool in agent.tool_states_snapshot() if tool["name"] == name)
+        assert state["server_enabled"]
+        return state["enabled"]
+
+    def offered():
+        return name in {tool["function"]["name"] for tool in agent._model_tools()}
+
+    def assert_state(shared_enabled):
+        assert enabled() is shared_enabled
+        assert offered() is (shared_enabled and excluded_role != "main")
+        with sub_run_scope(agent, evidence=agent._evidence_state, artifact_refs=set(),
+                           skills=None, sandbox=None):
+            assert enabled() is shared_enabled
+            assert offered() is (shared_enabled and excluded_role != "sub")
+
+    assert_state(True)
+    # Mirror the UI, which sends the inverse of the displayed session state.
+    assert agent.set_tool_enabled(name, enabled=not enabled()) is True
+    assert_state(False)
+    assert agent.set_tool_enabled(name, enabled=False) is False
+    assert agent.set_tool_enabled(name, enabled=not enabled()) is True
+    assert_state(True)
+    assert agent.set_tool_enabled(name, enabled=True) is False
+
 def test_unknown_tool_cannot_be_toggled(tmp_path: Path) -> None:
     agent = make_agent(tmp_path)
 
