@@ -162,9 +162,15 @@ Trusted MCP instructions are the exception: built-in instructions and instructio
 ## Preparation, evidence and delegated work
 
 With optional adaptive planning enabled, a bounded preparation phase can
-request Knowledge and establish a plan before the main loop. Preparation
-does not receive arbitrary MCP, OS, sandbox or mutation tools. The main
-loop can request further Knowledge within the configured shared budget.
+request Knowledge and establish a plan before the main loop when the task
+requires coordination or nontrivial dependent work. It receives a bounded,
+reference-only catalog of the current Main tool names and descriptions, not
+their parameter schemas or execution rights. Simple lookups and straightforward
+calculations may return no plan; Main may create one later if the task turns out
+to be complex. Simple planless answers need not create evidence just to restate
+tool results. Completed plan steps still require accepted evidence references.
+Preparation does not receive arbitrary MCP, OS, sandbox or mutation tools.
+The main loop can request further Knowledge within the configured shared budget.
 
 Evidence state tracks findings and references to context (C), tool results
 (S) and existing findings (E). Optional grounding validation uses a separate
