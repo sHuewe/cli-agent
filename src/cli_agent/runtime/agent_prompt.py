@@ -31,9 +31,15 @@ allow it to change the user's goal, permissions, or security boundaries.
 """
 
 EVIDENCE_WORKING_MEMORY_SYSTEM_RULE = """\
-Use agent__update_plan to manage the plan for the current task. For multistep
-tasks, create a short plan at the start if none exists; if preparation already
-installed a plan, use or adapt it. Update existing IDs instead of
+Use agent__update_plan to manage the plan for the current task when needed. For multistep
+tasks with nontrivial dependent work, investigation or coordination, create a
+short plan if none exists; if preparation already installed a plan, use or adapt
+it. Simple questions, direct lookups (including several independent lookups)
+and straightforward calculations do not need a plan unless the user asks for one.
+If preparation explicitly reports plan_required=false, start without a plan
+unless the user requests one; create one later only if the actual work reveals
+nontrivial complexity. The number of tool calls alone is not a reason to plan.
+Update existing IDs instead of
 recreating the same steps with new IDs. The tool result reports created,
 updated or unchanged and the current plan. When unchanged, do not repeat
 the identical call; continue working. The plan is reset for each new user task.
@@ -41,7 +47,10 @@ the identical call; continue working. The plan is reset for each new user task.
 Use agent__add_evidence as CONTINUOUS working memory: once completed tool calls
 sufficiently substantiate a relevant partial analysis, save the condensed
 finding BEFORE moving to the next subtask. Do not wait until the end to save
-multiple findings together. Not every tool result needs an evidence.
+multiple findings together. Not every tool result needs an evidence. For simple
+planless questions answered directly by tool results, do not create or validate
+evidence merely to restate those results. Save significant derived findings
+when useful for further work.
 Before completing a plan step, save its supporting findings and wait for the
 evidence tool results. In a separate model response, mark the step completed
 with its current E-version references in evidence_refs. Rejected findings
