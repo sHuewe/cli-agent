@@ -133,6 +133,36 @@ def test_validation_output_requires_refs_exclusively_for_expansion():
         EvidenceValidationOutput(status="supported", reason="checked", source_refs=["S1"])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason_length", [1001, 2000, 2001])
+async def test_product_validation_reason_length_limit(reason_length):
+    state = ProductEvidenceSession()
+    _, _, _, _, _, args = data_sources(state)
+    reason = "a" * reason_length
+    response = "```json\n" + json.dumps({"status": "supported", "reason": reason}) + "\n```"
+    calls = []
+
+    class Validator:
+        async def chat(self, *, messages, tools):
+            assert not tools
+            calls.append(messages)
+            return {"content": response}
+
+    owner = SimpleNamespace(_evidence_validation_enabled=True, model_client=Validator())
+    answer = await invoke_evidence(owner, state, "add_evidence", args)
+    if reason_length <= 2000:
+        assert answer["validation_status"] == "supported"
+        assert len(calls) == 1
+        assert owner._evidence_validation_runs[0]["processing_result"]["reason"] == reason
+        assert state.evidences["finding"]["validation_status"] == "supported"
+    else:
+        assert answer["status"] == "error"
+        assert len(calls) == 2
+        assert all(run["processing_result"]["error_type"] == "ValidationError"
+                   for run in owner._evidence_validation_runs)
+        assert not state.evidences and not state.compacted
+
+
 def test_recall_is_paged_and_only_for_compacted_retained_tool_sources(monkeypatch):
     state = EvidenceSession()
     content = "😀" * (MAX_SOURCE_RECALL_CHARS + 3)
