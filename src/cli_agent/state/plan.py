@@ -8,6 +8,7 @@ from typing import Any
 MAX_PLAN_STEPS = 16
 MAX_PLAN_GOAL_LENGTH = 300
 MAX_PLAN_DESCRIPTION_LENGTH = 320
+MAX_PLAN_EVIDENCE_REFS = 16
 _PLAN_STATUSES = frozenset({"pending", "in_progress", "completed", "blocked", "skipped"})
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 
@@ -21,10 +22,9 @@ def validate_plan(value: Any) -> dict[str, Any]:
         raise ValueError("Plan requires between 1 and 16 steps.")
     seen: set[str] = set()
     for step in steps:
-        if not isinstance(step, dict) or set(step) != {
-            "id", "description", "status",
-        }:
-            raise ValueError("Plan step requires exactly id, description and status.")
+        required = {"id", "description", "status"}
+        if not isinstance(step, dict) or not required <= set(step) <= required | {"evidence_refs"}:
+            raise ValueError("Plan step requires id, description and status; evidence_refs is optional.")
         step_id, description, status = (
             step["id"], step["description"], step["status"],
         )
@@ -38,6 +38,11 @@ def validate_plan(value: Any) -> dict[str, Any]:
             raise ValueError("Beschreibung des Planschritts fehlt oder ist zu lang.")
         if not isinstance(status, str) or status not in _PLAN_STATUSES:
             raise ValueError("Invalid plan step status.")
+        refs = step.get("evidence_refs", [])
+        if (not isinstance(refs, list) or len(refs) > MAX_PLAN_EVIDENCE_REFS
+                or any(not isinstance(ref, str) or not re.fullmatch(r"E[1-9][0-9]{0,4}", ref)
+                       for ref in refs) or len(refs) != len(set(refs))):
+            raise ValueError("Plan evidence_refs must be distinct E references (at most 16).")
     return copy.deepcopy(value)
 
 
@@ -54,7 +59,8 @@ class PlanState:
         return {
             "goal": plan["goal"],
             "steps": [
-                {"id": step["id"], "status": step["status"]}
+                {"id": step["id"], "status": step["status"],
+                 **({"evidence_refs": list(step["evidence_refs"])} if "evidence_refs" in step else {})}
                 for step in plan["steps"]
             ],
         }
@@ -74,9 +80,9 @@ class PlanState:
                 changes.append({"id": step_id, "action": "added", "status": step["status"]})
             else:
                 fields = {
-                    key: {"before": previous[key], "after": step[key]}
-                    for key in ("description", "status")
-                    if previous[key] != step[key]
+                    key: {"before": copy.deepcopy(previous.get(key)), "after": copy.deepcopy(step.get(key))}
+                    for key in ("description", "status", "evidence_refs")
+                    if previous.get(key) != step.get(key)
                 }
                 if fields:
                     changes.append({"id": step_id, "action": "changed", "fields": fields})
@@ -109,7 +115,7 @@ class PlanState:
             seen = set()
             for patch in args.get("steps", []):
                 if (not isinstance(patch, dict) or "id" not in patch
-                        or set(patch) - {"id", "description", "status"}):
+                        or set(patch) - {"id", "description", "status", "evidence_refs"}):
                     raise ValueError("Planschritt braucht id sowie optionale description/status.")
                 sid = patch["id"]
                 if sid in seen:
@@ -117,7 +123,7 @@ class PlanState:
                 seen.add(sid)
                 old = next((v for v in candidate["steps"] if v["id"] == sid), None)
                 if old is None:
-                    if set(patch) != {"id", "description", "status"}:
+                    if not {"id", "description", "status"} <= set(patch):
                         raise ValueError("Neuer Planschritt braucht description und status.")
                     candidate["steps"].append(copy.deepcopy(patch))
                 else:
@@ -147,7 +153,10 @@ PLAN_TOOL = {
         "description": (
             "Create or patch only the current task's plan. Initially provide goal and "
             "complete steps (id, description, status). On later calls patch steps by id "
-            "(e.g. only id and status); new steps need description and status. "
+            "(e.g. id and status); new steps need description and status. "
+            "To mark a step completed when evidence is enabled, supply current E-version "
+            "references in evidence_refs. First save and validate the findings in a separate "
+            "model response. Referenced findings remain protected for the rest of the task. "
             "Plan is reset for each new user task; evidences stay in this session."
         ),
         "parameters": {
@@ -165,6 +174,8 @@ PLAN_TOOL = {
                             "id": {"type": "string", "maxLength": 80},
                             "description": {"type": "string", "maxLength": MAX_PLAN_DESCRIPTION_LENGTH},
                             "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "skipped"]},
+                            "evidence_refs": {"type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
+                                              "uniqueItems": True, "items": {"type": "string", "pattern": "^E[1-9][0-9]{0,4}$"}},
                         },
                     },
                 },

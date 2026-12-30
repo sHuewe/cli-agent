@@ -17,7 +17,10 @@ from types import SimpleNamespace
 from pydantic_ai import ModelRetry
 from pydantic_ai.capabilities import AbstractCapability
 
-from cli_agent.evidence.capability import EvidenceCapability, EVIDENCE_TOOL_NAMES
+from cli_agent.evidence.capability import (
+    EvidenceCapability, EVIDENCE_TOOL_NAMES, ADD_EVIDENCE_TOOL_NAME,
+    UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
+)
 from cli_agent.evidence.core import EvidenceInputError
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.models.image_input import user_message
@@ -196,6 +199,18 @@ class EvidenceProductBridge(AbstractCapability):
                                    evidence_state=self.phase.agent._evidence_state)
         return replace(request_context, messages=messages)
 
+    async def after_model_request(self, ctx, *, request_context, response):
+        if self.override:
+            # SDK replacement agents split native and external tool batches.
+            # Remember the original response before either category executes.
+            mutations = {ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME}
+            from pydantic_ai.messages import ToolCallPart
+            self.phase.allow_plan_completion = not any(
+                isinstance(part, ToolCallPart) and part.tool_name in mutations
+                for part in response.parts
+            )
+        return response
+
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if tool_def.name not in EVIDENCE_TOOL_NAMES:
             return await handler(args)
@@ -230,6 +245,18 @@ class EvidenceProductBridge(AbstractCapability):
         raise error
 
 
+def _retainable_failed_evidence_args(raw_args):
+    try:
+        # The valid evidence schema has bounded statements, IDs and source
+        # lists. Keep normal failures, but cap the serialized replay size.
+        if isinstance(raw_args, str) and len(raw_args.encode("utf-8")) > 8192:
+            return False
+        args = parse_tool_arguments(raw_args)
+        return len(json.dumps(args, ensure_ascii=False, allow_nan=False).encode("utf-8")) <= 8192
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
 async def record_evidence_tool(phase, call_id, name, operation, *, deps=None):
     owner = phase.agent
     callback = getattr(owner, "event_callback", None)
@@ -248,9 +275,12 @@ async def record_evidence_tool(phase, call_id, name, operation, *, deps=None):
         content = json.dumps(result, ensure_ascii=False)
         phase.results[call_id] = content
         phase.messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
-        # Keep raw arguments in gated trace only, never repeat them to the model.
+        # Successful changes are reflected in the current evidence snapshot.
+        # Keep bounded failed proposals for the model to correct. Never retain
+        # arbitrary malformed/oversized payloads in the working transcript.
         matching = next(c for c in phase.pending["tool_calls"] if c["id"] == call_id)
-        matching["function"]["arguments"] = {}
+        if status == "success" or not _retainable_failed_evidence_args(raw_args):
+            matching["function"]["arguments"] = {}
         phase.state.tool_calls += 1
         if deps is not None and phase.phase == "sub":
             deps.new_evidence_ids.update(phase.native_tokens())

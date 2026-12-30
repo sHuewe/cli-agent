@@ -444,3 +444,41 @@ def test_optional_planning_replaces_only_the_initial_knowledge_call(enabled, mon
         {"role": "user", "content": "Complex task"},
         {"role": "assistant", "content": "answer"},
     ]
+
+
+@pytest.mark.parametrize("frontend_handoff", [False, True])
+def test_final_answer_releases_plan_protection(frontend_handoff):
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    agent = ConversationHarness()
+    state = agent._evidence_state = ProductEvidenceSession()
+
+    async def run_model_loop(**kwargs):
+        ref = state.register_context("knowledge", "data", "21 C")
+        state.add_evidence({"id": "fact", "type": "observation",
+                            "statement": "21 C", "source_refs": [ref]})
+        state.sync_evidence_sources()
+        state.update_plan({"goal": "Read", "steps": [
+            {"id": "read", "description": "Read", "status": "completed",
+             "evidence_refs": [state.evidence_source_refs["fact"]]},
+        ]})
+        assert state.protected_evidence_ids == {"fact"}
+        if frontend_handoff:
+            raise FrontendToolHandoff([], {"role": "assistant", "content": ""})
+        return "answer"
+
+    agent._run_model_loop = run_model_loop
+    if frontend_handoff:
+        with pytest.raises(FrontendToolHandoff):
+            asyncio.run(agent.ask("Read"))
+        assert state.protected_evidence_ids == {"fact"}
+
+        async def resume(**kwargs):
+            assert state.protected_evidence_ids == {"fact"}
+            return "answer"
+
+        agent._run_model_loop = resume
+        assert asyncio.run(agent.continue_after_frontend_tools([])) == "answer"
+    else:
+        assert asyncio.run(agent.ask("Read")) == "answer"
+    assert state.plan["steps"][0]["status"] == "completed"
+    assert not state.protected_evidence_ids

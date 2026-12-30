@@ -76,9 +76,10 @@ def test_new_task_preserves_evidence_but_not_plan_or_expired_paths():
 def test_plan_and_evidence_updates_are_independent():
     state = ProductEvidenceSession()
     state.update_plan(_plan())
-    state.update_plan({"steps": [{"id": "read", "status": "completed"}]})
+    with pytest.raises(ValueError, match="requires evidence_refs"):
+        state.update_plan({"steps": [{"id": "read", "status": "completed"}]})
     assert state.plan["steps"][0]["description"] == "Read data"
-    assert state.plan["steps"][0]["status"] == "completed"
+    assert state.plan["steps"][0]["status"] == "in_progress"
     state.register_result("call-a", tool_name="sensor")
     state.add_evidence({"id": "note", "type": "observation", "statement": "Initial",
                         "source_refs": ["S1"]})
@@ -344,5 +345,7 @@ def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
     assert "S900" in str(requests[1]["arguments"])
     assert "Unbekannte source_ref" in results[1]["result"]
     assert "debug_updates" not in state.snapshot()
-    assert all(c["function"]["arguments"] == {}
-               for m in messages for c in m.get("tool_calls", []))
+    arguments = {c["id"]: c["function"]["arguments"]
+                 for m in messages for c in m.get("tool_calls", [])}
+    assert arguments["valid-plan"] == {}
+    assert "S900" in str(arguments["invalid-evidence"])

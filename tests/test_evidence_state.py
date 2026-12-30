@@ -416,7 +416,8 @@ def test_evidence_updates_use_regular_tool_activity_events():
         }
     ]
     assert len(internal) == 2
-    assert all(call["function"]["arguments"] == {} for call in internal)
+    assert internal[0]["function"]["arguments"] == {}
+    assert "missing" in str(internal[1]["function"]["arguments"])
     assert evidence.evidences["a"]["statement"] == "Observed value."
     assert any(
         m.get("tool_call_id") == "evidence-error"
@@ -490,7 +491,9 @@ def test_evidence_is_independent_of_plan_status():
     state.register_result("call-1", tool_name="sensor__read")
     state.add_evidence(_entry())
     before = copy.deepcopy(state.evidences)
-    state.update_plan({"steps": [{"id": "identify", "status": "completed"}]})
+    state.sync_evidence_sources()
+    state.update_plan({"steps": [{"id": "identify", "status": "completed",
+                                  "evidence_refs": [state.evidence_source_refs["e0"]]}]})
     assert state.evidences == before
     assert "plan_step_id" not in state.evidences["e0"]
     assert state.plan["steps"][0]["status"] == "completed"
@@ -537,7 +540,11 @@ def test_plan_is_bounded_and_does_not_force_trivial_tasks_to_plan():
 def test_partial_plan_status_update_and_atomic_failures():
     state = ProductEvidenceSession()
     state.update_plan(_plan())
-    state.update_plan({"steps": [{"id": "identify", "status": "completed"}]})
+    state.register_result("call-1", tool_name="sensor")
+    state.add_evidence(_entry())
+    state.sync_evidence_sources()
+    state.update_plan({"steps": [{"id": "identify", "status": "completed",
+                                  "evidence_refs": [state.evidence_source_refs["e0"]]}]})
     assert state.plan["steps"][0]["status"] == "completed"
     assert state.plan["steps"][1]["status"] == "pending"
     before = state.snapshot()

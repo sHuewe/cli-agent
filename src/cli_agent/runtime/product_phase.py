@@ -82,11 +82,14 @@ class PhaseRunState:
 
 # Product-owned handlers remain behind native deferral: their ordering is
 # part of the public batch contract (backend, plan, sub-run, publish, UI).
-async def _update_plan(agent, raw_arguments, messages, call_id):
+async def _update_plan(agent, raw_arguments, messages, call_id, *, allow_completion=True):
     evidence = agent._evidence_state
     try:
         args = parse_tool_arguments(raw_arguments)
-        return "success", json.dumps(evidence.update_plan(args), ensure_ascii=False)
+        return "success", json.dumps(evidence.update_plan(
+            args, validation_required=getattr(agent, "_evidence_validation_enabled", False),
+            allow_completion=allow_completion,
+        ), ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         return "error", json.dumps({"status": "error", "error": str(exc)[:1800],
                                     "plan": evidence.compact_plan(evidence.plan)}, ensure_ascii=False)
@@ -120,7 +123,16 @@ async def _publish_artifact(agent, raw_arguments, messages, call_id):
         return "error", "Could not publish download: " + str(exc)[:500]
 
 
-async def _run_internal_effect(agent, call, messages, phase, handler):
+def _bounded_plan_args(raw_args):
+    try:
+        if isinstance(raw_args, str) and len(raw_args.encode("utf-8")) > 32768:
+            return False
+        return len(json.dumps(parse_tool_arguments(raw_args), ensure_ascii=False, allow_nan=False).encode("utf-8")) <= 32768
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
+async def _run_internal_effect(agent, call, messages, phase, handler, *, allow_plan_completion=True):
     """Common lifecycle, diagnostics and native return metadata."""
     call_id = call["id"]
     function = call["function"]
@@ -133,10 +145,13 @@ async def _run_internal_effect(agent, call, messages, phase, handler):
     recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
     if recorder is not None:
         recorder(call_id, raw_args)
-    status, content = await handler(agent, raw_args, messages, call_id)
-    trace_event(agent, "tool.result", phase=phase, tool=name, call_id=call_id, result=content, status=status)
     if name == PLAN_TOOL_NAME:
-        # Keep the canonical protocol pair, not the potentially large payload.
+        status, content = await handler(agent, raw_args, messages, call_id, allow_completion=allow_plan_completion)
+    else:
+        status, content = await handler(agent, raw_args, messages, call_id)
+    trace_event(agent, "tool.result", phase=phase, tool=name, call_id=call_id, result=content, status=status)
+    if name == PLAN_TOOL_NAME and (status == "success" or not _bounded_plan_args(raw_args)):
+        # Successful updates are reflected in current plan state.
         function["arguments"] = {}
     result = {"role": "tool", "tool_call_id": call_id, "content": content}
     record_tool_result(agent, result, name, success=status == "success")
@@ -183,7 +198,7 @@ def _partition_effects(agent, phase, tool_calls):
 async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
                          enabled_server_names, max_tool_calls, phase, knowledge_state,
                          state,
-                         transient_rejections):
+                         transient_rejections, allow_plan_completion=True):
     """Dispatch one already admitted batch at the product effect boundary.
 
     The native framework owns iteration and deferred requests/results. Keep
@@ -191,6 +206,12 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
     """
     if state.tool_calls + len(tool_calls) > max_tool_calls:
         raise RuntimeError(f"Abbruch in Phase {phase!r} nach {max_tool_calls} Tool-Aufrufen.")
+    # The complete assistant response is the dependency barrier. Native
+    # evidence tools may execute outside this external effect dispatcher.
+    mutations = {ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME}
+    allow_plan_completion = allow_plan_completion and not any(
+        call.get("function", {}).get("name") in mutations for call in message.get("tool_calls", [])
+    )
     backend, internal, frontend = _partition_effects(agent, phase, tool_calls)
     state.tool_calls += len(frontend)
     if phase == "knowledge":
@@ -208,7 +229,8 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
     for handler, group in internal:
         for call in group:
             state.tool_calls += 1
-            await _run_internal_effect(agent, call, messages, phase, handler)
+            await _run_internal_effect(agent, call, messages, phase, handler,
+                                       allow_plan_completion=allow_plan_completion)
     if frontend:
         from cli_agent.interfaces.ag_ui_frontend_tools import FrontendToolHandoff
         raise FrontendToolHandoff(frontend, message)

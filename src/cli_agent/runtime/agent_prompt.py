@@ -41,7 +41,12 @@ the identical call; continue working. The plan is reset for each new user task.
 Use agent__add_evidence as CONTINUOUS working memory: once completed tool calls
 sufficiently substantiate a relevant partial analysis, save the condensed
 finding BEFORE moving to the next subtask. Do not wait until the end to save
-multiple findings together. Not every tool result or plan step needs an evidence.
+multiple findings together. Not every tool result needs an evidence.
+Before completing a plan step, save its supporting findings and wait for the
+evidence tool results. In a separate model response, mark the step completed
+with its current E-version references in evidence_refs. Rejected findings
+cannot justify completion. Completed steps protect referenced findings from
+model updates, deletion and cleanup until the final answer.
 Keep evidence statements concise: a precise finding with required numbers,
 limits, and uncertainties, not the investigation history or raw data.
 Prefer one independently verifiable finding per evidence. Split unrelated

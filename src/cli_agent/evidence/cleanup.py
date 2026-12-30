@@ -9,7 +9,7 @@ def _validate_statement(value: Any) -> None:
         raise ValueError("Cleanup statement must contain 1-1200 characters.")
 
 
-def apply_cleanup_delta(state: Any, delta: Any) -> bool:
+def apply_cleanup_delta(state: Any, delta: Any, *, readonly_ids: frozenset[str] = frozenset()) -> bool:
     """Validate the WHOLE delta and atomically commit it, or change nothing."""
     if not isinstance(delta, dict) or set(delta) != {"remove", "update", "merge"}:
         raise ValueError("Cleanup JSON must have exactly remove, update, merge.")
@@ -23,6 +23,8 @@ def apply_cleanup_delta(state: Any, delta: Any) -> bool:
     def claim(evidence_id: Any) -> None:
         if not isinstance(evidence_id, str) or evidence_id not in before:
             raise ValueError("Unknown evidence id in cleanup.")
+        if evidence_id in readonly_ids:
+            raise ValueError("Read-only evidence cannot participate in cleanup.")
         if evidence_id in involved:
             raise ValueError("Evidence appears in multiple cleanup operations.")
         involved.add(evidence_id)

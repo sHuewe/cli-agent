@@ -282,6 +282,8 @@ class ConversationMixin:
                 {"role": "assistant", "content": answer},
             ]
         )
+        if evidence is not None:
+            evidence.unprotect_evidences()
         trace_event(self, "turn.completed", answer=answer)
         return answer
 
@@ -425,6 +427,8 @@ class ConversationMixin:
             user_message(prompt, original_images),
             {"role": "assistant", "content": answer},
         ])
+        if evidence is not None:
+            evidence.unprotect_evidences()
         trace_event(self, "turn.completed", answer=answer)
         return answer
 

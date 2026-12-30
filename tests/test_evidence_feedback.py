@@ -19,11 +19,16 @@ def test_plan_creation_update_and_noop_feedback():
     created = state.update_plan(_plan())
     assert created["status"] == "created"
     assert created["plan"]["steps"][0] == {"id": "s1", "status": "in_progress"}
-    updated = state.update_plan({"steps": [{"id": "s1", "status": "completed"}]})
+    ref = state.register_context("knowledge", "data", "Loaded")
+    state.add_evidence({"id": "loaded", "type": "observation", "statement": "Loaded", "source_refs": [ref]})
+    state.sync_evidence_sources()
+    e_ref = state.evidence_source_refs["loaded"]
+    updated = state.update_plan({"steps": [{"id": "s1", "status": "completed", "evidence_refs": [e_ref]}]})
     assert updated["status"] == "updated"
     assert updated["changes"] == [{
         "id": "s1", "action": "changed",
-        "fields": {"status": {"before": "in_progress", "after": "completed"}},
+        "fields": {"status": {"before": "in_progress", "after": "completed"},
+                   "evidence_refs": {"before": None, "after": [e_ref]}},
     }]
     repeated = state.update_plan({"steps": [{"id": "s1", "status": "completed"}]})
     assert repeated["status"] == "unchanged"
