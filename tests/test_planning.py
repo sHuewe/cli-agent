@@ -137,6 +137,20 @@ class PlanningHarness:
         self.dumps.append((name, value))
 
 
+@pytest.mark.parametrize("knowledge", [False, True])
+def test_legacy_planning_prompt_requests_json_text(knowledge):
+    agent = PlanningHarness([_answer()], knowledge=knowledge)
+    result = asyncio.run(run_planning(agent, "Simple question"))
+    assert result.status == "completed"
+    messages, tools = agent.model_client.calls[0]
+    prompt = messages[0]["content"]
+    assert 'Return {"plan":null} or {"plan":{"goal":"...","steps":["first task","second task"]}}.' in prompt
+    assert "Return only JSON text" in prompt
+    assert "final_result" not in prompt
+    assert ("No preparation tools are available" in prompt) == (not knowledge)
+    assert bool(tools) == knowledge
+
+
 def test_adaptive_planning_handoff_preserves_sources_and_reuses_plan_state():
     agent = PlanningHarness([
         _call(REENTRY, {"question": "Which requirements?"}),

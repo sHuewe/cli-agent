@@ -56,13 +56,16 @@ async def run_managed_graph(phase, *, prompt, request_limit, retries, validate, 
     """Configure and run one native graph; never execute a second model loop."""
     structured = phase.phase in STRUCTURED_PHASES and supports_native_output(phase.agent.model_client)
     output_type = PHASE_CONTRACTS[phase.phase][1] if structured else str
+    output_description = None
     if structured:
         capabilities = [PhaseOutputFeedback(phase), *capabilities]
         validate = phase.validate_native
         if phase.phase == "planning":
             retries = {"tools": retries, "output": PLANNING_OUTPUT_RETRIES}
+            output_description = "Submit the planning decision (plan or null) without executing any actions."
     native = AgentFactory(ProjectedModel(phase, structured=structured)).create(
-        instructions="", output_type=ToolOutput(output_type, name=OUTPUT_NAME) if structured else str,
+        instructions="",
+        output_type=ToolOutput(output_type, name=OUTPUT_NAME, description=output_description) if structured else str,
         deps_type=object, toolsets=[PolicyToolset(phase)],
         capabilities=[HandleDeferredToolCalls(phase.resolve_deferred), *capabilities],
         retries=retries, end_strategy="exhaustive", max_tool_concurrency=1,
