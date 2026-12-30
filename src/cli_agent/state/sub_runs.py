@@ -103,9 +103,28 @@ SUB_RUN_TOOL = {
 }
 
 
+def configured_worker_delegation(agent: Any) -> bool:
+    return bool(getattr(agent, "main_system_prompt", None)
+                or getattr(agent, "_main_exclude_mcp", ())
+                or getattr(agent, "_sub_run_tool_description", None))
+
+
 def sub_run_tool(agent: Any) -> dict[str, Any]:
     """Build the current schema without mutating the shared definition."""
     tool = copy.deepcopy(SUB_RUN_TOOL)
+    if configured_worker_delegation(agent):
+        function = tool["function"]
+        function["description"] = function["description"].replace(
+            "Do not delegate several plan steps or the entire user request in one call.",
+            "Do not delegate several plan steps or a complex entire request in one call.",
+        ).replace(
+            "Do not delegate trivial queries, calculations, plan updates or short summaries.",
+            "Delegate simple factual lookups or calculations when required by the configured "
+            "coordinator role or unavailable directly. Keep plan updates and final summaries in Main.",
+        )
+    description = getattr(agent, "_sub_run_tool_description", None)
+    if description:
+        tool["function"]["description"] += "\n\nConfigured worker capabilities: " + description
     active = sorted(getattr(getattr(agent, "_skills", None), "active", {}))
     field = tool["function"]["parameters"]["properties"]["skills"]
     field["maxItems"] = min(8, len(active))
@@ -304,14 +323,15 @@ async def _delegated_messages(agent: Any, request: SubRunRequest, local: Product
         MCP_INSTRUCTION_SYSTEM_RULE, REFERENCE_CONTEXT_SYSTEM_RULE,
     )
     names = [tool["function"]["name"] for tool in tools]
+    role_allowed = getattr(agent, "_mcp_server_in_role", lambda name, **_: True)
     active_instructions = [
         (name, instructions)
         for name, instructions in agent._server_instructions.items()
-        if name in agent._active_servers
+        if name in agent._active_servers and role_allowed(name, role="sub")
     ]
     reference_context = agent._build_reference_context_message(knowledge=None, source_state=local)
     parts = [
-        getattr(agent, "base_system_prompt", BASE_SYSTEM_PROMPT),
+        getattr(agent, "sub_run_system_prompt", None) or getattr(agent, "base_system_prompt", BASE_SYSTEM_PROMPT),
         agent._format_current_time(datetime.datetime.now(datetime.UTC)),
     ]
     if names:
@@ -450,12 +470,9 @@ async def execute_sub_run(
     child_skills, child_sandbox = _delegated_resources(agent, request)
     delegated = prepare_delegated_evidence(parent, request.evidence_ids)
     local = delegated.local
-    tools = _delegated_tools(agent, local, child_skills, child_sandbox)
-    messages = await _delegated_messages(agent, request, local, delegated.context, tools, child_skills)
-
     run_id = "sub-" + uuid.uuid4().hex[:12]
     # Keep the independent child state available for diagnostics after restore.
-    record = {"id": run_id, "task": request.task, "messages": messages, "tools": [],
+    record = {"id": run_id, "task": request.task, "messages": [], "tools": [],
               "evidence_state": local, "status": "running"}
     agent._sub_runs.append(record)
     try:
@@ -463,6 +480,11 @@ async def execute_sub_run(
         # Restore the coordinator before importing the validated output.
         with sub_run_scope(agent, evidence=local, artifact_refs=delegated.artifact_refs,
                            skills=child_skills, sandbox=child_sandbox):
+            # Build child tools and instructions only after the actual child
+            # scope is installed, not from Main's restricted tool catalog.
+            tools = _delegated_tools(agent, local, child_skills, child_sandbox)
+            messages = await _delegated_messages(agent, request, local, delegated.context, tools, child_skills)
+            record["messages"] = messages
             result = await _run_child(agent, local, messages, tools, coordinator_messages, phase_runner)
         promote_delegated_evidence(parent, local, run_id, result)
         record["status"] = result["status"]
