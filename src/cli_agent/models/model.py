@@ -182,6 +182,26 @@ class TokenUsage:
     total_tokens: int
 
 
+async def request_with_phase_usage(agent: Any, phase: str, client: Any, send):
+    """Attribute only the usage of this logical request, not nested agent runs.
+
+    The provider's history remains the SDK's authoritative usage log. Missing
+    reports (including failed requests without usage) stay unavailable; never
+    reuse last_usage, which may describe an earlier request.
+    """
+    recorder = getattr(agent, "_record_phase_usage", None)
+    if not callable(recorder):
+        return await send()
+    history = getattr(client, "usage_history", None)
+    start = len(history) if isinstance(history, list) else None
+    try:
+        return await send()
+    finally:
+        current = getattr(client, "usage_history", None)
+        usages = current[start:] if start is not None and current is history else []
+        recorder(phase, usages or [None])
+
+
 def log_model_call_diagnostics(client: Any, *, phase: str) -> None:
     """Log reported provider usage; missing values stay explicitly unknown."""
     usage = getattr(client, "last_usage", None)

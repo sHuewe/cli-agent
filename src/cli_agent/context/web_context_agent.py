@@ -87,11 +87,8 @@ class WebContextCliAgent(CliAgent):
         self._web_providers: tuple[WebProviderConfig, ...] = tuple(web_providers)
         self._web_contexts: list[WebContext] = []
         self._disabled_web_context_urls: set[str] = set()
-        self._last_main_usage: LoopTokenUsage | None = None
-        self._last_knowledge_usage: LoopTokenUsage | None = None
-        self._last_main_loop_ran = False
-        self._last_knowledge_loop_ran = False
-        self._knowledge_usage_indices: set[int] = set()
+        self._last_phase_usage: dict[str, LoopTokenUsage] = {}
+        self._last_sub_run_usage: dict[str, LoopTokenUsage] = {}
 
     @staticmethod
     def _format_token_count(value: int) -> str:
@@ -124,51 +121,53 @@ class WebContextCliAgent(CliAgent):
         return "\n".join(lines)
 
     def token_usage_text(self) -> str:
-        if not self._last_main_loop_ran and not self._last_knowledge_loop_ran:
+        if not self._last_phase_usage:
             return "No token usage from an agent run is available yet."
-        return "\n\n".join(["Token usage of the most recent agent run:", self._format_loop_usage("Main-Loop", ran=self._last_main_loop_ran, usage=self._last_main_usage), self._format_loop_usage("Knowledge-Loop", ran=self._last_knowledge_loop_ran, usage=self._last_knowledge_usage)])
+        sections = ["Token usage of the most recent agent run:"]
+        for phase, name in (
+            ("main", "Main-Loop"),
+            ("planning", "Planning-Loop"),
+            ("knowledge", "Knowledge-Loop"),
+            ("sub", "Sub-Runs (total)"),
+        ):
+            usage = self._last_phase_usage.get(phase)
+            sections.append(self._format_loop_usage(name, ran=usage is not None, usage=usage))
+        for index, run in enumerate(self._sub_runs, start=1):
+            usage = self._last_sub_run_usage.get(run["id"])
+            if usage is not None:
+                sections.append(self._format_loop_usage(f"Sub-Run {index}", ran=True, usage=usage))
+        # Isolated model calls used to be absorbed into the surrounding loop
+        # (or omitted before Main). Report them separately when they occur.
+        for phase, name in (
+            ("evidence_validation", "Evidence-Validation"),
+            ("cleanup", "Evidence-Cleanup"),
+            ("image_extraction", "Image-Extraction"),
+            ("compression", "Compression"),
+        ):
+            usage = self._last_phase_usage.get(phase)
+            if usage is not None:
+                sections.append(self._format_loop_usage(name, ran=True, usage=usage))
+        return "\n\n".join(sections)
 
     def _reset_last_usage(self) -> None:
-        self._last_main_usage = None
-        self._last_knowledge_usage = None
-        self._last_main_loop_ran = False
-        self._last_knowledge_loop_ran = False
+        self._last_phase_usage.clear()
+        self._last_sub_run_usage.clear()
 
-    async def _run_model_loop(self, **kwargs: Any) -> str:
-        phase = str(kwargs.get("phase") or "")
-        usage_history = getattr(self.model_client, "usage_history", None)
-        start_index = len(usage_history) if isinstance(usage_history, list) else None
-        if phase == "main": self._last_main_loop_ran = True
-        elif phase == "knowledge": self._last_knowledge_loop_ran = True
-        try:
-            return await super()._run_model_loop(**kwargs)
-        finally:
-            usage_history = getattr(self.model_client, "usage_history", None)
-            usage = None
-            if start_index is not None and isinstance(usage_history, list):
-                if phase == "knowledge":
-                    # Nested retrieval runs can execute while the main loop is
-                    # waiting for a tool result. Attribute these requests only
-                    # to Knowledge, not a second time to Main.
-                    self._knowledge_usage_indices.update(
-                        range(start_index, len(usage_history))
-                    )
-                phase_usages = [
-                    request
-                    for index, request in enumerate(usage_history[start_index:], start=start_index)
-                    if phase != "main" or index not in self._knowledge_usage_indices
-                ]
-                usage = LoopTokenUsage.from_requests(phase_usages)
-            if phase == "main":
-                if usage is not None and self._last_main_usage is not None:
-                    self._last_main_usage = self._last_main_usage.merged_with(usage)
-                elif usage is not None:
-                    self._last_main_usage = usage
-            elif phase == "knowledge":
-                if usage is not None and self._last_knowledge_usage is not None:
-                    self._last_knowledge_usage = self._last_knowledge_usage.merged_with(usage)
-                elif usage is not None:
-                    self._last_knowledge_usage = usage
+    def _record_phase_usage(self, phase: str, usages: list[TokenUsage | None]) -> None:
+        usage = LoopTokenUsage.from_requests(usages)
+        if usage is None:
+            return
+        previous = self._last_phase_usage.get(phase)
+        self._last_phase_usage[phase] = previous.merged_with(usage) if previous is not None else usage
+        if phase == "sub":
+            # Delegation is sequential on the owning session worker. Its
+            # host-owned diagnostic record exists throughout the sub-run,
+            # including any output correction attempts.
+            run = next((r for r in reversed(self._sub_runs) if r["status"] == "running"), None)
+            if run is not None:
+                run_id = run["id"]
+                previous = self._last_sub_run_usage.get(run_id)
+                self._last_sub_run_usage[run_id] = previous.merged_with(usage) if previous is not None else usage
 
     def reset_history(self) -> None:
         super().reset_history()
