@@ -100,6 +100,10 @@ class PhaseOutputFeedback(AbstractCapability):
         self.phase._output_feedback = None
         name, call_id = pending
         feedback = "Return a single final_result call satisfying the phase contract and authorized references."
+        if self.phase.phase == "sub":
+            feedback = ("Use existing results; do not repeat completed work. If needed and offered, "
+                        "save substantiated new findings using agent__add_evidence first. "
+                        + feedback)
         last = request_context.messages[-1] if request_context.messages else None
         if isinstance(last, ModelRequest):
             for part in last.parts:
@@ -108,12 +112,12 @@ class PhaseOutputFeedback(AbstractCapability):
                 if (isinstance(part, ToolReturnPart) and name is not None
                         and part.tool_name == name and part.tool_call_id == call_id
                         and part.tool_kind == "output" and part.outcome == "retried"):
-                    feedback = part.model_response_str(wrap_if_error=False)[:4000] + "\n" + feedback
+                    feedback = part.model_response_str(wrap_if_error=False)[:1600] + "\n" + feedback
                     break
                 if isinstance(part, RetryPromptPart) and part.tool_name == name and (
                     name is None or part.tool_call_id == call_id
                 ):
-                    feedback = part.model_response()[:4000] + "\n" + feedback
+                    feedback = part.model_response()[:1600] + "\n" + feedback
                     break
         if name is None:
             self.phase.messages.append({"role": "user", "content": feedback})
