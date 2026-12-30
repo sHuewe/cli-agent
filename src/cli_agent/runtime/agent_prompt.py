@@ -142,6 +142,7 @@ def render_main_prompt(
     vision_enabled: bool,
     response_format: str,
     output_schema: dict[str, Any] | None,
+    worker_delegation_configured: bool = False,
 ) -> str:
     """Combine the existing product rules; do not discover or authorize tools."""
     parts = [
@@ -200,8 +201,9 @@ def render_main_prompt(
             "requests such as examining every event of a day individually. "
             "Break large plan steps into smaller, independently verifiable "
             "sub-runs by question, data subset, period, or analysis stage. "
-            "Do not ask a sub-run to handle several plan steps or the entire "
-            "user request. Each sub-run needs a narrow objective, explicit scope "
+            "Do not ask a sub-run to handle several plan steps or "
+            + ("a complex entire user request. " if worker_delegation_configured else "the entire user request. ")
+            + "Each sub-run needs a narrow objective, explicit scope "
             "including what must NOT be examined, and one concrete verifiable "
             "result. State only necessary domain constraints, rather than "
             "prescribing a long list of individual tool operations. Ask for "
@@ -213,8 +215,12 @@ def render_main_prompt(
             "Handle dependent subtasks sequentially and reuse returned evidence "
             "for the next step. The main agent remains coordinator and reviewer: "
             "keep the overall plan current, integrate results, verify "
-            "contradictions, and answer the user. Delegate early, but not single "
-            "tool queries or trivial steps. Do not make a large investigation "
+            "contradictions, and answer the user. "
+            + ("Follow the configured coordinator's delegation instructions, including "
+               "single-tool lookups when delegated or unavailable directly. "
+               if worker_delegation_configured else
+               "Delegate early, but not single tool queries or trivial steps. ")
+            + "Do not make a large investigation "
             "one sub-run merely because its tool-call limit is high. Complete "
             "operational delegation is appropriate only in justified exceptions "
             "where the task truly forms ONE self-contained work package. "
