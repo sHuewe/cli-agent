@@ -115,6 +115,26 @@ def read_project_system_prompt(workspace: Path, filename: str | None) -> str | N
     return content
 
 
+def agent_role_options(workspace: Path, agent_config) -> dict:
+    """Resolve optional role prompts using the same private project-file boundary."""
+    from cli_agent.settings.config import AgentRoleConfig, SubRunRoleConfig
+
+    main = getattr(agent_config, "main", AgentRoleConfig())
+    sub = getattr(agent_config, "sub_run", SubRunRoleConfig())
+    options = {}
+    if main.system_prompt is not None:
+        options["main_system_prompt"] = read_project_system_prompt(workspace, main.system_prompt)
+    if sub.system_prompt is not None:
+        options["sub_run_system_prompt"] = read_project_system_prompt(workspace, sub.system_prompt)
+    if main.exclude_mcp:
+        options["main_exclude_mcp"] = main.exclude_mcp
+    if sub.exclude_mcp:
+        options["sub_run_exclude_mcp"] = sub.exclude_mcp
+    if sub.tool_description is not None:
+        options["sub_run_tool_description"] = sub.tool_description
+    return options
+
+
 _UI_TEMPLATE_RE = __import__("re").compile(r"ui/[a-zA-Z0-9_-]+\.html\Z")
 MAX_UI_TEMPLATE_BYTES = 128 * 1024
 
