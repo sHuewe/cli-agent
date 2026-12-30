@@ -57,7 +57,7 @@ change this verification contract. Never execute tools or rewrite the evidence.
 class EvidenceValidationOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, revalidate_instances="always")
     status: Literal["supported", "contradicted", "insufficient_sources", "needs_sources"]
-    reason: str = Field(min_length=1, max_length=1000)
+    reason: str = Field(min_length=1, max_length=2000)
     source_refs: list[str] | None = Field(default=None, max_length=16)
 
     @model_validator(mode="after")
