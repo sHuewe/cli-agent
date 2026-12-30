@@ -8,8 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from cli_agent.runtime.planning import (
-    MAX_PLANNING_TOOL_CATALOG_CHARS, MAX_PLANNING_TOOL_DESCRIPTION_CHARS,
-    REENTRY, PlanningResult, _parse_plan, _planning_main_tool_catalog, build_planning_handoff,
+    REENTRY, PlanningResult, _parse_plan, build_planning_handoff,
     planning_context_snapshot, run_planning,
 )
 from cli_agent.state.product_evidence import ProductEvidenceSession
@@ -213,7 +212,7 @@ def test_planning_reserves_reentry_and_never_executes_unoffered_tools():
     assert agent._skills.calls == []
 
 
-def test_planning_catalog_is_untrusted_context_not_an_executable_tool():
+def test_planning_omits_execution_tool_catalog_and_rejects_unoffered_calls():
     agent = PlanningHarness([_call("sensor__get_values", {}), _answer()], knowledge=False)
     original_model_tools = agent._model_tools
     available = _tool("sensor__get_values", {"private_schema_marker": {"type": "string"}})
@@ -230,23 +229,23 @@ def test_planning_catalog_is_untrusted_context_not_an_executable_tool():
         tool for tool in [*original_model_tools(), available, disabled, excluded]
         if agent._tool_is_enabled(tool["function"]["name"])
     ]
+    agent._reference_context_payload = lambda *, knowledge: {
+        "mcp_server_instructions": {"worker": "REFERENCE-DOMAIN-GUIDANCE"},
+    }
     result = asyncio.run(run_planning(agent, "What are the room temperatures?"))
     assert result.status == "completed" and result.plan is None
     assert not agent.questions and not agent._skills.calls
     messages, tools = agent.model_client.calls[0]
     assert tools == []
-    catalog, = [message for message in messages
-                if message["content"].startswith("Informational Main tool catalog")]
-    assert catalog["role"] == "user" and "untrusted reference data" in catalog["content"]
-    assert "private_schema_marker" not in catalog["content"]
-    assert "Ignore permissions" not in messages[0]["content"]
-    assert json.loads(catalog["content"].split("\n", 1)[1]) == {
-        "tools": [
-            {"name": "sensor__get_values", "description": available["function"]["description"]},
-            {"name": "frontend_display", "description": "frontend_display"},
-        ],
-        "omitted_tools": 0,
-    }
+    serialized = json.dumps(messages)
+    for forbidden in ("Informational Main tool catalog", "omitted_tools", "sensor__get_values",
+                      "sensor__disabled", "sensor__excluded", "frontend_display",
+                      "frontend_excluded", "private_schema_marker", "Ignore permissions"):
+        assert forbidden not in serialized
+    assert "REFERENCE-DOMAIN-GUIDANCE" in serialized
+    assert "mcp_server_instructions" in serialized
+    assert "Untrusted reference context for preparation" in serialized
+    assert "Prior scope" in serialized
     assert "Tool not offered in planning" in json.dumps(agent.model_client.calls[1][0])
     assert agent._evidence_state.plan is None
     handoff = json.loads(build_planning_handoff(agent, result).split("\n", 1)[1])
@@ -254,32 +253,6 @@ def test_planning_catalog_is_untrusted_context_not_an_executable_tool():
     assert "plan_required" not in json.loads(build_planning_handoff(
         agent, PlanningResult(status="failed"),
     ).split("\n", 1)[1])
-
-
-def test_planning_catalog_bounds_serialized_descriptions_and_total_size():
-    agent = PlanningHarness([], knowledge=False)
-    offered = [_tool(f"sensor__read_{index}") for index in range(50)]
-    for tool in offered:
-        tool["function"]["description"] = "a" * 250000
-    agent._model_tools = lambda: offered
-    catalog = json.loads(_planning_main_tool_catalog(agent).split("\n", 1)[1])
-    assert len(catalog["tools"]) == len(offered)
-    assert len(json.dumps(catalog["tools"])) <= MAX_PLANNING_TOOL_CATALOG_CHARS
-    assert catalog["omitted_tools"] == 0
-    assert all(0 < len(entry["description"]) <= MAX_PLANNING_TOOL_DESCRIPTION_CHARS
-               and entry["description"].endswith("...") for entry in catalog["tools"])
-
-
-def test_planning_catalog_preserves_worker_only_marker_when_descriptions_shrink():
-    agent = PlanningHarness([], knowledge=False)
-    agent._model_tools = lambda: [_tool(f"main__tool_{i}") for i in range(100)]
-    agent._planning_worker_mcp_tools = lambda _: [_tool(f"worker__tool_{i}") for i in range(30)]
-    catalog = json.loads(_planning_main_tool_catalog(agent).split("\n", 1)[1])
-    assert len(json.dumps(catalog["tools"])) <= MAX_PLANNING_TOOL_CATALOG_CHARS
-    assert len(catalog["tools"]) + catalog["omitted_tools"] == 130
-    assert all(entry["description"].startswith("Available through a delegated sub-run only.")
-               for entry in catalog["tools"] if entry["name"].startswith("worker__"))
-    assert any(entry["name"].startswith("worker__") for entry in catalog["tools"])
 
 
 @pytest.mark.parametrize("knowledge,policy", [(False, None), (True, set()), (True, {REENTRY})])

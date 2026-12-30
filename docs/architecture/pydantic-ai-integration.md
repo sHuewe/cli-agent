@@ -69,9 +69,11 @@ no second production model/tool loop or engine selection switch.
 - With Planning enabled, the planner decides whether to request focused
   Knowledge; a separate unconditional initial Knowledge run is not performed.
   With Planning disabled, the product can perform initial Knowledge retrieval.
-- Planning has a positive read-only tool catalog. Knowledge has its scoped
-  retrieval tools, bounded calls/recovery and selected-source contract. Main
-  and delegated work use their own effective scopes and shared product limits.
+- Planning may make focused Knowledge requests and return its structured
+  decision; it does not receive an informational Main/worker tool catalog.
+  Knowledge has its scoped retrieval tools, bounded calls/recovery and
+  selected-source contract. Main and delegated work use their own effective
+  scopes and shared product limits.
 - A grounding check happens when a proposed finding is validated, not as an
   unconditional final phase after every answer. It checks support from selected
   source snapshots, not the truth of the sources or the absence of hallucination.

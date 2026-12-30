@@ -17,6 +17,8 @@ def _assert_planning_native_prompt(req, *, has_knowledge):
     system = next(m["content"] for m in req["messages"] if m["role"] == "system")
     assert "When ready, call the final_result output tool exactly once and alone." in system
     assert "Pass the arguments directly to the tool." in system
+    assert not contains(req, "Informational Main tool catalog")
+    assert not contains(req, "omitted_tools")
     assert "verifiable outcome that can be supported by evidence" in system
     assert "preparation (such as determining the time range or choosing tool parameters)" in system
     assert "a standalone step; include it in the work package that needs it." in system
