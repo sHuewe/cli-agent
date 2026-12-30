@@ -34,6 +34,9 @@ def _route_still_authorized(agent, exposed_name, route, routes, enabled_server_n
         return knowledge_catalog(agent)[1].get(exposed_name) is route
     if phase != "knowledge" and not getattr(route[2], "main_enabled", True):
         return False
+    role_allowed = getattr(agent, "_mcp_server_in_role", None)
+    if role_allowed is not None and not role_allowed(route[2].name, role=phase):
+        return False
     if hasattr(agent, "_tool_is_enabled") and not agent._tool_is_enabled(exposed_name):
         return False
     live_routes = getattr(agent, "_tool_routes", routes)
@@ -141,11 +144,10 @@ class _Call:
 
 def _tool_is_disabled(call):
     agent, phase, name = call.agent, call.phase, call.name
-    return (
-        isinstance(name, str)
-        and hasattr(agent, "_tool_is_enabled")
-        and not agent._tool_is_enabled(name)
-    )
+    enabled = getattr(agent, "_tool_is_enabled", None)
+    if phase == "knowledge":
+        enabled = getattr(agent, "_tool_is_globally_enabled", enabled)
+    return isinstance(name, str) and enabled is not None and not enabled(name)
 
 
 async def _admit_mcp_call(call, routes, enabled_server_names, arguments):
@@ -163,6 +165,11 @@ async def _admit_mcp_call(call, routes, enabled_server_names, arguments):
         )
         return None
     _, original_name, server_config = route
+    role_allowed = getattr(agent, "_mcp_server_in_role", None)
+    if role_allowed is not None and not role_allowed(server_config.name, role=phase):
+        record_security_event(agent, "tool_rejected", "disabled", identifier=exposed_name)
+        call.reject("MCP server is excluded for this agent role. Use only a tool from the current tool list.")
+        return None
     if enabled_server_names is not None and server_config.name not in enabled_server_names:
         record_security_event(agent, "tool_rejected", "disabled", identifier=exposed_name)
         call.reject(
