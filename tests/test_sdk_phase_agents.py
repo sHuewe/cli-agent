@@ -106,3 +106,14 @@ async def test_phase_lease_rejects_unstarted_worker():
         await lease.call("tools")
     assert lease.commands.empty()
     assert not lease.ready.done()
+
+
+def test_planning_contract_advertises_descriptions_but_returns_normalized_plan():
+    schema = PlanningOutput.model_json_schema()
+    plan_schema = schema["$defs"]["Plan"]
+    assert plan_schema["properties"]["steps"]["items"]["type"] == "string"
+    assert "PlanStep" not in schema["$defs"]
+    output = PlanningOutput.model_validate({"plan": {"goal": "Scope", "steps": ["One", "Two"]}})
+    assert [step.id for step in output.plan.steps] == ["step_1", "step_2"]
+    assert all(step.status == "pending" for step in output.plan.steps)
+    assert PlanningOutput.model_validate_json(output.model_dump_json()) == output
