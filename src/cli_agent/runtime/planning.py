@@ -53,9 +53,13 @@ preparation actions.
 Choose no plan for simple questions, direct lookups (including several
 independent lookups) and straightforward calculations, unless the user requests
 a plan. The number of tool calls alone is not a reason to create a plan.
-For complex work, prefer independently verifiable work packages over individual
-tool operations. Split independent entities, datasets or periods into separate
-steps when appropriate; leave cross-task synthesis to Main.
+For complex work, each plan step should produce a concrete, independently
+verifiable outcome that can be supported by evidence. Group the retrieval and
+analysis needed for that outcome into one work package. Do not make routine
+preparation (such as determining the time range or choosing tool parameters)
+a standalone step; include it in the work package that needs it.
+Split independent entities, datasets or periods into separate steps when
+appropriate; leave cross-task synthesis to Main.
 
 If Knowledge is available, ask focused prerequisite questions, not the entire
 user task. Use its source text and coverage gaps to refine questions; coverage

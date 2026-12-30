@@ -210,3 +210,52 @@ def test_failed_argument_retention_is_bounded():
     assert not _bounded_plan_args({"goal": "x" * 32769})
     assert not _bounded_plan_args("{}" + " " * 32769)
     assert not _bounded_plan_args("invalid JSON")
+
+
+@pytest.mark.parametrize("overrides, omitted, expected", [
+    ({"type": "ATTACKER-CONTROLLED-TYPE"}, [], "Allowed types: observation, calculation, hypothesis."),
+    ({"source_refs": [["C1"]]}, [], "Invalid field 'source_refs'. Supply a list of source reference strings"),
+    ({}, ["statement"], "Missing required field 'statement'. Supply the statement as a string."),
+    ({"ATTACKER-CONTROLLED-FIELD": "ATTACKER-CONTROLLED-VALUE"}, [], "Use only parameters declared in the tool schema."),
+])
+def test_evidence_argument_feedback_uses_only_trusted_schema_hints(overrides, omitted, expected):
+    from pydantic import BaseModel, ConfigDict, ValidationError
+    from cli_agent.evidence.capability import EvidenceType
+    from cli_agent.native.evidence import _evidence_argument_error
+
+    class Arguments(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        id: str
+        type: EvidenceType
+        statement: str
+        source_refs: list[str]
+
+    payload = {"id": "reading", "type": "observation", "statement": "21 C",
+               "source_refs": ["C1"], **overrides}
+    for key in omitted:
+        payload.pop(key)
+    with pytest.raises(ValidationError) as exc:
+        Arguments.model_validate(payload)
+    result = _evidence_argument_error("agent__add_evidence", exc.value)
+    assert result["status"] == "error"
+    assert expected in result["reason"]
+    assert "NOT executed" in result["message"]
+    assert "ATTACKER-CONTROLLED" not in json.dumps(result)
+
+
+def test_evidence_argument_feedback_is_bounded_even_for_many_invalid_fields():
+    from pydantic import BaseModel, ValidationError
+    from pydantic_ai import ModelRetry
+    from cli_agent.native.evidence import _evidence_argument_error
+
+    class Arguments(BaseModel):
+        source_refs: list[str]
+
+    with pytest.raises(ValidationError) as exc:
+        Arguments.model_validate({"source_refs": [None] * 1000})
+    result = _evidence_argument_error("agent__add_evidence", exc.value)
+    assert result["reason"].count("Invalid field 'source_refs'") == 1
+    assert len(json.dumps(result)) < 500
+    generic = _evidence_argument_error("agent__add_evidence", ModelRetry("ATTACKER-CONTROLLED"))
+    assert "JSON object matching the tool schema" in generic["reason"]
+    assert "ATTACKER-CONTROLLED" not in json.dumps(generic)

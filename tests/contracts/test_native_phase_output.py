@@ -17,6 +17,9 @@ def _assert_planning_native_prompt(req, *, has_knowledge):
     system = next(m["content"] for m in req["messages"] if m["role"] == "system")
     assert "When ready, call the final_result output tool exactly once and alone." in system
     assert "Pass the arguments directly to the tool." in system
+    assert "verifiable outcome that can be supported by evidence" in system
+    assert "preparation (such as determining the time range or choosing tool parameters)" in system
+    assert "a standalone step; include it in the work package that needs it." in system
     assert 'Return {"plan":null}' not in system
     assert "Return only JSON text" not in system
     assert "No preparation tools are available" not in system
@@ -113,6 +116,49 @@ async def test_planning_mixed_output_does_not_finalize_or_bypass_approval(contra
         assert (await agent.ask("Plan safely")).answer == "finished"
     assert not (contract.workspace / "forbidden.txt").exists()
     assert approvals == []
+
+
+async def test_evidence_schema_error_reaches_model_before_corrected_proposal_is_validated(contract):
+    contract.project(agent_options="evidence_validation_enabled = true")
+    statement = "User-supplied temperature reading"
+    invalid_call = None
+    valid_args = None
+
+    def invalid(req):
+        nonlocal invalid_call, valid_args
+        assert ADD in offered(req)
+        ref = re.findall(r"Quelle (C[1-9][0-9]*): user_message", json.dumps(req["messages"]))[-1]
+        valid_args = {"id": "reading", "type": "observation",
+                      "statement": statement, "source_refs": [ref]}
+        invalid_call = call(ADD, {**valid_args, "type": "fact"})
+        return calls(invalid_call)
+
+    def correct(req):
+        feedback = next(json.loads(m["content"]) for m in req["messages"]
+                        if m["role"] == "tool" and m["tool_call_id"] == invalid_call["id"])
+        assert feedback["status"] == "error"
+        assert "Allowed types: observation, calculation, hypothesis." in feedback["reason"]
+        assert "NOT executed" in feedback["message"]
+        assert "validation_status" not in feedback
+        return calls(call(ADD, valid_args))
+
+    def validate(req):
+        assert not offered(req)
+        assert contains(req, statement)
+        return json.dumps({"status": "supported", "reason": "User-supplied observation."})
+
+    def main(req):
+        assert contains(req, statement)
+        assert contains(req, "supported")
+        return "done"
+
+    contract.provider.script(invalid, correct, validate, main)
+    async with contract.builder(workspace_access="write").build() as agent:
+        result = await agent.ask(statement)
+        assert result.answer == "done"
+    assert sum(e.type == "model_started" and e.phase == "evidence_validation"
+               for e in result.events) == 1
+    assert sum(e.type == "tool_started" and e.tool == ADD for e in result.events) == 2
 
 
 async def test_sub_output_cannot_mint_evidence_or_reuse_inherited_ids(contract):

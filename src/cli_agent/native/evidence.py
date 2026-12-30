@@ -13,13 +13,16 @@ import time
 import uuid
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import get_args
+
+from pydantic import ValidationError
 
 from pydantic_ai import ModelRetry
 from pydantic_ai.capabilities import AbstractCapability
 
 from cli_agent.evidence.capability import (
     EvidenceCapability, EVIDENCE_TOOL_NAMES, ADD_EVIDENCE_TOOL_NAME,
-    UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME,
+    UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME, EvidenceType,
 )
 from cli_agent.evidence.core import EvidenceInputError
 from cli_agent.security.tool_arguments import parse_tool_arguments
@@ -33,6 +36,57 @@ from cli_agent.native.tool_results import take_trusted_tool_result
 
 MAX_VALIDATION_DIAGNOSTIC_BYTES = 8 * 1024 * 1024
 MAX_VALIDATION_DIAGNOSTIC_RUNS = 64
+
+
+# Only host-owned field names and fixed schema hints may be copied into
+# canonical tool results. Raw validation messages, inputs and unknown field
+# names can contain arbitrary model-supplied content.
+_EVIDENCE_CHANGE_HINTS = {
+    "id": "Supply an evidence ID as a string.",
+    "type": "Allowed types: " + ", ".join(get_args(EvidenceType)) + ".",
+    "statement": "Supply the statement as a string.",
+    "source_refs": "Supply a list of source reference strings, using existing S/C/E references.",
+}
+_EVIDENCE_ARGUMENT_HINTS = {
+    ADD_EVIDENCE_TOOL_NAME: _EVIDENCE_CHANGE_HINTS,
+    UPDATE_EVIDENCE_TOOL_NAME: {
+        **_EVIDENCE_CHANGE_HINTS, "remove": "Supply a boolean for remove.",
+    },
+    REMOVE_EVIDENCE_TOOL_NAME: {"evidence_ids": "Supply a list of evidence ID strings."},
+    GET_SOURCE_TOOL_NAME: {
+        "source_ref": "Supply a source reference string from compacted_sources.",
+        "offset": "Supply an integer offset.",
+    },
+}
+
+
+def _evidence_argument_error(tool_name, error):
+    """Report bounded, actionable schema errors without reflecting raw input."""
+    hints = _EVIDENCE_ARGUMENT_HINTS.get(tool_name, {})
+    details = []
+    if isinstance(error, ValidationError):
+        for item in error.errors(include_url=False, include_context=False, include_input=False):
+            loc = item["loc"]
+            field = loc[0] if loc else None
+            if item["type"] in {"extra_forbidden", "unexpected_keyword_argument"}:
+                detail = "Use only parameters declared in the tool schema."
+            elif field in hints:
+                prefix = "Missing required field" if item["type"] == "missing" else "Invalid field"
+                detail = f"{prefix} '{field}'. {hints[field]}"
+            else:
+                continue
+            if detail not in details:
+                details.append(detail)
+            # Errors can contain arbitrarily many invalid list entries.
+            if len(details) >= 5:
+                break
+    if not details:
+        details.append("Supply a JSON object matching the tool schema.")
+    return {
+        "status": "error",
+        "reason": "Invalid evidence tool arguments. " + " ".join(details),
+        "message": "Tool call NOT executed. Correct the arguments and retry.",
+    }
 
 
 def product_image_resolver(agent):
@@ -240,7 +294,7 @@ class EvidenceProductBridge(AbstractCapability):
             c["id"] == call.tool_call_id and c["function"]["name"] == call.tool_name for c in phase.accepted
         ) and call.tool_call_id not in phase.results:
             async def invalid():
-                return {"status": "error", "reason": "Invalid evidence tool arguments."}
+                return _evidence_argument_error(tool_def.name, error)
             await record_evidence_tool(phase, call.tool_call_id, call.tool_name, invalid)
         raise error
 

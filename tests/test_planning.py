@@ -146,6 +146,9 @@ def test_legacy_planning_prompt_requests_json_text(knowledge):
     prompt = messages[0]["content"]
     assert 'Return {"plan":null} or {"plan":{"goal":"...","steps":["first task","second task"]}}.' in prompt
     assert "Return only JSON text" in prompt
+    assert "verifiable outcome that can be supported by evidence" in prompt
+    assert "preparation (such as determining the time range or choosing tool parameters)" in prompt
+    assert "a standalone step; include it in the work package that needs it." in prompt
     assert "final_result" not in prompt
     assert ("No preparation tools are available" in prompt) == (not knowledge)
     assert bool(tools) == knowledge
