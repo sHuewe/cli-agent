@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
+from cli_agent.settings.project_config import agent_role_options
 
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -709,6 +710,7 @@ def prepare_agent(
         planning_enabled=config.agent.planning_enabled,
         max_planning_tool_calls=config.agent.max_planning_tool_calls,
         system_prompt=project_system_prompt,
+        **agent_role_options(workspace, config.agent),
         evidence_enabled=config.agent.evidence_enabled,
         **({"evidence_validation_enabled": True} if config.agent.evidence_validation_enabled else {}),
         sub_runs_enabled=config.agent.sub_runs_enabled,
