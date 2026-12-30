@@ -499,11 +499,14 @@ class ConversationMixin:
 
     def _reference_context_payload(self, *, knowledge: str | None) -> dict[str, Any]:
         payload: dict[str, Any] = {}
+        role_allowed = getattr(self, "_mcp_server_in_role", lambda name, **_: True)
+        role = "planning" if getattr(self, "_planning_active", False) else None
         instructions = {
             name: text
             for name, text in self._server_untrusted_instructions.items()
             if name in self._active_servers
             and getattr(self._server_configs.get(name), "main_enabled", True)
+            and role_allowed(name, role=role)
         }
         if instructions:
             payload["mcp_server_instructions"] = instructions
