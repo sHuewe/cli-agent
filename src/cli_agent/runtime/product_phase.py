@@ -160,7 +160,7 @@ async def _run_internal_effect(agent, call, messages, phase, handler, *, allow_p
         await callback("tool_finished", {"call_id": call_id, "tool": name, "status": status})
 
 
-def _partition_effects(agent, phase, tool_calls):
+def _partition_effects(agent, phase, tool_calls, *, internal_handlers=None):
     """Classify once; product names cannot be shadowed by frontend tools."""
     from cli_agent.interfaces.ag_ui_frontend_tools import FrontendToolCall
 
@@ -169,8 +169,9 @@ def _partition_effects(agent, phase, tool_calls):
         handlers[PLAN_TOOL_NAME] = _update_plan
     if phase == "main":
         handlers.update({START_SUB_RUN: _start_sub_run, PUBLISH_TOOL_NAME: _publish_artifact})
+    handlers.update(internal_handlers or {})
     frontend_names = (
-        set(getattr(agent, "_agui_frontend_tools", {}) or {}) - {
+        set(getattr(agent, "_agui_frontend_tools", {}) or {}) - set(handlers) - {
             PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME,
             REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME, PUBLISH_TOOL_NAME, START_SUB_RUN,
         } if phase == "main" else set()
@@ -198,7 +199,7 @@ def _partition_effects(agent, phase, tool_calls):
 async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
                          enabled_server_names, max_tool_calls, phase, knowledge_state,
                          state,
-                         transient_rejections, allow_plan_completion=True):
+                         transient_rejections, allow_plan_completion=True, internal_handlers=None):
     """Dispatch one already admitted batch at the product effect boundary.
 
     The native framework owns iteration and deferred requests/results. Keep
@@ -212,7 +213,9 @@ async def dispatch_batch(agent, *, message, messages, tool_calls, routes,
     allow_plan_completion = allow_plan_completion and not any(
         call.get("function", {}).get("name") in mutations for call in message.get("tool_calls", [])
     )
-    backend, internal, frontend = _partition_effects(agent, phase, tool_calls)
+    backend, internal, frontend = _partition_effects(
+        agent, phase, tool_calls, internal_handlers=internal_handlers,
+    )
     state.tool_calls += len(frontend)
     if phase == "knowledge":
         knowledge_stage(agent, "tool_execution")

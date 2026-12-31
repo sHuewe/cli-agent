@@ -35,8 +35,12 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `agent.system_prompt` | filename; unset | Overrides the user value. Direct child of workspace `.cli-agent/`; nonempty UTF-8, max 256 KiB. |
 | `agent.main.system_prompt` | filename; unset | Optional Main-only base prompt; falls back to `agent.system_prompt`. Same file restrictions. |
 | `agent.main.exclude_mcp` | array of MCP server names; `[]` | Hide and prohibit these MCP servers in Main only. |
+| `agent.main.tool_deferring` | boolean; `false` | Offer a compact authorized-tool catalogue and load full schemas on demand in Main. |
+| `agent.main.always_visible_tools` | array of exposed tool names; `[]` | With deferring enabled, immediately expose these permitted tools. |
 | `agent.sub_run.system_prompt` | filename; unset | Optional worker-only base prompt; falls back to `agent.system_prompt`. Same file restrictions. |
 | `agent.sub_run.exclude_mcp` | array of MCP server names; `[]` | Hide and prohibit these MCP servers in delegated sub-runs only. |
+| `agent.sub_run.tool_deferring` | boolean; `false` | Enable independent on-demand schema loading in each delegated worker. |
+| `agent.sub_run.always_visible_tools` | array of exposed tool names; `[]` | With deferring enabled, immediately expose these permitted worker tools. |
 | `agent.sub_run.tool_description` | string; unset | Append worker capability guidance to the built-in delegation description (max 4000 characters). |
 | `agent.planning.output_mode` | `tool`, `prompted`, `native`; `tool` | Structured output transport for Planning. |
 | `agent.knowledge.output_mode` | `tool`, `prompted`, `native`; `tool` | Structured output transport for Knowledge. |
@@ -48,6 +52,43 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `agent.planning_enabled` | boolean; `false` | Overrides the user value. Replace broad initial Knowledge retrieval with adaptive preparation. |
 | `agent.max_planning_tool_calls` | nonnegative integer; `10` | Overrides the user value. Planning tool-attempt budget. |
 | `agent.max_additional_knowledge_calls` | nonnegative integer; `5` | Overrides the user value. Shared reentry budget; zero disables reentry. |
+
+### On-demand tool discovery
+
+For models that struggle with many large function schemas, configure the
+coordinator and workers independently (exact exposed tool names):
+
+```toml
+[agent.main]
+tool_deferring = true
+always_visible_tools = ["agent__start_sub_run", "agent__update_plan"]
+
+[agent.sub_run]
+tool_deferring = true
+always_visible_tools = ["agent__add_evidence"]
+```
+
+The example keeps delegation, plan updates and worker Evidence available
+without an extra call, if permitted. All other authorized tools appear in a
+compact, request-local catalogue of names and short descriptions, without
+argument schemas. Use `agent__activate_tools` with
+`{"names": ["os__read_text_file"]}` to load one or more full definitions.
+The actual calls can only be made in a subsequent model response. Activation
+is local to a single Main phase or delegated sub-run and consumes a tool call.
+The model sees the live catalogue; disabled and role-excluded tools remain
+unavailable, even when listed in `always_visible_tools`. Normal approval and
+execution policies still apply. The always-visible list is exact (no glob
+patterns); an empty list leaves discovery as the only initial effect tool
+when authorized tools exist. Structured output tools are managed separately.
+
+Tool deferring is opt-in. It applies to managed Main and Sub-Run graphs,
+not Planning, Knowledge, Vision, explicit Flow tool allowlists, or
+caller-supplied/exported native SDK phase agents. An explicit Flow allowlist
+continues to expose its permitted schemas directly without adding a control tool.
+User and project tables merge by key; the always-visible array is replaced
+entirely when overridden. For SDK managed runs the corresponding builder
+options are `main_tool_deferring`, `main_always_visible_tools`,
+`sub_run_tool_deferring` and `sub_run_always_visible_tools`.
 
 ## Vision
 

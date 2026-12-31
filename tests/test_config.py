@@ -44,6 +44,36 @@ def test_agent_timezone_rejects_invalid_configuration(tmp_path: Path, content: s
         load_config(config_file)
 
 
+def test_role_tool_deferring_configuration(tmp_path: Path) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("", encoding="utf-8")
+    config = load_config(config_file).agent
+    assert not config.main.tool_deferring and not config.sub_run.tool_deferring
+    assert config.main.always_visible_tools == config.sub_run.always_visible_tools == ()
+
+    config_file.write_text(
+        '[agent.main]\ntool_deferring = true\nalways_visible_tools = ["agent__start_sub_run"]\n'
+        '[agent.sub_run]\ntool_deferring = false\nalways_visible_tools = ["os__read_text_file"]\n',
+        encoding="utf-8",
+    )
+    config = load_config(config_file).agent
+    assert config.main.tool_deferring and not config.sub_run.tool_deferring
+    assert config.main.always_visible_tools == ("agent__start_sub_run",)
+    assert config.sub_run.always_visible_tools == ("os__read_text_file",)
+
+
+@pytest.mark.parametrize("setting", [
+    'tool_deferring = "yes"', 'always_visible_tools = "read"',
+    'always_visible_tools = ["read", "read"]', 'always_visible_tools = [""]',
+    'always_visible_tools = [1]',
+])
+def test_role_tool_deferring_rejects_invalid_values(tmp_path, setting):
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("[agent.sub_run]\n" + setting, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(config_file)
+
+
 def test_load_logging_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state_dir = tmp_path / "state"
     monkeypatch.setattr(config_module, "application_directory", lambda: state_dir)

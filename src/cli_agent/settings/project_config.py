@@ -130,6 +130,10 @@ def agent_role_options(workspace: Path, agent_config) -> dict:
         options["main_exclude_mcp"] = main.exclude_mcp
     if sub.exclude_mcp:
         options["sub_run_exclude_mcp"] = sub.exclude_mcp
+    for role, config in (("main", main), ("sub_run", sub)):
+        if config.tool_deferring:
+            options[f"{role}_tool_deferring"] = True
+            options[f"{role}_always_visible_tools"] = config.always_visible_tools
     if sub.tool_description is not None:
         options["sub_run_tool_description"] = sub.tool_description
     for phase in ("planning", "knowledge", "sub_run"):

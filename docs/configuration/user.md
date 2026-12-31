@@ -24,8 +24,12 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 | `agent.system_prompt` | filename; unset | Direct child of workspace `.cli-agent/`; nonempty UTF-8, max 256 KiB. |
 | `agent.main.system_prompt` | filename; unset | Optional Main-only base prompt; falls back to `agent.system_prompt`. Same file restrictions. |
 | `agent.main.exclude_mcp` | array of MCP server names; `[]` | Hide and prohibit these MCP servers in Main only. |
+| `agent.main.tool_deferring` | boolean; `false` | Offer a compact authorized-tool catalogue and load full schemas on demand in Main. |
+| `agent.main.always_visible_tools` | array of exposed tool names; `[]` | With deferring enabled, immediately expose these permitted tools. |
 | `agent.sub_run.system_prompt` | filename; unset | Optional worker-only base prompt; falls back to `agent.system_prompt`. Same file restrictions. |
 | `agent.sub_run.exclude_mcp` | array of MCP server names; `[]` | Hide and prohibit these MCP servers in delegated sub-runs only. |
+| `agent.sub_run.tool_deferring` | boolean; `false` | Enable independent on-demand schema loading in each delegated worker. |
+| `agent.sub_run.always_visible_tools` | array of exposed tool names; `[]` | With deferring enabled, immediately expose these permitted worker tools. |
 | `agent.sub_run.tool_description` | string; unset | Append worker capability guidance to the built-in delegation description (max 4000 characters). |
 | `agent.planning.output_mode` | `tool`, `prompted`, `native`; `tool` | Structured output transport for Planning. |
 | `agent.knowledge.output_mode` | `tool`, `prompted`, `native`; `tool` | Structured output transport for Knowledge. |

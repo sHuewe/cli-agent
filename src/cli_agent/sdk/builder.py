@@ -128,6 +128,8 @@ _PROJECT_OPTIONS = {
     "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector", "knowledge",
     "logging", "max_pdf_pages", "a2a_agents",
     "planning_output_mode", "knowledge_output_mode", "sub_run_output_mode",
+    "main_tool_deferring", "main_always_visible_tools",
+    "sub_run_tool_deferring", "sub_run_always_visible_tools",
 }
 _RUN_OPTIONS = {
     "workspace", "workspace_access", "with_data", "with_mcp",
@@ -198,6 +200,12 @@ class AgentBuilder:
             for phase in ("planning", "knowledge", "sub_run")
             if f"{phase}_output_mode" in overrides
         }
+        for role in ("main", "sub_run"):
+            role_opts = {key: overrides[f"{role}_{key}"]
+                         for key in ("tool_deferring", "always_visible_tools")
+                         if f"{role}_{key}" in overrides}
+            if role_opts:
+                phase_opts[role] = replace(phase_opts.get(role, getattr(config.agent, role)), **role_opts)
         if phase_opts:
             config = replace(config, agent=replace(config.agent, **phase_opts))
         for key in ("mcp_servers", "okf", "knowledge_vector", "knowledge", "logging",

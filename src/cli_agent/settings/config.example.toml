@@ -19,6 +19,15 @@
 # system_prompt = "system.md"  # UTF-8 file directly under <workspace>/.cli-agent/
 # Evidence State is always available when the agent has tools.
 
+# Optional on-demand tool discovery (disabled by default).
+# [agent.main]
+# tool_deferring = true
+# always_visible_tools = ["agent__start_sub_run", "agent__update_plan"]
+# [agent.sub_run]
+# tool_deferring = true
+# always_visible_tools = ["agent__add_evidence"]
+# Other permitted tools are discoverable by name via agent__activate_tools.
+
 # Optional read-only Agent Skills (roots are global; projects may only restrict).
 # [skills]
 # enabled = true

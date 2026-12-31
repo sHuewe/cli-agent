@@ -78,6 +78,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         main_exclude_mcp: tuple[str, ...] = (),
         sub_run_exclude_mcp: tuple[str, ...] = (),
         sub_run_tool_description: str | None = None,
+        main_tool_deferring: bool = False,
+        main_always_visible_tools: tuple[str, ...] = (),
+        sub_run_tool_deferring: bool = False,
+        sub_run_always_visible_tools: tuple[str, ...] = (),
         planning_output_mode: str = "tool",
         knowledge_output_mode: str = "tool",
         sub_run_output_mode: str = "tool",
@@ -130,6 +134,10 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         self._main_exclude_mcp = frozenset(main_exclude_mcp)
         self._sub_run_exclude_mcp = frozenset(sub_run_exclude_mcp)
         self._sub_run_tool_description = sub_run_tool_description
+        self.main_tool_deferring = main_tool_deferring
+        self.main_always_visible_tools = tuple(main_always_visible_tools)
+        self.sub_run_tool_deferring = sub_run_tool_deferring
+        self.sub_run_always_visible_tools = tuple(sub_run_always_visible_tools)
         self.planning_output_mode = validate_output_mode(planning_output_mode, section="agent.planning")
         self.knowledge_output_mode = validate_output_mode(knowledge_output_mode, section="agent.knowledge")
         self.sub_run_output_mode = validate_output_mode(sub_run_output_mode, section="agent.sub_run")
