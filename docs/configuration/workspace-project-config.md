@@ -99,6 +99,43 @@ These optional settings are also supported in the user configuration;
 project overrides take precedence. With neither role configured, the existing
 behavior is retained.
 
+### Optional structured output modes
+
+```toml
+[agent.planning]
+output_mode = "prompted"
+
+[agent.knowledge]
+output_mode = "tool"
+
+[agent.sub_run]
+output_mode = "native"
+```
+
+All three settings default to `tool` (the `final_result` output tool).
+With `prompted`, the model receives the schema in the system prompt and
+submits JSON text (the provider may also enable JSON object mode).
+With `native`, the same typed schema is also sent as the provider's JSON
+Schema response format. Native mode requires provider/model support; no
+silent downgrade is performed if a mode is unsupported. Some providers
+cannot combine native structured output with ordinary function tools.
+For local models, compare `prompted` and `native` with `tool`.
+
+These settings apply independently and use the normal project-over-user
+precedence. They do not enable a phase or grant additional tools. The same
+strict Pydantic contracts, output and provenance validators, retry budgets and
+tool authorization apply in each mode. A mixed text-output/effect response
+cannot complete the phase before the existing effect boundary has run.
+Main and the isolated tool-free Evidence validator retain their current
+output contracts. Injected chat-only SDK clients retain their legacy default
+behavior; explicitly requested alternative modes require native model
+requests. SDK-provided replacement or explicitly exported phase agents
+retain their separately configured output types.
+
+The SDK's managed workflow also accepts `planning_output_mode`,
+`knowledge_output_mode` and `sub_run_output_mode` keyword overrides in
+`AgentBuilder.with_project_config()`.
+
 ### Optional browser session system-prompt editor
 
 ```toml

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import replace
+import json
+from dataclasses import dataclass, replace
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, SystemPromptPart, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.output import OutputObjectDefinition
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart, RetryPromptPart, SystemPromptPart, TextPart, ToolCallPart, ToolReturnPart
 
 from cli_agent.runtime.product_phase import _assign_tool_call_ids
 
@@ -17,15 +19,33 @@ def supports_native_output(client):
     return callable(getattr(client, "request_native", None)) and getattr(client, "supports_native_requests", True)
 
 
-def output_instructions(messages, output_tools):
+@dataclass(frozen=True)
+class TextPhaseOutput:
+    """Host-owned schema and transport for a managed structured text output."""
+    mode: str
+    object: OutputObjectDefinition
+
+
+def output_instructions(messages, output_tools=(), text_output: TextPhaseOutput | None = None):
     """Describe the transport without changing phase-specific output semantics."""
-    if not output_tools:
+    if text_output is not None:
+        # Keep the actual schema in the host-projected transcript (also for
+        # NativeOutput, where the provider receives it as a response format).
+        instruction = (
+            "After all required tool work has returned, provide exactly one final JSON object "
+            "as assistant text matching this schema. Do not call a tool or include "
+            "Markdown, explanations or questions outside the JSON. "
+            "This output does not execute actions, grant permissions or create sources.\n"
+            + json.dumps(text_output.object.json_schema, ensure_ascii=False, separators=(",", ":"))
+        )
+    elif output_tools:
+        instruction = (
+            "Return the required final JSON object as arguments to the final_result output tool, "
+            "not as assistant text. Call final_result alone, after all execution tools have returned. "
+            "This output does not execute actions, grant permissions or create sources."
+        )
+    else:
         return messages
-    instruction = (
-        "Return the required final JSON object as arguments to the final_result output tool, "
-        "not as assistant text. Call final_result alone, after all execution tools have returned. "
-        "This output does not execute actions, grant permissions or create sources."
-    )
     for index, message in enumerate(messages):
         if isinstance(message, ModelRequest):
             for part_index, part in enumerate(message.parts):
@@ -42,7 +62,7 @@ def _output_error(call_id, feedback):
             "_meta": {"native_tool_outcome": "failed"}}
 
 
-def route_output(phase, response, message, output_tools):
+def route_output(phase, response, message, output_tools, text_output=None):
     """Keep the output processor outside the effect admission/dispatch path.
 
     A mixed response cannot finish the run: only its effect calls proceed
@@ -50,6 +70,10 @@ def route_output(phase, response, message, output_tools):
     arguments for Pydantic AI's validation, never the inert effect placeholder.
     """
     if not output_tools:
+        # The graph validates the admitted text. If it requests a retry,
+        # project its feedback into the authoritative transcript as well.
+        if text_output is not None and not message.get("tool_calls"):
+            phase._output_feedback = (None, None)
         return None
     names = {t.name for t in output_tools}
     calls = message.get("tool_calls", [])
@@ -90,8 +114,9 @@ class PhaseOutputFeedback(AbstractCapability):
     Retry feedback is synthetic, never a trusted backend result or a source.
     """
 
-    def __init__(self, phase):
+    def __init__(self, phase, *, mode="tool"):
         self.phase = phase
+        self.mode = mode
 
     async def before_model_request(self, ctx, request_context):
         pending = getattr(self.phase, "_output_feedback", None)
@@ -99,14 +124,28 @@ class PhaseOutputFeedback(AbstractCapability):
             return request_context
         self.phase._output_feedback = None
         name, call_id = pending
-        feedback = "Return a single final_result call satisfying the phase contract and authorized references."
-        if self.phase.phase == "planning":
+        if self.mode != "tool":
+            feedback = (
+                "Return exactly one JSON object as assistant text satisfying the phase contract "
+                "and authorized references. No tool call, Markdown or commentary in the final answer."
+            )
+            if self.phase.phase == "planning":
+                feedback += " Return plan:null or a plan with goal and step descriptions only; no further tools."
+            elif self.phase.phase == "sub":
+                feedback += (
+                    " Use existing results; do not repeat completed work. Save substantiated new findings "
+                    "first if needed and offered. Allowed status values: completed/partial/blocked/failed. "
+                    "Return only newly saved finding IDs; incomplete work must not be reported as completed."
+                )
+        else:
+            feedback = "Return a single final_result call satisfying the phase contract and authorized references."
+        if self.mode == "tool" and self.phase.phase == "planning":
             feedback = (
                 "Return a single final_result call satisfying the phase contract. "
                 "Call the actual tool now, with its plan argument only. "
                 "Do not print JSON, Markdown, explanations or questions as assistant text."
             )
-        elif self.phase.phase == "sub":
+        elif self.mode == "tool" and self.phase.phase == "sub":
             feedback = (
                 "Use existing results; do not repeat completed work. If needed and offered, "
                 "save substantiated new findings using agent__add_evidence first. "
@@ -127,6 +166,15 @@ class PhaseOutputFeedback(AbstractCapability):
                         and part.tool_name == name and part.tool_call_id == call_id
                         and part.tool_kind == "output" and part.outcome == "retried"):
                     feedback = part.model_response_str(wrap_if_error=False)[:1600] + "\n" + feedback
+                    break
+                if self.mode != "tool" and name is None and isinstance(part, RetryFeedbackPart):
+                    # Text output retries in Pydantic AI 2.82 use this part.
+                    # Our output validators supply bounded host-owned reasons;
+                    # never echo rejected raw JSON or arbitrary validation inputs.
+                    if part.retry.cause == "model_retry" and isinstance(part.content, str):
+                        feedback = part.content[:1600] + "\n" + feedback
+                    elif part.retry.cause == "validation_error":
+                        feedback = "Output failed JSON schema validation. Check required fields and types.\n" + feedback
                     break
                 if isinstance(part, RetryPromptPart) and part.tool_name == name and (
                     name is None or part.tool_call_id == call_id

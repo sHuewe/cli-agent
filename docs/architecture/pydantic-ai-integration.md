@@ -146,12 +146,19 @@ credentials and automatic SDK retries, and bounds response bytes. Product
 Pydantic AI request limits and product tool/Knowledge budgets are complementary;
 the session context-length guard is not a server context-window setting.
 Managed Planning, Knowledge and Sub-run graphs use their existing typed phase
-contracts as native `ToolOutput` (`final_result`). This definition is sent as
+contracts as `ToolOutput` (`final_result`) by default, configurable independently
+as `PromptedOutput` or `NativeOutput` through the corresponding agent phase's
+`output_mode`. The output tool definition is sent as
 an output tool, not through `PolicyToolset` or effect admission. A mixed
 output/effect response cannot terminate the phase: only the effect calls
 continue through existing policy; the model must submit its result separately.
 Multiple output calls without effects are all rejected and consume the native
-output retry budget; no candidate is selected implicitly.
+output retry budget; no candidate is selected implicitly. For structured text
+modes the same graph and validators process JSON text. The host projects the
+schema into the actual system prompt; native mode also forwards the provider
+response schema and prompted mode may use provider JSON-object mode. Neither
+mode adds an effect tool. When text and effect calls are co-emitted, only
+the authorized effect calls proceed, not the text result.
 Output calls and retry feedback are not executable tools, approval requests,
 effect-budget entries or Evidence sources. Native schema validation and retries
 complement the product's authoritative plan, issued Knowledge-reference and
@@ -168,7 +175,7 @@ Evidence Validation remains tool-free with prompted structured output. Injected
 SDK clients implementing only the legacy `chat()` protocol retain the text
 contract; a managed native provider is not silently downgraded to text output.
 The actual output-tool schema appears in phase diagnostics, not the live effect
-catalog.
+catalog; structured text modes include the schema in the model-facing system prompt.
 
 **Code:** [AgentFactory](../../src/cli_agent/native/factory.py),
 [common product phase lifecycle and admission](../../src/cli_agent/native/runtime.py),

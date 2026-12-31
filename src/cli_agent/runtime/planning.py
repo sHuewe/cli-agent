@@ -5,7 +5,7 @@ from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.native.provider import native_messages, native_tool_definition, product_messages, product_response, product_tool_definition
 from cli_agent.native.model_io import request_model, admitted_graph_response
 from cli_agent.native.phase_graph import PLANNING_OUTPUT_RETRIES, run_managed_graph
-from cli_agent.native.phase_output import route_output, supports_native_output
+from cli_agent.native.phase_output import output_instructions, route_output, supports_native_output
 from cli_agent.native.toolsets import PolicyToolset
 from cli_agent.native import deferred
 
@@ -189,15 +189,19 @@ async def _emit(agent: Any, kind: str, payload: dict[str, Any], *, model: bool =
 
 
 async def _planning_chat(agent: Any, messages: list[dict[str, Any]],
-                         tools: list[ToolDefinition], run: dict[str, Any], output_tools=()) -> tuple[ModelResponse, dict]:
+                         tools: list[ToolDefinition], run: dict[str, Any], output_tools=(),
+                         text_output=None) -> tuple[ModelResponse, dict]:
     projected = native_messages(messages)
+    if text_output is not None:
+        projected = output_instructions(projected, text_output=text_output)
     run.update(messages=product_messages(projected), tools=[product_tool_definition(t) for t in [*tools, *output_tools]],
                model_call_count=run["model_call_count"] + 1, last_response=None)
     call_id = f"model_{uuid.uuid4().hex}"
     await _emit(agent, "model_started", {"call_id": call_id}, model=True)
     status = "error"
     try:
-        response = await request_model(agent, "planning", projected, tools, output_tools=output_tools)
+        response = await request_model(agent, "planning", projected, tools, output_tools=output_tools,
+                                       text_output=text_output)
         message = product_response(response)
         log_model_call_diagnostics(agent.model_client, phase="planning")
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -296,7 +300,8 @@ class PlanningPhase:
     async def session_instructions(self):
         return await _planning_system_prompt(self.agent, self.get_tools())
 
-    async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None, output_tools=()) -> ModelResponse:
+    async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None,
+                      output_tools=(), text_output=None) -> ModelResponse:
         self.messages[0]["content"] = await _planning_system_prompt(
             self.agent, [product_tool_definition(t) for t in tools],
         )
@@ -308,8 +313,8 @@ class PlanningPhase:
             self.messages[0]["content"] += "\n\n" + PLANNING_TEXT_OUTPUT_RULE.strip()
             if not tools:
                 self.messages[0]["content"] += "\nNo preparation tools are available. Return your final planning decision (plan or null) now."
-        response, message = await _planning_chat(self.agent, self.messages, tools, self.diagnostics, output_tools)
-        output = route_output(self, response, message, output_tools)
+        response, message = await _planning_chat(self.agent, self.messages, tools, self.diagnostics, output_tools, text_output)
+        output = route_output(self, response, message, output_tools, text_output)
         if output is not None:
             self.pending = {}
             self.rejected = {}

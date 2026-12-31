@@ -12,6 +12,15 @@
 # evidence_enabled = true  # false also disables sub-runs
 # sub_runs_enabled = true  # false disables delegation only
 
+# Optional structured output modes for managed phases (default: "tool").
+# "prompted": schema in prompt; "native": provider JSON Schema response format.
+# [agent.planning]
+# output_mode = "prompted"
+# [agent.knowledge]
+# output_mode = "tool"
+# [agent.sub_run]
+# output_mode = "native"
+
 # Optional native external A2A delegation, authorized by admin policy:
 # [[a2a_agents]]
 # name = "authmanager"
