@@ -132,6 +132,60 @@ context_length = 262144
     assert load_config(config_file).model.context_length == 262_144
 
 
+def test_model_retry_config_and_vision_inheritance(tmp_path: Path) -> None:
+    from cli_agent.models.model import ModelRetryPolicy
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("", encoding="utf-8")
+    assert load_config(config_file).model.retry is None
+
+    config_file.write_text(
+        "[model.retry]\nmax_attempts = 3\ninitial_delay_seconds = 0.5\n"
+        "backoff_multiplier = 3\nmax_delay_seconds = 8\n"
+        "[vision]\nenabled = true\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_file)
+    expected = ModelRetryPolicy(3, 0.5, 3, 8)
+    assert config.model.retry == expected
+    assert config.vision.resolve(config.model).retry == expected
+
+
+def test_project_model_retry_partial_override_and_disable(tmp_path: Path) -> None:
+    from cli_agent.models.model import ModelRetryPolicy
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(
+        "[model.retry]\nmax_attempts = 3\ninitial_delay_seconds = 2\n",
+        encoding="utf-8",
+    )
+    project = tmp_path / ".cli-agent"
+    project.mkdir()
+    (project / "project.toml").write_text(
+        "[model.retry]\nmax_attempts = 1\n", encoding="utf-8",
+    )
+    assert load_config(config_file, workspace=tmp_path).model.retry == ModelRetryPolicy(
+        max_attempts=1, initial_delay_seconds=2,
+    )
+
+
+@pytest.mark.parametrize("content", [
+    "[model]\nretry = true",
+    "[model.retry]\nunknown = 2",
+    "[model.retry]\nmax_attempts = 0",
+    "[model.retry]\nmax_attempts = 11",
+    "[model.retry]\nmax_attempts = true",
+    "[model.retry]\ninitial_delay_seconds = -1",
+    "[model.retry]\nbackoff_multiplier = 0",
+    "[model.retry]\nmax_delay_seconds = 301",
+])
+def test_model_retry_invalid_config(tmp_path: Path, content: str) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"model\.retry"):
+        load_config(config_file)
+
+
 @pytest.mark.parametrize("value", [0, -1, '"invalid"', "true"])
 def test_model_context_length_must_be_positive_integer(tmp_path: Path, value: str) -> None:
     config_file = tmp_path / "config.toml"

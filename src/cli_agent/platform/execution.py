@@ -600,6 +600,9 @@ def prepare_agent(
     knowledge_agent_options(config)
 
     config = apply_model_override(config, model=options.model)
+    if options.retry_policy is not None:
+        # Flow/SDK overrides are also inherited by the separate Vision client.
+        config = replace(config, model=replace(config.model, retry=options.retry_policy))
     if options.prepared_file_contexts or options.prepared_output_target is not None:
         if options.context_files or options.output is not None:
             raise ValueError(

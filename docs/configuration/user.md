@@ -15,6 +15,17 @@ The default file is created from the packaged [template](../../src/cli_agent/set
 | `model.timeout` | number; `120` | Model request timeout in seconds. |
 | `model.headers` | table; empty | Extra headers; static Authorization and routing/proxy-sensitive headers forbidden. |
 | `model.context_length` | positive integer; unset | Optional session context-window guard, not a server context-window setting. |
+| `model.retry.max_attempts` | integer 1–10; `1` | Total attempts per model request, including the first; 1 disables retries. |
+| `model.retry.initial_delay_seconds` | number 0–60; `1` | Delay before the first retry, capped by max_delay_seconds. |
+| `model.retry.backoff_multiplier` | number 1–10; `2` | Multiply the delay after each retry. |
+| `model.retry.max_delay_seconds` | number 0–300; `10` | Maximum delay between retries. |
+
+The optional `[model.retry]` table applies to model requests in interactive
+CLI, Web UI, Agent API and configured SDK/Flow runs, including delegates and
+Vision. Only transient failures (including HTTP 408, 429 and 5xx) are retried;
+completed tool calls and entire agent runs are never replayed. Explicit
+Flow/step or SDK retry policies replace this policy rather than nesting retries.
+The separate Vision model inherits the effective retry policy.
 
 ## Agent
 

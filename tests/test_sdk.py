@@ -19,6 +19,18 @@ def test_sdk_defaults_ignore_system_admin_config(monkeypatch):
     assert agent._config.model.model == "test"
 
 
+def test_sdk_model_retry_config_accepts_dataclass_roundtrip_and_explicit_policy():
+    from dataclasses import asdict
+    from cli_agent.models.model import ModelRetryPolicy
+    from cli_agent.settings.config import ModelConfig
+
+    policy = ModelRetryPolicy(max_attempts=3)
+    agent = AgentBuilder().with_project_config(**asdict(ModelConfig(retry=policy))).build()
+    assert agent._config.model.retry == policy
+    agent = AgentBuilder().with_project_config(model="test", retry=policy).build()
+    assert agent._config.model.retry == policy
+
+
 def test_sdk_python_admin_policy_does_not_read_system(monkeypatch):
     def unexpected():
         raise AssertionError("SDK must not read system admin policy")

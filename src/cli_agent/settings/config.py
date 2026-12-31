@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from cli_agent.settings.a2a_config import A2AAgentConfig, parse_a2a_agents
+from cli_agent.models.model import ModelRetryPolicy
 
 import os
 import json
@@ -103,6 +104,7 @@ class ModelConfig:
     timeout: float = 120.0
     headers: dict[str, str] = field(default_factory=dict)
     context_length: int | None = None
+    retry: ModelRetryPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -647,6 +649,19 @@ def _telemetry_config(values: Any) -> TelemetryConfig:
     )
 
 
+def _model_retry_config(values: Any) -> ModelRetryPolicy | None:
+    if values is None or isinstance(values, ModelRetryPolicy):
+        return values
+    if not isinstance(values, dict) or set(values) - {
+        "max_attempts", "initial_delay_seconds", "backoff_multiplier", "max_delay_seconds",
+    }:
+        raise ValueError("[model.retry] must be a table containing only retry policy options.")
+    try:
+        return ModelRetryPolicy(**values)
+    except ValueError as exc:
+        raise ValueError(f"Invalid [model.retry]: {exc}") from exc
+
+
 def _model_config(values: dict[str, Any]) -> ModelConfig:
     defaults = ModelConfig()
     provider = str(values.get("provider", defaults.provider)).strip().lower()
@@ -681,12 +696,17 @@ def _model_config(values: dict[str, Any]) -> ModelConfig:
         timeout=float(values.get("timeout", defaults.timeout)),
         headers=headers,
         context_length=context_length,
+        retry=_model_retry_config(values.get("retry")),
     )
 
 
 def _vision_config(values: Any, model: ModelConfig) -> VisionSettings:
-    if not isinstance(values, dict) or set(values) - (set(ModelConfig.__dataclass_fields__) | {"enabled"}):
-        raise ValueError("[vision] must be a table containing only enabled and model options.")
+    allowed = (set(ModelConfig.__dataclass_fields__) - {"retry"}) | {"enabled"}
+    if not isinstance(values, dict) or set(values) - allowed:
+        raise ValueError(
+            "[vision] must be a table containing only enabled and model options "
+            "(retry is inherited from [model.retry])."
+        )
     settings = VisionSettings(_bool_value(values, "enabled", False, section="vision"),
                               {key: value for key, value in values.items() if key != "enabled"})
     settings.resolve(model)

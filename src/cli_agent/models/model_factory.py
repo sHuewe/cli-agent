@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from cli_agent.settings.admin_config import ModelCredentialRule
 from cli_agent.settings.config import ModelConfig
-from cli_agent.models.model import ModelClient
+from cli_agent.models.model import ModelClient, RetryingModelClient
 from cli_agent.security.network_policy import LOCAL_HOSTS, NetworkConfig, validate_http_url
 from cli_agent.native.provider import NativeOpenAIClient, NativeOllamaClient
 
@@ -70,7 +70,7 @@ def create_model_client(
                 f"{config.api_key_env!r} is not set or is empty."
             )
 
-    return client_type(
+    client = client_type(
         base_url=config.base_url,
         model=config.model,
         api_key=api_key,
@@ -81,3 +81,6 @@ def create_model_client(
         tls_trust=network.tls_trust,
         max_response_bytes=max_response_bytes,
     )
+    if config.retry is not None:
+        return RetryingModelClient(client, config.retry)
+    return client
