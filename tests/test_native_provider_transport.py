@@ -343,7 +343,7 @@ async def test_native_tool_wire_protocol_preserves_original_calls_and_strips_int
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [408, 429, 504, 524])
+@pytest.mark.parametrize("status", [408, 429, 500, 504, 524])
 async def test_native_transient_http_error_retries_only_request(native_provider, status):
     from cli_agent.models.model import ModelRetryPolicy, RetryingModelClient, TokenUsage
 
@@ -354,6 +354,38 @@ async def test_native_transient_http_error_retries_only_request(native_provider,
     assert (await client.chat(messages, []))["content"] == "done"
     assert len(requests) == 2 and requests[0] == requests[1]
     assert raw.usage_history == [TokenUsage(2, 1, 3)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 400])
+async def test_configured_retry_policy_applies_to_native_requests(native_provider, tmp_path, status):
+    from cli_agent.models.model import RetryingModelClient, TokenUsage
+    from cli_agent.native.provider import NativeOllamaClient, OpenAIError, native_messages, product_response
+    from cli_agent.settings.config import load_config
+    from pydantic_ai.models import ModelRequestParameters
+
+    raw, responses, requests = native_provider
+    provider = "ollama" if isinstance(raw, NativeOllamaClient) else "openai"
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(
+        f'[model]\nprovider = "{provider}"\nmodel = "contract"\nbase_url = "{raw.base_url}"\n'
+        '[model.retry]\nmax_attempts = 2\ninitial_delay_seconds = 0\n',
+        encoding="utf-8",
+    )
+    client = create_model_client(load_config(config_file).model)
+    assert isinstance(client, RetryingModelClient)
+    responses.extend([(status, {"error": {"message": "synthetic"}}), _completion()])
+    messages = native_messages([{"role": "user", "content": "test"}])
+    params = ModelRequestParameters(output_mode="text")
+    if status == 500:
+        result = await client.request_native(messages, None, params)
+        assert product_response(result)["content"] == "done"
+        assert len(requests) == 2 and requests[0] == requests[1]
+        assert client.usage_history == [TokenUsage(2, 1, 3)]
+    else:
+        with pytest.raises(OpenAIError, match="HTTP 400"):
+            await client.request_native(messages, None, params)
+        assert len(requests) == 1
 
 
 @pytest.mark.asyncio

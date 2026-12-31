@@ -26,6 +26,15 @@ The prompt is a direct child of `.cli-agent/`. Project CSS/templates/icons are t
 | `model.timeout` | number; `120` | Overrides the user value. Model request timeout in seconds. |
 | `model.headers` | table; empty | Overrides the user value. Extra headers; static Authorization and routing/proxy-sensitive headers forbidden. |
 | `model.context_length` | positive integer; unset | Overrides the user value. Optional session context-window guard, not a server context-window setting. |
+| `model.retry.max_attempts` | integer 1–10; `1` | Overrides the user attempt limit; set 1 to disable inherited retries. |
+| `model.retry.initial_delay_seconds` | number 0–60; `1` | Overrides the initial retry delay. |
+| `model.retry.backoff_multiplier` | number 1–10; `2` | Overrides the delay multiplier. |
+| `model.retry.max_delay_seconds` | number 0–300; `10` | Overrides the delay cap. |
+
+The nested `[model.retry]` table merges field by field with user configuration.
+An explicit Flow/step or SDK retry policy takes precedence. Retries concern only
+transient model requests, never completed tool calls. Vision inherits the
+effective model retry policy.
 
 ## Agent
 

@@ -176,6 +176,7 @@ correspond to `ModelConfig` in `cli_agent.settings.config`.
 | `timeout` | `float` | Model request timeout in seconds; default `120.0` |
 | `headers` | `dict[str, str]` | Extra model HTTP headers; `Authorization` is not accepted here |
 | `context_length` | `int \| None` | Positive context size or `None` |
+| `retry` | `ModelRetryPolicy \| dict \| None` | Configured model retry policy, equivalent to `[model.retry]`; default `None` (no retries) |
 | `timezone` | `str \| None` | Agent's configured timezone |
 | `mcp_tool_timeout` | `float` | Per-MCP-tool timeout in seconds (including direct SDK calls and Knowledge reentry); default `600.0` |
 | `planning_enabled` | `bool` | Enable adaptive preparation before Main (default `false`) |
@@ -203,7 +204,7 @@ These additional keys are accepted by `with_project_config`, but are
 | `context_files` | `tuple[Path, ...]` | Explicit local file contexts |
 | `excluded_paths` | `tuple[Path, ...]` | Paths excluded from tool access |
 | `mutation_protected_paths` | `tuple[Path, ...]` | Paths protected against changes |
-| `retry_policy` | `ModelRetryPolicy \| None` | Model retry policy |
+| `retry_policy` | `ModelRetryPolicy \| None` | Explicit execution retry policy; replaces the configured `retry` policy if supplied |
 | `approval_callback` | `ApprovalCallback \| None` | Async approval function; prefer `.with_approval_callback(...)` |
 | `user_message_callback` | `Callable[[str, str \| None], Awaitable[None]] \| None` | Messages sent to the user |
 | `add_web_context` | `tuple[str, ...]` | URLs to supply as context during SDK initialization |

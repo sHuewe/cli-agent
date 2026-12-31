@@ -657,7 +657,9 @@ nicht gesetzte Step-Werte werden aus der globalen Policy geerbt. Gibt es keine
 globale Policy, behalten step-spezifische Teilangaben die bisherigen Defaults
 (`max_attempts = 1`, `initial_delay_seconds = 1`, `backoff_multiplier = 2`,
 `max_delay_seconds = 10`). Wenn weder `[retry]` noch `[steps.retry]` gesetzt ist,
-sind Retries weiterhin deaktiviert.
+gilt die effektive `[model.retry]`-Konfiguration des Agenten (ohne diese sind
+Retries deaktiviert). Eine explizite Flow-/Step-Policy ersetzt die Modell-Policy
+vollständig; die Wiederholungen werden nicht verschachtelt.
 
 Bei verschachtelten Subflows wird die effektive Retry-Policy des aufrufenden
 Flows **an das Kind vererbt**, sofern das Kind für den betreffenden Step

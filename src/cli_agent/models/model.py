@@ -79,6 +79,10 @@ class RetryingModelClient:
         client: ModelClient,
         policy: ModelRetryPolicy,
     ) -> None:
+        # An explicit Flow/SDK policy replaces the configured model policy.
+        # Never multiply the request budget by nesting retry wrappers.
+        while isinstance(client, RetryingModelClient):
+            client = client._client
         self._client = client
         self._policy = policy
         self.model = client.model
@@ -100,6 +104,11 @@ class RetryingModelClient:
     @property
     def usage_history(self) -> list[TokenUsage | None]:
         return self._client.usage_history
+
+    @usage_history.setter
+    def usage_history(self, history: list[TokenUsage | None]) -> None:
+        # Vision shares the parent usage log, even when its client is wrapped.
+        self._client.usage_history = history
 
     async def chat(
         self,

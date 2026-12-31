@@ -16,7 +16,7 @@ from cli_agent.settings.admin_config import (
 )
 from cli_agent.settings.config import (
     AppConfig, ModelConfig, McpServerConfig, KnowledgeConfig, load_config, default_config_file,
-    _model_config, _mcp_server_config, _agent_config, _vision_config,
+    _model_config, _model_retry_config, _mcp_server_config, _agent_config, _vision_config,
 )
 from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, validate_a2a_credentials
 
@@ -125,7 +125,7 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
-    "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector", "knowledge",
+    "context_length", "retry", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector", "knowledge",
     "logging", "max_pdf_pages", "a2a_agents",
     "planning_output_mode", "knowledge_output_mode", "sub_run_output_mode",
 }
@@ -187,6 +187,8 @@ class AgentBuilder:
                   else (load_config() if not overrides else AppConfig()))
         model_fields = set(ModelConfig.__dataclass_fields__)
         model_opts = {k: overrides[k] for k in model_fields if k in overrides}
+        if "retry" in model_opts:
+            model_opts["retry"] = _model_retry_config(model_opts["retry"])
         if model_opts:
             config = replace(config, model=replace(config.model, **model_opts))
         agent_opts = {key: overrides[key] for key in ("timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls")

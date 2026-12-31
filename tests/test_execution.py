@@ -386,6 +386,32 @@ def test_run_once_wraps_model_with_retry_policy(
     assert isinstance(captured["model_client"], RetryingModelClient)
 
 
+def test_explicit_retry_policy_replaces_configured_policy_without_nesting():
+    class FailingModel:
+        model = "m"
+        base_url = "http://localhost"
+        usage_history = []
+
+        def __init__(self):
+            self.calls = 0
+
+        async def request_native(self, *_args):
+            self.calls += 1
+            raise ModelRequestError("HTTP 500", retryable=True)
+
+    raw = FailingModel()
+    configured = RetryingModelClient(raw, ModelRetryPolicy(max_attempts=5))
+    override = RetryingModelClient(configured, ModelRetryPolicy(max_attempts=1))
+    with pytest.raises(ModelRequestError, match="HTTP 500"):
+        asyncio.run(override.request_native([], None, None))
+    assert raw.calls == 1
+    assert override._client is raw
+
+    history = []
+    override.usage_history = history
+    assert raw.usage_history is history
+
+
 def test_retrying_model_client_caps_initial_delay_at_maximum(
     monkeypatch,
 ) -> None:
