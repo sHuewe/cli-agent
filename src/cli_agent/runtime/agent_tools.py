@@ -156,12 +156,6 @@ class AgentToolsMixin:
                  or getattr(getattr(self, "_image_context", None), "images", {}))
         ]
 
-    def _planning_worker_mcp_tools(self, main_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not any(t["function"]["name"] == START_SUB_RUN for t in main_tools):
-            return []
-        return [t for t in self._available_mcp_tools(role="sub")
-                if self._tool_is_globally_enabled(t["function"]["name"])]
-
     def _model_tools(self) -> list[dict[str, Any]]:
         # Workers do not inherit Main's exclusions; both inherit the shared
         # session and Flow restrictions.

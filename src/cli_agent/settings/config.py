@@ -133,9 +133,21 @@ class AgentRoleConfig:
     exclude_mcp: tuple[str, ...] = ()
 
 
+def validate_output_mode(value: Any, *, section: str) -> str:
+    if not isinstance(value, str) or value not in {"tool", "prompted", "native"}:
+        raise ValueError(f"{section}.output_mode must be tool, prompted or native.")
+    return value
+
+
+@dataclass(frozen=True)
+class PhaseOutputConfig:
+    output_mode: str = "tool"
+
+
 @dataclass(frozen=True)
 class SubRunRoleConfig(AgentRoleConfig):
     tool_description: str | None = None
+    output_mode: str = "tool"
 
 
 @dataclass(frozen=True)
@@ -151,6 +163,8 @@ class AgentConfig:
     max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
     main: AgentRoleConfig = field(default_factory=AgentRoleConfig)
     sub_run: SubRunRoleConfig = field(default_factory=SubRunRoleConfig)
+    planning: PhaseOutputConfig = field(default_factory=PhaseOutputConfig)
+    knowledge: PhaseOutputConfig = field(default_factory=PhaseOutputConfig)
 
 
 
@@ -460,7 +474,7 @@ def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str
 
 def _agent_role_config(values: Any, *, sub_run: bool) -> AgentRoleConfig:
     section = "agent.sub_run" if sub_run else "agent.main"
-    allowed = {"system_prompt", "exclude_mcp"} | ({"tool_description"} if sub_run else set())
+    allowed = {"system_prompt", "exclude_mcp"} | ({"tool_description", "output_mode"} if sub_run else set())
     if not isinstance(values, dict) or set(values) - allowed:
         raise ValueError(f"[{section}] must be a table containing only: {sorted(allowed)}")
     prompt = values.get("system_prompt")
@@ -479,13 +493,20 @@ def _agent_role_config(values: Any, *, sub_run: bool) -> AgentRoleConfig:
     if description is not None and (not isinstance(description, str) or not description.strip()
                                     or "\x00" in description or len(description) > 4000):
         raise ValueError(f"{section}.tool_description must be nonempty text (max 4000 characters).")
-    return SubRunRoleConfig(prompt, tuple(excluded), description)
+    return SubRunRoleConfig(prompt, tuple(excluded), description,
+                            validate_output_mode(values.get("output_mode", "tool"), section=section))
+
+
+def _phase_output_config(values: Any, *, section: str) -> PhaseOutputConfig:
+    if not isinstance(values, dict) or set(values) - {"output_mode"}:
+        raise ValueError(f"[{section}] must be a table containing only output_mode.")
+    return PhaseOutputConfig(validate_output_mode(values.get("output_mode", "tool"), section=section))
 
 
 def _agent_config(values: Any) -> AgentConfig:
     if not isinstance(values, dict):
         raise ValueError("[agent] must be a table.")
-    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "max_additional_knowledge_calls", "main", "sub_run"}:
+    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "max_additional_knowledge_calls", "main", "sub_run", "planning", "knowledge"}:
         raise ValueError("[agent] contains unknown options.")
     timezone = values.get("timezone")
     if timezone is not None:
@@ -517,6 +538,8 @@ def _agent_config(values: Any) -> AgentConfig:
         timezone=timezone, system_prompt=system_prompt,
         main=_agent_role_config(values.get("main", {}), sub_run=False),
         sub_run=_agent_role_config(values.get("sub_run", {}), sub_run=True),
+        planning=_phase_output_config(values.get("planning", {}), section="agent.planning"),
+        knowledge=_phase_output_config(values.get("knowledge", {}), section="agent.knowledge"),
         max_additional_knowledge_calls=max_additional_knowledge_calls,
         planning_enabled=planning_enabled, max_planning_tool_calls=max_planning_tool_calls,
         mcp_tool_timeout=validate_mcp_tool_timeout(

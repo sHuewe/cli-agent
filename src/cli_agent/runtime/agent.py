@@ -24,7 +24,7 @@ from cli_agent.runtime.agent_mcp import McpLifecycleMixin
 from cli_agent.runtime.agent_tools import AgentToolsMixin
 from cli_agent.security.mcp_authorization import McpAuthorizationMixin
 from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, UserMessageCallback
-from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig, KnowledgeConfig
+from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig, KnowledgeConfig, validate_output_mode
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.models.model import ModelClient
@@ -78,6 +78,9 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         main_exclude_mcp: tuple[str, ...] = (),
         sub_run_exclude_mcp: tuple[str, ...] = (),
         sub_run_tool_description: str | None = None,
+        planning_output_mode: str = "tool",
+        knowledge_output_mode: str = "tool",
+        sub_run_output_mode: str = "tool",
         sdk_configless: bool = False,
         tool_allowlist: tuple[str, ...] | None = None,
         request_tool_limit: int | None = None,
@@ -127,6 +130,9 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         self._main_exclude_mcp = frozenset(main_exclude_mcp)
         self._sub_run_exclude_mcp = frozenset(sub_run_exclude_mcp)
         self._sub_run_tool_description = sub_run_tool_description
+        self.planning_output_mode = validate_output_mode(planning_output_mode, section="agent.planning")
+        self.knowledge_output_mode = validate_output_mode(knowledge_output_mode, section="agent.knowledge")
+        self.sub_run_output_mode = validate_output_mode(sub_run_output_mode, section="agent.sub_run")
         self._knowledge_config_file = knowledge_config_file if sdk_configless else config_file
         self.agent_timezone = agent_timezone
         self._timezone = ZoneInfo(agent_timezone) if agent_timezone is not None else None

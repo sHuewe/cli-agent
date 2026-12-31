@@ -1352,3 +1352,14 @@ def test_sdk_trusted_mcp_rejects_nondefault_other_transport_fields(transport, un
     server = TrustedMcpServer(name="probe", transport=transport, **definition, **unexpected)
     with pytest.raises(ValueError, match="Invalid trusted_servers"):
         AgentBuilder().with_admin_config(trusted_servers=(server,))
+
+
+def test_sdk_phase_output_mode_overrides():
+    agent = AgentBuilder().with_project_config(
+        planning_output_mode="prompted", knowledge_output_mode="native", sub_run_output_mode="prompted",
+    ).build()
+    assert agent._config.agent.planning.output_mode == "prompted"
+    assert agent._config.agent.knowledge.output_mode == "native"
+    assert agent._config.agent.sub_run.output_mode == "prompted"
+    with pytest.raises(ValueError, match="output_mode"):
+        AgentBuilder().with_project_config(planning_output_mode="text")

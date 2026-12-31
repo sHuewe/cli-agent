@@ -69,9 +69,11 @@ no second production model/tool loop or engine selection switch.
 - With Planning enabled, the planner decides whether to request focused
   Knowledge; a separate unconditional initial Knowledge run is not performed.
   With Planning disabled, the product can perform initial Knowledge retrieval.
-- Planning has a positive read-only tool catalog. Knowledge has its scoped
-  retrieval tools, bounded calls/recovery and selected-source contract. Main
-  and delegated work use their own effective scopes and shared product limits.
+- Planning may make focused Knowledge requests and return its structured
+  decision; it does not receive an informational Main/worker tool catalog.
+  Knowledge has its scoped retrieval tools, bounded calls/recovery and
+  selected-source contract. Main and delegated work use their own effective
+  scopes and shared product limits.
 - A grounding check happens when a proposed finding is validated, not as an
   unconditional final phase after every answer. It checks support from selected
   source snapshots, not the truth of the sources or the absence of hallucination.
@@ -144,22 +146,36 @@ credentials and automatic SDK retries, and bounds response bytes. Product
 Pydantic AI request limits and product tool/Knowledge budgets are complementary;
 the session context-length guard is not a server context-window setting.
 Managed Planning, Knowledge and Sub-run graphs use their existing typed phase
-contracts as native `ToolOutput` (`final_result`). This definition is sent as
+contracts as `ToolOutput` (`final_result`) by default, configurable independently
+as `PromptedOutput` or `NativeOutput` through the corresponding agent phase's
+`output_mode`. The output tool definition is sent as
 an output tool, not through `PolicyToolset` or effect admission. A mixed
 output/effect response cannot terminate the phase: only the effect calls
 continue through existing policy; the model must submit its result separately.
 Multiple output calls without effects are all rejected and consume the native
-output retry budget; no candidate is selected implicitly.
+output retry budget; no candidate is selected implicitly. For structured text
+modes the same graph and validators process JSON text. The host projects the
+schema into the actual system prompt; native mode also forwards the provider
+response schema and prompted mode may use provider JSON-object mode. Neither
+mode adds an effect tool. When text and effect calls are co-emitted, only
+the authorized effect calls proceed, not the text result.
 Output calls and retry feedback are not executable tools, approval requests,
 effect-budget entries or Evidence sources. Native schema validation and retries
 complement the product's authoritative plan, issued Knowledge-reference and
-new Sub-run Evidence-ID checks. Planning allows one output-only repair.
+new Sub-run Evidence-ID checks. Planning allows three output-only repairs.
+If the managed sub-run exhausts its output retries (or its legacy output-format
+repairs), the host can return a low-confidence partial handoff with up to 16 new
+findings that already have `validation_status=supported`. No rejected summary,
+inherited or unvalidated evidence is promoted by this recovery path. It uses
+the normal evidence-transfer budget and provenance checks and does not complete
+a plan step. With no supported findings, other runtime failures, cancellation,
+or a replacement/standalone SDK phase, the normal failure behavior is preserved.
 Main still uses text output (including its configured Flow contract), and isolated
 Evidence Validation remains tool-free with prompted structured output. Injected
 SDK clients implementing only the legacy `chat()` protocol retain the text
 contract; a managed native provider is not silently downgraded to text output.
 The actual output-tool schema appears in phase diagnostics, not the live effect
-catalog.
+catalog; structured text modes include the schema in the model-facing system prompt.
 
 **Code:** [AgentFactory](../../src/cli_agent/native/factory.py),
 [common product phase lifecycle and admission](../../src/cli_agent/native/runtime.py),

@@ -163,11 +163,12 @@ Trusted MCP instructions are the exception: built-in instructions and instructio
 
 With optional adaptive planning enabled, a bounded preparation phase can
 request Knowledge and establish a plan before the main loop when the task
-requires coordination or nontrivial dependent work. It receives a bounded,
-reference-only catalog of current Main and eligible delegated worker tool names
-and abbreviated descriptions (240 characters per description, 10,000 for the
-serialized entries), not parameter schemas or execution rights. Worker-only
-tools are labeled. Planning outputs a goal and step descriptions; the host
+requires coordination or nontrivial dependent work. It sees the conversation,
+common project guidance, active skill context, reference context (including
+applicable MCP instructions) and existing findings, but not an informational
+catalog of Main or delegated worker tools. It plans independently verifiable
+outcomes; Main and workers select the actual execution tools within their
+respective scopes. Planning outputs a goal and step descriptions; the host
 assigns pending step IDs. The normalized plan and evidence requirements are
 unchanged. Native sub-run output uses the output tool and its bounded graph
 retries; text-only clients use the JSON repair fallback, never both.

@@ -427,3 +427,85 @@ async def test_sub_run_rejects_recursive_entry_without_disturbing_active_scope(m
     assert agent._evidence_state is parent
     assert len(agent._sub_runs) == 1
     assert agent._sub_runs[0]["status"] == "blocked"
+
+@pytest.mark.parametrize("specified", [None, ""])
+def test_sub_run_without_plan_accepts_omitted_or_empty_step(specified):
+    agent = Coordinator()
+    args = {"task": "Check the selected user observation", "skills": []}
+    if specified is not None:
+        args["plan_step_id"] = specified
+    assert sub_runs._validate_request(agent, args).plan_step_id is None
+
+
+def test_sub_run_step_still_requires_existing_id_when_supplied():
+    agent = Coordinator()
+    args = {"task": "Check the selected user observation", "skills": [], "plan_step_id": "read"}
+    with pytest.raises(ValueError, match="no coordinator plan exists"):
+        sub_runs._validate_request(agent, args)
+    agent = _coordinator_with_evidence()
+    assert sub_runs._validate_request(agent, args).plan_step_id == "read"
+    for invalid in ("", "invented"):
+        with pytest.raises(ValueError, match="existing coordinator step ID"):
+            sub_runs._validate_request(agent, {**args, "plan_step_id": invalid})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_kind", ["legacy_output", "budget", "runtime", "cancellation"])
+async def test_recovery_only_promotes_supported_new_findings_after_output_exhaustion(monkeypatch, fail_kind):
+    from cli_agent.runtime.agent_conversation import MAX_RESPONSE_FORMAT_REPAIRS
+
+    agent = _coordinator_with_evidence()
+    parent = agent._evidence_state
+    parent.evidences["inherited"]["validation_status"] = "supported"
+    original_plan = copy.deepcopy(parent.plan)
+    original_parent = copy.deepcopy(parent.evidences)
+    before = parent.snapshot()
+    calls = 0
+
+    async def child_loop(child_agent, **kwargs):
+        nonlocal calls
+        calls += 1
+        local = child_agent._evidence_state
+        if calls == 1:
+            local.register_result("child-call", tool_name="server__read", content="Child input")
+            for key, status in (("supported", "supported"), ("unchecked", None),
+                                ("user", "user_provided"), ("rejected", "contradicted")):
+                local.add_evidence({"id": key, "type": "observation",
+                                    "statement": f"Child {key}", "source_refs": ["S2"]})
+                if status:
+                    local.evidences[key]["validation_status"] = status
+        if fail_kind == "runtime":
+            raise RuntimeError("Backend unavailable")
+        if fail_kind == "cancellation":
+            raise asyncio.CancelledError
+        return "Invalid final output with invented details"
+
+    def reject_budget(candidate):
+        assert agent._evidence_state is parent
+        raise ValueError("Evidence budget exceeded")
+
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
+    if fail_kind == "budget":
+        monkeypatch.setattr(parent, "_check_budget", reject_budget)
+    args = {"task": "Inspect source and report a verified result", "skills": [],
+            "plan_step_id": "read", "evidence_ids": ["inherited"]}
+    if fail_kind == "legacy_output":
+        result = await sub_runs.execute_sub_run(agent, args)
+        assert result["status"] == "partial"
+        assert result["evidence_ids"] == ["supported"]
+        assert result["confidence"] == "low"
+        assert "invented" not in result["summary"]
+        assert parent.evidences["supported"]["validation_status"] == "supported"
+        assert set(parent.evidences) == {"inherited", "supported"}
+        assert parent.evidences["inherited"] == original_parent["inherited"]
+        assert agent._sub_runs[0]["status"] == "partial"
+        assert calls == MAX_RESPONSE_FORMAT_REPAIRS + 1
+    else:
+        expected = {"budget": ValueError, "runtime": RuntimeError,
+                    "cancellation": asyncio.CancelledError}[fail_kind]
+        with pytest.raises(expected):
+            await sub_runs.execute_sub_run(agent, args)
+        assert parent.snapshot() == before
+        assert agent._sub_runs[0]["status"] == "failed"
+    assert parent.plan == original_plan
+    assert agent._evidence_state is parent

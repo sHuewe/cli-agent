@@ -41,6 +41,31 @@ def test_planning_without_evidence_dependency_is_unchanged():
     assert state.plan["steps"][0]["status"] == "completed"
 
 
+def test_initial_plan_accepts_empty_remove_list_without_changing_contract():
+    expected = plan()
+    state = PlanState()
+    assert state.update({**expected, "remove_step_ids": []})["status"] == "created"
+    assert state.plan == expected
+
+
+@pytest.mark.parametrize("remove", [["read"], None, "", {}, False])
+def test_initial_plan_rejects_nonempty_or_malformed_remove_list(remove):
+    state = PlanState()
+    with pytest.raises(ValueError, match="Initial plan cannot remove steps"):
+        state.update({**plan(), "remove_step_ids": remove})
+    assert state.plan is None
+
+
+def test_initial_plan_with_empty_remove_list_still_requires_accepted_evidence():
+    state = ProductEvidenceSession()
+    invalid = plan()
+    invalid["steps"][0]["status"] = "completed"
+    with pytest.raises(ValueError, match="requires evidence_refs"):
+        state.update_plan({**invalid, "remove_step_ids": []}, validation_required=True)
+    assert state.plan is None
+    assert not state.protected_evidence_ids
+
+
 @pytest.mark.parametrize("refs", [[], ["E999"], ["S1"], ["E1", "E1"], [123], "E1"])
 def test_completion_rejects_missing_or_invalid_refs_atomically(refs):
     state = ProductEvidenceSession()
@@ -210,3 +235,52 @@ def test_failed_argument_retention_is_bounded():
     assert not _bounded_plan_args({"goal": "x" * 32769})
     assert not _bounded_plan_args("{}" + " " * 32769)
     assert not _bounded_plan_args("invalid JSON")
+
+
+@pytest.mark.parametrize("overrides, omitted, expected", [
+    ({"type": "ATTACKER-CONTROLLED-TYPE"}, [], "Allowed types: observation, calculation, hypothesis."),
+    ({"source_refs": [["C1"]]}, [], "Invalid field 'source_refs'. Supply a list of source reference strings"),
+    ({}, ["statement"], "Missing required field 'statement'. Supply the statement as a string."),
+    ({"ATTACKER-CONTROLLED-FIELD": "ATTACKER-CONTROLLED-VALUE"}, [], "Use only parameters declared in the tool schema."),
+])
+def test_evidence_argument_feedback_uses_only_trusted_schema_hints(overrides, omitted, expected):
+    from pydantic import BaseModel, ConfigDict, ValidationError
+    from cli_agent.evidence.capability import EvidenceType
+    from cli_agent.native.evidence import _evidence_argument_error
+
+    class Arguments(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        id: str
+        type: EvidenceType
+        statement: str
+        source_refs: list[str]
+
+    payload = {"id": "reading", "type": "observation", "statement": "21 C",
+               "source_refs": ["C1"], **overrides}
+    for key in omitted:
+        payload.pop(key)
+    with pytest.raises(ValidationError) as exc:
+        Arguments.model_validate(payload)
+    result = _evidence_argument_error("agent__add_evidence", exc.value)
+    assert result["status"] == "error"
+    assert expected in result["reason"]
+    assert "NOT executed" in result["message"]
+    assert "ATTACKER-CONTROLLED" not in json.dumps(result)
+
+
+def test_evidence_argument_feedback_is_bounded_even_for_many_invalid_fields():
+    from pydantic import BaseModel, ValidationError
+    from pydantic_ai import ModelRetry
+    from cli_agent.native.evidence import _evidence_argument_error
+
+    class Arguments(BaseModel):
+        source_refs: list[str]
+
+    with pytest.raises(ValidationError) as exc:
+        Arguments.model_validate({"source_refs": [None] * 1000})
+    result = _evidence_argument_error("agent__add_evidence", exc.value)
+    assert result["reason"].count("Invalid field 'source_refs'") == 1
+    assert len(json.dumps(result)) < 500
+    generic = _evidence_argument_error("agent__add_evidence", ModelRetry("ATTACKER-CONTROLLED"))
+    assert "JSON object matching the tool schema" in generic["reason"]
+    assert "ATTACKER-CONTROLLED" not in json.dumps(generic)

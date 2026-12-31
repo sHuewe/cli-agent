@@ -89,15 +89,52 @@ list removes exact MCP server names only from its own role, both from the
 model's callable tools and from runtime authorization. A server excluded
 from Main can still be available to workers. The lists do not enable servers,
 override administrative approvals, bypass session disables or Flow tool
-allowlists, or alter the separate Knowledge phase. Planning retains its
-bounded informational catalog, showing worker-only MCP tools as available
-through delegation, not as callable Planning tools. Main receives no new
-informational worker catalog; use the delegation description and role prompts
-to explain worker responsibilities.
+allowlists, or alter the separate Knowledge phase. Planning receives the
+common project guidance and applicable reference context, including MCP
+instructions, but no informational catalog of Main or worker tools. Main
+receives no informational worker catalog either; use the delegation
+description and role prompts to explain worker responsibilities.
 
 These optional settings are also supported in the user configuration;
 project overrides take precedence. With neither role configured, the existing
 behavior is retained.
+
+### Optional structured output modes
+
+```toml
+[agent.planning]
+output_mode = "prompted"
+
+[agent.knowledge]
+output_mode = "tool"
+
+[agent.sub_run]
+output_mode = "native"
+```
+
+All three settings default to `tool` (the `final_result` output tool).
+With `prompted`, the model receives the schema in the system prompt and
+submits JSON text (the provider may also enable JSON object mode).
+With `native`, the same typed schema is also sent as the provider's JSON
+Schema response format. Native mode requires provider/model support; no
+silent downgrade is performed if a mode is unsupported. Some providers
+cannot combine native structured output with ordinary function tools.
+For local models, compare `prompted` and `native` with `tool`.
+
+These settings apply independently and use the normal project-over-user
+precedence. They do not enable a phase or grant additional tools. The same
+strict Pydantic contracts, output and provenance validators, retry budgets and
+tool authorization apply in each mode. A mixed text-output/effect response
+cannot complete the phase before the existing effect boundary has run.
+Main and the isolated tool-free Evidence validator retain their current
+output contracts. Injected chat-only SDK clients retain their legacy default
+behavior; explicitly requested alternative modes require native model
+requests. SDK-provided replacement or explicitly exported phase agents
+retain their separately configured output types.
+
+The SDK's managed workflow also accepts `planning_output_mode`,
+`knowledge_output_mode` and `sub_run_output_mode` keyword overrides in
+`AgentBuilder.with_project_config()`.
 
 ### Optional browser session system-prompt editor
 
@@ -235,11 +272,13 @@ When disabled (the default), the existing initial Knowledge invocation receives
  the complete user request, then the Main Agent runs as before. When enabled,
  a separate preparation model loop replaces that initial Knowledge invocation.
  It sees the original request, conversation, active skill context, reference
- contexts and existing findings. It may activate permitted skills, read their
- resources and ask focused Knowledge questions using the existing reentry tool.
- No OS, arbitrary MCP, sandbox execution, sub-run, evidence or publication tools
- are available in preparation. Every attempted tool call uses the preparation
- budget; zero allows only tool-free planning. The normal reentry limit is shared
+ contexts (including applicable MCP instructions) and existing findings. It does
+ not receive an informational execution tool catalog. It may ask focused
+ Knowledge questions using the existing reentry tool when configured.
+ No skill activation, OS, arbitrary MCP, sandbox execution, sub-run, evidence
+ or publication tools are available in preparation. Every attempted preparation
+ tool call uses the preparation budget; zero disables Knowledge calls but not
+ the final planning decision. The normal reentry limit is shared
  with Main; if at least two calls are configured, one is reserved for Main.
  Planning does not consume the separate main/sub-run tool budget. Calls honor
  existing allowlists, session flags and MCP deadlines. There is no new time budget.

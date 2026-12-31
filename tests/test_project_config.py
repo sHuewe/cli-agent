@@ -898,3 +898,42 @@ def test_role_prompt_cannot_escape_private_project_directory(tmp_path, role):
     config = load_config(config_file, workspace=tmp_path)
     with pytest.raises(ValueError, match="filename directly inside"):
         agent_role_options(tmp_path, config.agent)
+
+
+def test_phase_output_modes_are_independent_and_merge(tmp_path):
+    from cli_agent.settings.project_config import agent_role_options
+
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("""
+[agent.planning]
+output_mode = "native"
+[agent.knowledge]
+output_mode = "prompted"
+[agent.sub_run]
+output_mode = "native"
+""", encoding="utf-8")
+    _project(tmp_path, """
+[agent.planning]
+output_mode = "prompted"
+[agent.sub_run]
+output_mode = "tool"
+tool_description = "Read energy data"
+""")
+    config = load_config(config_file, workspace=tmp_path)
+    assert config.agent.planning.output_mode == "prompted"
+    assert config.agent.knowledge.output_mode == "prompted"
+    assert config.agent.sub_run.output_mode == "tool"
+    assert agent_role_options(tmp_path, config.agent) == {
+        "planning_output_mode": "prompted",
+        "knowledge_output_mode": "prompted",
+        "sub_run_tool_description": "Read energy data",
+    }
+
+
+@pytest.mark.parametrize("section", ["planning", "knowledge", "sub_run"])
+@pytest.mark.parametrize("value", ['"json"', "42", "true", '["tool"]'])
+def test_invalid_phase_output_modes_are_rejected(tmp_path, section, value):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[agent.{section}]\noutput_mode = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="output_mode"):
+        load_config(path)

@@ -317,10 +317,12 @@ tool_description = "WORKER-READ-CAPABILITY"
         assert contains(req, "COMMON-PLANNING-ROLE")
         assert not contains(req, "MAIN-COORDINATOR-ROLE")
         assert not contains(req, "WORKER-ANALYST-ROLE")
-        assert contains(req, read)
-        assert contains(req, "Available through a delegated sub-run only")
-        assert read not in offered(req)
-        assert start not in offered(req)
+        assert not contains(req, read)
+        assert not contains(req, start)
+        assert not contains(req, "WORKER-READ-CAPABILITY")
+        assert not contains(req, "Informational Main tool catalog")
+        assert not contains(req, "Available through a delegated sub-run only")
+        assert offered(req) == {"final_result"}
         return calls(call("final_result", {"plan": None}))
 
     def main(req):

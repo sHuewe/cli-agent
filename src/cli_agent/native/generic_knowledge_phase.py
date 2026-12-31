@@ -24,11 +24,12 @@ class GenericKnowledgePhase(ProductPhase):
         live, routes = knowledge_catalog(self.agent)
         return [t for t in live if routes.get(t["function"]["name"]) is self.routes.get(t["function"]["name"])]
 
-    async def exchange(self, projected, tools, output_tools=()):
+    async def exchange(self, projected, tools, output_tools=(), text_output=None):
         start_knowledge_model_request(self.agent, product_messages(projected),
                                       [product_tool_definition(t) for t in [*tools, *output_tools]])
         try:
-            response = await request_model(self.agent, self.phase, projected, tools, output_tools=output_tools)
+            response = await request_model(self.agent, self.phase, projected, tools, output_tools=output_tools,
+                                           text_output=text_output)
             message = product_response(response)
             finish_knowledge_model_request(self.agent, response=message)
             return response, message

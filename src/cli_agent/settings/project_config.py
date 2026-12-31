@@ -116,7 +116,7 @@ def read_project_system_prompt(workspace: Path, filename: str | None) -> str | N
 
 
 def agent_role_options(workspace: Path, agent_config) -> dict:
-    """Resolve optional role prompts using the same private project-file boundary."""
+    """Resolve phase output settings and optional private role prompts."""
     from cli_agent.settings.config import AgentRoleConfig, SubRunRoleConfig
 
     main = getattr(agent_config, "main", AgentRoleConfig())
@@ -132,6 +132,10 @@ def agent_role_options(workspace: Path, agent_config) -> dict:
         options["sub_run_exclude_mcp"] = sub.exclude_mcp
     if sub.tool_description is not None:
         options["sub_run_tool_description"] = sub.tool_description
+    for phase in ("planning", "knowledge", "sub_run"):
+        mode = getattr(getattr(agent_config, phase, None), "output_mode", "tool")
+        if mode != "tool":
+            options[f"{phase}_output_mode"] = mode
     return options
 
 

@@ -20,7 +20,7 @@ from pydantic_ai.output import OutputObjectDefinition
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage
 
-from cli_agent.native.phase_output import supports_native_output
+from cli_agent.native.phase_output import TextPhaseOutput, supports_native_output
 from cli_agent.native.provider import model_prompt_content, product_messages, product_response, product_tool_definition
 from cli_agent.runtime.debug_trace import trace_model_request, traced_chat
 from cli_agent.security.tool_arguments import parse_tool_arguments
@@ -84,7 +84,8 @@ def _legacy_response(message, client, *, require_role: bool) -> ModelResponse:
 
 async def request_model(agent, phase: str, messages: Sequence[ModelMessage],
                         tools: Sequence[ToolDefinition], *, client=None,
-                        response_schema=None, require_role=True, output_tools=()) -> ModelResponse:
+                        response_schema=None, require_role=True, output_tools=(),
+                        text_output: TextPhaseOutput | None = None) -> ModelResponse:
     """Send only the authorized native chat request; adapt legacy clients once.
 
     Only explicit phase output contracts are forwarded; graph-native/built-in
@@ -95,8 +96,11 @@ async def request_model(agent, phase: str, messages: Sequence[ModelMessage],
     function_tools = [ToolDefinition(name=t.name, description=t.description,
                                     parameters_json_schema=copy.deepcopy(t.parameters_json_schema))
                       for t in tools]
+    if text_output is not None and (output_tools or response_schema is not None
+                                    or text_output.mode not in {"prompted", "native"}):
+        raise ValueError("Text phase output cannot be combined with another output contract.")
     if not supports_native_output(client):
-        if output_tools:
+        if output_tools or text_output is not None:
             raise RuntimeError("Structured phase output requires native model requests.")
         # The published injected-client protocol remains unchanged.
         kwargs = {"response_schema": response_schema} if response_schema is not None else {}
@@ -111,16 +115,21 @@ async def request_model(agent, phase: str, messages: Sequence[ModelMessage],
     params = ModelRequestParameters(
         function_tools=function_tools,
         output_tools=outputs,
-        output_mode="tool" if outputs else "native" if response_schema is not None else "text",
+        output_mode=(text_output.mode if text_output is not None else
+                     "tool" if outputs else "native" if response_schema is not None else "text"),
         allow_text_output=not outputs,
-        output_object=(OutputObjectDefinition(response_schema, name="agent_response", strict=True)
+        output_object=(copy.deepcopy(text_output.object) if text_output is not None else
+                       OutputObjectDefinition(response_schema, name="agent_response", strict=True)
                        if response_schema is not None else None),
+        # The schema is already present in the authoritative system prompt.
+        prompted_output_template=False if text_output is not None else None,
     )
     return await trace_model_request(
         agent, phase, client, lambda: client.request_native(visible, None, params),
         lambda: {"messages": product_messages(visible),
                  "tools": [product_tool_definition(t) for t in [*function_tools, *outputs]],
-                 "response_schema": response_schema},
+                 "response_schema": text_output.object.json_schema if text_output is not None else response_schema,
+                 **({"output_mode": text_output.mode} if text_output is not None else {})},
         product_response,
     )
 

@@ -105,9 +105,11 @@ class PlanState:
         if not isinstance(args, dict) or not args or set(args) - {"goal", "steps", "remove_step_ids"}:
             raise ValueError("update_plan erwartet goal, steps oder remove_step_ids.")
         if self.plan is None:
-            if set(args) != {"goal", "steps"}:
+            if not {"goal", "steps"} <= set(args):
                 raise ValueError("Initial plan requires goal and complete steps.")
-            candidate = self._validate_plan(args)
+            if args.get("remove_step_ids", []) != []:
+                raise ValueError("Initial plan cannot remove steps; omit remove_step_ids or pass [].")
+            candidate = self._validate_plan({"goal": args["goal"], "steps": args["steps"]})
         else:
             candidate = copy.deepcopy(self.plan)
             if "goal" in args:
@@ -152,7 +154,8 @@ PLAN_TOOL = {
         "name": PLAN_TOOL_NAME,
         "description": (
             "Create or patch only the current task's plan. Initially provide goal and "
-            "complete steps (id, description, status). On later calls patch steps by id "
+            "complete steps (id, description, status); omit remove_step_ids or pass []. "
+            "On later calls patch steps by id "
             "(e.g. id and status); new steps need description and status. "
             "To mark a step completed when evidence is enabled, supply current E-version "
             "references in evidence_refs. First save and validate the findings in a separate "

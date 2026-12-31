@@ -88,15 +88,16 @@ class ProductPhase:
     def observe_tools(self, tools: list[ToolDefinition]):
         """Publish the actual model-facing catalog to phase diagnostics."""
 
-    async def prepare_request(self, tools, projected, output_tools=()):
+    async def prepare_request(self, tools, projected, output_tools=(), text_output=None):
         if projected is None:
             await self.prepare_model_input()
             projected = native_messages(self.messages)
         self.observe_tools([*tools, *output_tools])
-        return tools, output_instructions(projected, output_tools)
+        return tools, output_instructions(projected, output_tools, text_output)
 
-    async def exchange(self, projected, tools, output_tools=()):
-        response = await request_model(self.agent, self.phase, projected, tools, output_tools=output_tools)
+    async def exchange(self, projected, tools, output_tools=(), text_output=None):
+        response = await request_model(self.agent, self.phase, projected, tools, output_tools=output_tools,
+                                       text_output=text_output)
         return response, product_response(response)
 
     def enable_native_evidence(self):
@@ -104,9 +105,10 @@ class ProductPhase:
             self.native_evidence_names = EVIDENCE_TOOL_NAMES
             self._native_evidence_active = True
 
-    async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None, output_tools=()) -> ModelResponse:
+    async def request(self, tools: list[ToolDefinition], *, projected: list[ModelMessage] | None = None,
+                      output_tools=(), text_output=None) -> ModelResponse:
         agent, phase = self.agent, self.phase
-        tools, projected = await self.prepare_request(tools, projected, output_tools)
+        tools, projected = await self.prepare_request(tools, projected, output_tools, text_output)
         callback = getattr(agent, "event_callback", None) if getattr(agent, "_sdk_event_reporting", False) else None
         event_id = "model_" + uuid.uuid4().hex
         if callback is not None:
@@ -114,7 +116,7 @@ class ProductPhase:
         status = "error"
         try:
             with span("llm.request", phase=phase, model=getattr(agent.model_client, "model", "unknown")) as llm_span:
-                response, message = await self.exchange(projected, tools, output_tools)
+                response, message = await self.exchange(projected, tools, output_tools, text_output)
                 usage = getattr(agent.model_client, "last_usage", None)
                 for field in ("input_tokens", "output_tokens", "total_tokens"):
                     set_attribute(llm_span, "llm." + field, getattr(usage, field, None))
@@ -124,7 +126,7 @@ class ProductPhase:
             if callback is not None:
                 await callback("model_finished", {"call_id": event_id, "phase": phase, "status": status})
             self.clear_rejections()
-        output = route_output(self, response, message, output_tools)
+        output = route_output(self, response, message, output_tools, text_output)
         if output is not None:
             self.empty_responses = 0
             self.pending = None
@@ -132,7 +134,7 @@ class ProductPhase:
             self.results = {}
             self.external_resolved = True
             return output
-        admitted = self.admit_response(message, {t.name for t in tools}, structured_output=bool(output_tools))
+        admitted = self.admit_response(message, {t.name for t in tools}, structured_output=bool(output_tools) or text_output is not None)
         return admitted_graph_response(response, admitted)
 
     def clear_rejections(self):
