@@ -205,6 +205,8 @@
     renderRunTools(run ? (run.tools || []) : (
       currentContextPayload.restored_preview || !currentContextPayload.messages?.length
         ? null : currentContextPayload.working_tools
+    ), run ? run.tool_discovery : (
+      currentContextPayload.restored_preview ? null : currentContextPayload.working_tool_discovery
     ));
     workingMessagesJson.textContent = JSON.stringify(knowledgeRun ? {
       messages: knowledgeRun.messages,
@@ -714,33 +716,72 @@
     container.append(details);
   }
 
-  function renderRunTools(definitions) {
+  function toolVisibilityMap(discovery) {
+    const result = new Map();
+    for (const name of discovery?.direct || []) result.set(name, "direct");
+    for (const name of discovery?.activated || []) result.set(name, "activated");
+    for (const tool of discovery?.deferred || []) result.set(tool.name, "deferred");
+    return result;
+  }
+
+  function appendToolVisibility(container, visibility) {
+    const keys = {direct: "context.toolDirect", activated: "context.toolActivated",
+      deferred: "context.toolDeferred"};
+    if (!Object.hasOwn(keys, visibility)) return;
+    const status = document.createElement("span");
+    status.className = "tool-visibility tool-visibility-" + visibility;
+    status.textContent = t(keys[visibility]);
+    container.append(status);
+  }
+
+  function renderRunTools(definitions, discovery) {
     runToolsList.replaceChildren();
-    if (!Array.isArray(definitions) || !definitions.length) {
+    const deferred = Array.isArray(discovery?.deferred) ? discovery.deferred : [];
+    if (!Array.isArray(definitions) || (!definitions.length && !deferred.length)) {
       const empty = document.createElement("div");
       empty.className = "meta";
       empty.textContent = t(Array.isArray(definitions) ? "context.noTools" : "context.noModelRequest");
       runToolsList.appendChild(empty);
       return;
     }
+    const visibility = toolVisibilityMap(discovery);
+    const offered = new Set();
     for (const definition of definitions) {
       const row = document.createElement("div");
       row.className = "state-row";
       const name = document.createElement("div");
       name.className = "state-name";
       name.textContent = String(definition.function?.name || definition.name || definition.type || "");
+      offered.add(name.textContent);
       const description = document.createElement("div");
       description.className = "state-description";
       description.textContent = String(definition.function?.description || definition.description || "");
+      appendToolVisibility(description, visibility.get(name.textContent));
       appendToolDefinition(description, definition);
+      row.append(name, description);
+      runToolsList.appendChild(row);
+    }
+    // Catalogue-only rows deliberately have no JSON schema: it was not sent.
+    for (const tool of deferred) {
+      if (offered.has(tool.name)) continue;
+      const row = document.createElement("div");
+      row.className = "state-row";
+      const name = document.createElement("div");
+      name.className = "state-name";
+      name.textContent = String(tool.name || "");
+      const description = document.createElement("div");
+      description.className = "state-description";
+      description.textContent = String(tool.description || "");
+      appendToolVisibility(description, "deferred");
       row.append(name, description);
       runToolsList.appendChild(row);
     }
   }
 
-  function currentToolRows(states, definitions) {
+  function currentToolRows(states, definitions, discovery) {
     if (!Array.isArray(definitions)) return states;
     const byName = new Map(states.map(tool => [tool.name, tool]));
+    const visibility = toolVisibilityMap(discovery);
     const rows = [];
     for (const definition of definitions) {
       const name = definition.function?.name;
@@ -748,7 +789,7 @@
       const state = byName.get(name);
       byName.delete(name);
       rows.push({...state, name, description: definition.function.description,
-        definition, controllable: Boolean(state), enabled: state ? state.enabled : true});
+        definition, visibility: visibility.get(name), controllable: Boolean(state), enabled: state ? state.enabled : true});
     }
     // Retain unavailable/disabled session controls so they can be re-enabled.
     for (const state of byName.values()) rows.push({...state, notOffered: true});
@@ -773,6 +814,7 @@
       const description = document.createElement("div");
       description.className = "state-description";
       description.textContent = String(tool.description || "");
+      appendToolVisibility(description, tool.visibility);
       if (tool.definition) appendToolDefinition(description, tool.definition);
       if (tool.notOffered) {
         const status = document.createElement("div");
@@ -1422,11 +1464,13 @@
       renderSelectedWorkingMessages();
       const sessionToolsNote = document.getElementById("session-tools-note");
       if (sessionToolsNote) {
-        const key = Array.isArray(payload.current_tools) ? "context.sessionToolsNote" : "context.sessionToolsUnavailable";
+        const key = Array.isArray(payload.current_tools)
+          ? (payload.current_tool_discovery ? "context.sessionToolsDiscoveryNote" : "context.sessionToolsNote")
+          : "context.sessionToolsUnavailable";
         sessionToolsNote.dataset.i18n = key;
         sessionToolsNote.textContent = t(key);
       }
-      renderTools(currentToolRows(tools, payload.current_tools));
+      renderTools(currentToolRows(tools, payload.current_tools, payload.current_tool_discovery));
       renderContexts(contexts, payload.okf || {});
       refreshEvidencePanel();
       return;

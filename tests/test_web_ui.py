@@ -213,6 +213,37 @@ def test_working_tools_snapshot_defaults_to_empty_list() -> None:
 
 
 
+def test_tool_discovery_idle_preview_and_detached_working_snapshot() -> None:
+    from cli_agent.runtime.agent_conversation import ConversationMixin
+    from cli_agent.native.tool_deferring import ACTIVATE_TOOLS
+
+    class Dummy(ConversationMixin):
+        main_tool_deferring = True
+        main_always_visible_tools = ("read",)
+
+        def _model_tools(self):
+            return [
+                {"type": "function", "function": {"name": name, "description": name,
+                    "parameters": {"type": "object"}}}
+                for name in ("read", "write")
+            ]
+
+    agent = Dummy()
+    definitions = agent.current_tools_snapshot()
+    assert {t["function"]["name"] for t in definitions} == {"read", "write", ACTIVATE_TOOLS}
+    discovery = agent.current_tool_discovery_snapshot(definitions)
+    assert discovery == {"direct": [ACTIVATE_TOOLS, "read"], "activated": [],
+                         "deferred": [{"name": "write", "description": "write"}]}
+    agent._last_working_tool_discovery = discovery
+    snapshot = agent.working_tool_discovery_snapshot()
+    snapshot["deferred"][0]["name"] = "changed"
+    assert agent.working_tool_discovery_snapshot()["deferred"][0]["name"] == "write"
+
+    agent.main_tool_deferring = False
+    assert {t["function"]["name"] for t in agent.current_tools_snapshot()} == {"read", "write"}
+    assert agent.current_tool_discovery_snapshot(agent.current_tools_snapshot()) is None
+
+
 def test_history_reset_clears_conversation_diagnostics() -> None:
     from cli_agent.runtime.agent_conversation import ConversationMixin
 
@@ -223,12 +254,14 @@ def test_history_reset_clears_conversation_diagnostics() -> None:
     agent.history = [{"role": "user", "content": "old"}]
     agent._last_working_messages = [{"role": "user", "content": "old"}]
     agent._last_working_tools = [{"type": "function"}]
+    agent._last_working_tool_discovery = {"direct": ["read"]}
 
     agent.reset_history()
 
     assert agent.history == []
     assert agent.working_messages_snapshot() == []
     assert agent.working_tools_snapshot() == []
+    assert agent.working_tool_discovery_snapshot() is None
 
 
 def test_web_ui_broker_sends_mcp_user_message_event() -> None:

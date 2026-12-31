@@ -92,6 +92,7 @@ class ConversationMixin:
         clear_planning_context(self)
         self._last_working_messages = []
         self._last_working_tools = []
+        self._last_working_tool_discovery = None
         if getattr(self, "_evidence_state", None) is not None:
             self._evidence_state = ProductEvidenceSession()
         artifacts = getattr(self, "_result_artifacts", None)
@@ -125,6 +126,7 @@ class ConversationMixin:
             # The preparation loop owns focused, adaptive requests instead.
             self._last_working_messages = []
             self._last_working_tools = []
+            self._last_working_tool_discovery = None
             # Use module-level imports so tests can monkeypatch them.
             preparation = await run_planning(self, prompt)
             planning_handoff = build_planning_handoff(self, preparation)
@@ -189,6 +191,7 @@ class ConversationMixin:
         getattr(self, "_sub_runs", []).clear()
         self._last_working_messages = []
         self._last_working_tools = []
+        self._last_working_tool_discovery = None
         clear_knowledge_contexts(self)
         clear_planning_context(self)
         self._knowledge_reentry_calls = 0
@@ -444,6 +447,7 @@ class ConversationMixin:
             snapshots.append({
                 "id": run["id"], "task": run["task"], "status": run["status"],
                 "messages": messages, "tools": copy.deepcopy(run["tools"]),
+                "tool_discovery": copy.deepcopy(run.get("tool_discovery")),
             })
         return snapshots
 
@@ -493,9 +497,35 @@ class ConversationMixin:
 
         return copy.deepcopy(getattr(self, "_last_working_tools", []))
 
+    def working_tool_discovery_snapshot(self) -> dict[str, Any] | None:
+        """Return discovery metadata for the last actual Main model request."""
+        return copy.deepcopy(getattr(self, "_last_working_tool_discovery", None))
+
+    def _idle_tool_deferring(self):
+        if (getattr(self, "main_tool_deferring", False)
+                and getattr(self, "_flow_tool_allowlist", None) is None):
+            from cli_agent.native.tool_deferring import ToolDeferring
+            return ToolDeferring(getattr(self, "main_always_visible_tools", ()))
+        return None
+
     def current_tools_snapshot(self) -> list[dict[str, Any]]:
-        """Preview the idle coordinator tool catalog under current session policy."""
-        return copy.deepcopy(self._model_tools())
+        """Preview the idle coordinator's authorized catalogue (including deferred tools)."""
+        tools = list(self._model_tools())
+        discovery = self._idle_tool_deferring()
+        if discovery is not None:
+            from cli_agent.native.tool_deferring import ACTIVATE_TOOLS
+            tools.extend(t for t in discovery.offer(tools) if t["function"]["name"] == ACTIVATE_TOOLS)
+        return copy.deepcopy(tools)
+
+    def current_tool_discovery_snapshot(self, definitions) -> dict[str, Any] | None:
+        """Preview the initial offer for a fresh Main phase, without activating anything."""
+        discovery = self._idle_tool_deferring()
+        if discovery is None:
+            return None
+        from cli_agent.native.tool_deferring import ACTIVATE_TOOLS
+        authorized = [t for t in definitions if t["function"]["name"] != ACTIVATE_TOOLS]
+        visible = {t["function"]["name"] for t in discovery.offer(authorized)}
+        return discovery.snapshot(visible, discovery.catalogue(authorized, visible))
 
     def _reference_context_payload(self, *, knowledge: str | None) -> dict[str, Any]:
         payload: dict[str, Any] = {}

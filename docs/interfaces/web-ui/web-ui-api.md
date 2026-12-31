@@ -142,6 +142,18 @@ in the terminal) is still recommended in addition to CI.
 
 ### Knowledge diagnostics in LLM Context
 
+When on-demand tool discovery is active, `working_tool_discovery` describes
+the last Main model request, and each entry in `sub_runs` has its own optional
+`tool_discovery` snapshot. The `direct` and `activated` arrays contain names
+whose full schemas were actually offered; `deferred` contains only the
+`name` and compact `description` sent in the discovery catalogue.
+The existing `working_tools` and sub-run `tools` arrays remain exact full
+definitions from the request. While idle, `current_tool_discovery` previews
+the initial visibility of the authorized Main catalogue (`current_tools`),
+including the discovery control when needed. These fields are null when not
+applicable, and the idle preview is not exposed while a run is busy. Discovery
+is independent of the existing session tool enable/disable state.
+
 The working-context response includes `knowledge_runs` for the latest regular
 question, with a separate entry for the initial OKF/Chroma invocation and
 each additional retrieval. The Messages view displays the exact latest
