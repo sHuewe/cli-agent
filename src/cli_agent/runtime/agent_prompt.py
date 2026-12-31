@@ -159,7 +159,10 @@ def render_main_prompt(
             "Select all needed active skills explicitly (skills=[] only if none); workers cannot activate others. "
             "Save evidence and delegate in separate model steps. Pass saved IDs in evidence_ids, "
             "simply mentioning it in the task does not suffice. Never pass S references as evidence IDs. "
-            "Workers save new source-backed findings, including operational outcomes."
+            "Workers save new source-backed findings, including operational outcomes. "
+            "If no plan exists, delegate without a plan step. Treat a partial sub-run as incomplete: "
+            "use its saved findings, identify remaining work and delegate smaller tasks as needed. "
+            "Do not mark a plan step completed based merely on a partial handoff."
         )
 
     if active_instructions:

@@ -18,7 +18,9 @@ from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name
 from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.platform.telemetry import traced_sub_run
 from cli_agent.runtime.sub_run_scope import sub_run_scope
-from cli_agent.state.sub_run_evidence import prepare_delegated_evidence, promote_delegated_evidence
+from cli_agent.state.sub_run_evidence import (
+    prepare_delegated_evidence, promote_delegated_evidence, recover_supported_findings,
+)
 
 START_SUB_RUN = "agent__start_sub_run"
 MAX_SUB_RUN_TOOLS = 200
@@ -51,7 +53,9 @@ SUB_RUN_TOOL = {
                     "type": "string", "maxLength": 80,
                     "description": (
                         "Optional coordinator plan step this narrowly scoped "
-                        "sub-run contributes to. A plan step can be split into "
+                        "sub-run contributes to. If there is no plan, omit this field "
+                        "or pass an empty string. With a plan, supply an existing step ID. "
+                        "A plan step can be split into "
                         "several smaller delegated work packages."
                     ),
                 },
@@ -208,10 +212,13 @@ def _validate_request(agent: Any, args: dict[str, Any]) -> SubRunRequest:
         raise ValueError("Sub-run limit for this task has been reached.")
     parent = agent._evidence_state
     step = args.get("plan_step_id")
-    if step is not None and (parent.plan is None or step not in {
-        item["id"] for item in parent.plan["steps"]
-    }):
-        raise ValueError("Unknown plan step.")
+    if parent.plan is None and step == "":
+        step = None
+    if step is not None:
+        if parent.plan is None:
+            raise ValueError("Unknown plan step: no coordinator plan exists. Omit plan_step_id.")
+        if not isinstance(step, str) or step not in {item["id"] for item in parent.plan["steps"]}:
+            raise ValueError("Unknown plan step. Use an existing coordinator step ID.")
     ids = args.get("evidence_ids", [])
     if (not isinstance(ids, list) or len(ids) > 16
             or any(not isinstance(i, str) or len(i) > 80 for i in ids)):
@@ -391,10 +398,24 @@ async def _run_child(agent: Any, local: ProductEvidenceSession, messages, tools,
             return await phase_runner(**loop_kwargs)
         return await run_product_phase(agent, **loop_kwargs)
 
-    answer = await run()
+    from pydantic_ai.exceptions import OutputRetriesExceeded
     from cli_agent.native.phase_output import supports_native_output
     from cli_agent.native.phase_agents import replacement
-    if supports_native_output(agent.model_client) or replacement(agent, "sub") is not None:
+
+    native_override = replacement(agent, "sub") is not None
+    native_output = supports_native_output(agent.model_client)
+    try:
+        answer = await run()
+    except OutputRetriesExceeded:
+        # Only the managed native output contract can trigger this recovery,
+        # not a custom SDK runner, a provider failure or an effect retry.
+        if phase_runner is not None or native_override or not native_output:
+            raise
+        recovered = recover_supported_findings(local, inherited)
+        if recovered is None:
+            raise
+        return recovered
+    if native_output or native_override:
         # Native graphs already validate and retry their output. Do not start
         # another graph on failure or mix its final_result protocol with JSON
         # text repair. Keep the final host-side acceptance check.
@@ -409,6 +430,9 @@ async def _run_child(agent: Any, local: ProductEvidenceSession, messages, tools,
             if phase_runner is not None:
                 raise ValueError("Invalid standalone sub-run result.") from exc
             if attempt == MAX_RESPONSE_FORMAT_REPAIRS:
+                recovered = recover_supported_findings(local, inherited)
+                if recovered is not None:
+                    return recovered
                 raise ValueError(
                     "Sub-run failed even after "
                     f"{MAX_RESPONSE_FORMAT_REPAIRS} correction attempts: "

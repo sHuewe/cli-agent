@@ -103,6 +103,31 @@ def prepare_delegated_evidence(parent: ProductEvidenceSession, ids: list[str]) -
     return DelegatedEvidence(local, delegated_context, artifact_refs)
 
 
+def recover_supported_findings(local: ProductEvidenceSession,
+                               inherited: frozenset[str]) -> dict[str, Any] | None:
+    """Construct a bounded partial handoff after final-output retry exhaustion.
+
+    Never use a rejected model summary or its claimed IDs. Only the current
+    registry's independently supported, newly saved findings qualify. In
+    particular, disabling validation does not enable this fallback.
+    """
+    supported = [key for key, entry in local.evidences.items()
+                 if key not in inherited and entry.get("validation_status") == "supported"]
+    if not supported:
+        return None
+    uncertainties = ["The assigned investigation is not confirmed complete; review the saved findings "
+                     "and delegate remaining work separately."]
+    if len(supported) > 16:
+        uncertainties.append("Additional supported findings exceed the sub-run handoff limit.")
+    return {
+        "status": "partial",
+        "summary": "The sub-run exhausted its final-output retries. Only already validated findings were recovered.",
+        "evidence_ids": supported[:16],
+        "confidence": "low",
+        "uncertainties": uncertainties,
+    }
+
+
 def promote_delegated_evidence(parent: ProductEvidenceSession, local: ProductEvidenceSession,
                                run_id: str, result: dict[str, Any]) -> None:
     """Import validated child output after checking the parent Evidence budget.

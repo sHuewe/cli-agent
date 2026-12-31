@@ -155,7 +155,14 @@ output retry budget; no candidate is selected implicitly.
 Output calls and retry feedback are not executable tools, approval requests,
 effect-budget entries or Evidence sources. Native schema validation and retries
 complement the product's authoritative plan, issued Knowledge-reference and
-new Sub-run Evidence-ID checks. Planning allows one output-only repair.
+new Sub-run Evidence-ID checks. Planning allows three output-only repairs.
+If the managed sub-run exhausts its output retries (or its legacy output-format
+repairs), the host can return a low-confidence partial handoff with up to 16 new
+findings that already have `validation_status=supported`. No rejected summary,
+inherited or unvalidated evidence is promoted by this recovery path. It uses
+the normal evidence-transfer budget and provenance checks and does not complete
+a plan step. With no supported findings, other runtime failures, cancellation,
+or a replacement/standalone SDK phase, the normal failure behavior is preserved.
 Main still uses text output (including its configured Flow contract), and isolated
 Evidence Validation remains tool-free with prompted structured output. Injected
 SDK clients implementing only the legacy `chat()` protocol retain the text

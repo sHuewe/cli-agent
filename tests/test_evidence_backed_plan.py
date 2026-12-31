@@ -41,6 +41,31 @@ def test_planning_without_evidence_dependency_is_unchanged():
     assert state.plan["steps"][0]["status"] == "completed"
 
 
+def test_initial_plan_accepts_empty_remove_list_without_changing_contract():
+    expected = plan()
+    state = PlanState()
+    assert state.update({**expected, "remove_step_ids": []})["status"] == "created"
+    assert state.plan == expected
+
+
+@pytest.mark.parametrize("remove", [["read"], None, "", {}, False])
+def test_initial_plan_rejects_nonempty_or_malformed_remove_list(remove):
+    state = PlanState()
+    with pytest.raises(ValueError, match="Initial plan cannot remove steps"):
+        state.update({**plan(), "remove_step_ids": remove})
+    assert state.plan is None
+
+
+def test_initial_plan_with_empty_remove_list_still_requires_accepted_evidence():
+    state = ProductEvidenceSession()
+    invalid = plan()
+    invalid["steps"][0]["status"] = "completed"
+    with pytest.raises(ValueError, match="requires evidence_refs"):
+        state.update_plan({**invalid, "remove_step_ids": []}, validation_required=True)
+    assert state.plan is None
+    assert not state.protected_evidence_ids
+
+
 @pytest.mark.parametrize("refs", [[], ["E999"], ["S1"], ["E1", "E1"], [123], "E1"])
 def test_completion_rejects_missing_or_invalid_refs_atomically(refs):
     state = ProductEvidenceSession()

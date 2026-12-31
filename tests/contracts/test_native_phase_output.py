@@ -377,3 +377,57 @@ async def test_native_sub_empty_output_uses_one_retry_and_preserves_saved_eviden
         result = await agent.ask("User supplied an observation")
         assert result.answer == "done"
     assert sum(e.type == "model_started" and e.phase == "sub" for e in result.events) == (3 if save_first else 2)
+
+@pytest.mark.parametrize("validation", ["supported", "insufficient_sources", "disabled"])
+@pytest.mark.parametrize("invalid_transport", ["text", "tool"])
+async def test_sub_output_exhaustion_recovers_only_validated_findings(contract, validation, invalid_transport):
+    contract.project(agent_options="evidence_validation_enabled = "
+                     + ("false" if validation == "disabled" else "true"))
+    finding = "A child observation saved before output failure"
+    bogus = {"status": "success", "summary": "UNVALIDATED SUMMARY",
+             "evidence_ids": ["child", "invented"], "confidence": "high", "uncertainties": []}
+
+    def delegate(req):
+        return calls(call(START, {"task": "Check this single user observation", "skills": [],
+                                  "plan_step_id": ""}))
+
+    def save(req):
+        task = next(json.loads(m["content"]) for m in req["messages"]
+                    if m["role"] == "user" and isinstance(m.get("content"), str)
+                    and '"user_message_sources"' in m["content"])
+        assert task["coordinator_plan_step_id"] is None
+        ref = task["user_message_sources"][0]["source_ref"]
+        return calls(call(ADD, {"id": "child", "type": "observation",
+                                "statement": finding, "source_refs": [ref]}))
+
+    def verify(req):
+        assert not offered(req)
+        assert contains(req, finding)
+        return json.dumps({"status": validation, "reason": "Synthetic validation result."})
+
+    def invalid(req):
+        assert FINAL in offered(req)
+        return json.dumps(bogus) if invalid_transport == "text" else calls(call(FINAL, bogus))
+
+    def retry(req):
+        assert contains(req, "Call the actual final_result tool alone")
+        assert contains(req, "completed/partial/blocked/failed")
+        assert contains(req, "Do not use status=success.")
+        return invalid(req)
+
+    def main(req):
+        assert FINAL not in offered(req)
+        assert not contains(req, "UNVALIDATED SUMMARY")
+        assert contains(req, "The sub-run exhausted its final-output retries.") == (validation == "supported")
+        assert contains(req, "Exceeded maximum output retries") == (validation != "supported")
+        assert contains(req, finding) == (validation == "supported")
+        return "done"
+
+    contract.provider.script(delegate, save, *([verify] if validation != "disabled" else []),
+                             invalid, retry, retry, retry, main)
+    async with contract.builder(workspace_access="write").build() as agent:
+        result = await agent.ask("Check the user observation.")
+    assert result.answer == "done"
+    assert sum(e.type == "model_started" and e.phase == "sub" for e in result.events) == 5
+    assert sum(e.type == "tool_started" and e.tool == ADD for e in result.events) == 1
+    assert not any(e.type == "tool_started" and e.tool == FINAL for e in result.events)

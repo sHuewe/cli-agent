@@ -107,9 +107,17 @@ class PhaseOutputFeedback(AbstractCapability):
                 "Do not print JSON, Markdown, explanations or questions as assistant text."
             )
         elif self.phase.phase == "sub":
-            feedback = ("Use existing results; do not repeat completed work. If needed and offered, "
-                        "save substantiated new findings using agent__add_evidence first. "
-                        + feedback)
+            feedback = (
+                "Use existing results; do not repeat completed work. If needed and offered, "
+                "save substantiated new findings using agent__add_evidence first. "
+                + feedback
+                + " Call the actual final_result tool alone, not JSON, Markdown or assistant text. "
+                "Pass status (completed/partial/blocked/failed), summary, evidence_ids "
+                "(only newly saved finding IDs), confidence (high/medium/low), and uncertainties. "
+                "Do not use status=success. Use completed only when the assigned work is complete "
+                "and substantiated; use partial for incomplete work with findings. "
+                "Do not report unverified results."
+            )
         last = request_context.messages[-1] if request_context.messages else None
         if isinstance(last, ModelRequest):
             for part in last.parts:
