@@ -75,6 +75,14 @@ class BrowserAgent:
             for name, enabled in self.enabled_tools.items() if enabled
         ]
 
+    def working_tool_discovery_snapshot(self):
+        return {"direct": ["agent__activate_skill"], "activated": [],
+                "deferred": [{"name": "os__read_file", "description": "Read"}]}
+
+    def current_tool_discovery_snapshot(self, definitions):
+        return {"direct": [t["function"]["name"] for t in definitions],
+                "activated": [], "deferred": []}
+
     def tool_states_snapshot(self):
         return [{"name": k, "enabled": v} for k, v in self.enabled_tools.items()]
 
@@ -171,6 +179,8 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
         assert working["messages"][0]["content"] == "hello"
         assert working["working_tools"] == agents[0].working_tools_snapshot()
         assert working["current_tools"] == agents[0].current_tools_snapshot()
+        assert working["working_tool_discovery"] == agents[0].working_tool_discovery_snapshot()
+        assert working["current_tool_discovery"] == agents[0].current_tool_discovery_snapshot(working["current_tools"])
         assert {tool["name"] for tool in working["tools"]} == {"os__read_file"}
         assert working["knowledge_runs"][0]["status"] == "failed"
         assert working["knowledge_runs"][0]["messages"][0]["content"] == "knowledge input"
@@ -1816,6 +1826,39 @@ assert.equal(workingToolsList.children[0].children[2].textContent, t("context.to
 assert.equal(workingToolsList.children[1].children[1].children[0].textContent, t("context.notOffered"));
 workingToolsList.children[1].children[2].click();
 assert.deepEqual(sent[1], {type: "tool_toggle", name: main.function.name, enabled: true});
+// Visibility badges are separate from enable/disable state and exact schemas.
+const discovery = {direct: [skill.function.name], activated: [main.function.name],
+  deferred: [{name: "external__lookup", description: "<img onerror=alert(1)>"}]};
+currentContextPayload.restored_preview = false;
+currentContextPayload.working_tool_discovery = discovery;
+currentContextPayload.sub_runs[0].tool_discovery = {direct: [], activated: [evidence.function.name],
+  deferred: [{name: "worker__lookup", description: "Worker only"}]};
+contextRunSelect.value = "main";
+renderSelectedWorkingMessages();
+assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent),
+  [main.function.name, skill.function.name, "external__lookup"]);
+assert.equal(runToolsList.children[0].children[1].children[0].textContent, t("context.toolActivated"));
+assert.equal(runToolsList.children[1].children[1].children[0].textContent, t("context.toolDirect"));
+assert.equal(runToolsList.children[2].children[1].children[0].textContent, t("context.toolDeferred"));
+assert.equal(runToolsList.children[2].children[1].textContent, "<img onerror=alert(1)>");
+assert.equal(runToolsList.children[2].children[1].children.length, 1); // no schema
+assert.deepEqual(JSON.parse(runToolsList.children[0].children[1].children[1].children[1].textContent), main);
+contextRunSelect.value = "sub-1";
+renderSelectedWorkingMessages();
+assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent),
+  [evidence.function.name, "worker__lookup"]);
+contextRunSelect.value = "planning";
+renderSelectedWorkingMessages();
+assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent), [skill.function.name]);
+renderTools(currentToolRows([{name: main.function.name, enabled: true}], [main, skill],
+  {direct: [skill.function.name], activated: [], deferred: [{name: main.function.name, description: "Write"}]}));
+assert.equal(workingToolsList.children[0].children[1].children[0].textContent, t("context.toolDeferred"));
+workingToolsList.children[0].children[2].click();
+assert.deepEqual(sent[2], {type: "tool_toggle", name: main.function.name, enabled: false});
+document.documentElement.lang = "de";
+contextRunSelect.value = "main";
+renderSelectedWorkingMessages();
+assert.equal(runToolsList.children[2].children[1].children[0].textContent, "Deferred (nur Katalog)");
 console.log("ok");
 '''
     # Both complete locale catalogs and the extracted UI code can exceed

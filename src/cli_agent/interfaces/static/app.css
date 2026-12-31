@@ -63,6 +63,10 @@ pre { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: an
 .working-context-dialog { width: min(1100px, calc(100vw - 32px)); }
 .working-context-dialog pre { min-height: 55vh; max-height: 72vh; }
 .working-context-dialog .tool-definition pre { min-height: 0; max-height: 35vh; }
+.tool-visibility { display: table; margin-top: 6px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: .75rem; font-weight: 600; }
+.tool-visibility-direct { color: var(--ui-text, CanvasText); }
+.tool-visibility-activated { color: var(--ui-accent-text, #2444b0); background: var(--ui-accent-soft, #e8edff); }
+.tool-visibility-deferred { color: var(--ui-muted, #64748b); }
 .tool-definition { margin-top: 6px; }
 .tool-definition summary { cursor: pointer; }
 #context-panel-tools h3 { margin: 12px 0 8px; }

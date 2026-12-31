@@ -64,12 +64,21 @@ class ConversationPhase(ProductPhase):
     async def _activate_tools(self, agent, raw_arguments, messages, call_id):
         return self._deferring.activate(raw_arguments, self._authorized_catalog())
 
+    def observe_tool_discovery(self, snapshot):
+        """Publish diagnostics to the matching conversation role, not the model."""
+
     async def prepare_request(self, tools, projected, output_tools=(), text_output=None):
         tools, projected = await super().prepare_request(tools, projected, output_tools, text_output)
-        if self._deferring_available() and any(t.name == ACTIVATE_TOOLS for t in tools):
-            projected = inject_catalog(projected, self._deferring.catalogue(
-                self._authorized_catalog(), {t.name for t in tools},
-            ))
+        rows = []
+        visible = {t.name for t in tools}
+        if self._deferring_available() and ACTIVATE_TOOLS in visible:
+            rows = self._deferring.catalogue(self._authorized_catalog(), visible)
+            projected = inject_catalog(projected, rows)
+        # Reuse the exact rows injected into this model request. Never treat
+        # omitted tools (e.g. at the budget limit) as discoverable.
+        snapshot = (self._deferring.snapshot(visible | {t.name for t in output_tools}, rows)
+                    if self._deferring is not None else None)
+        self.observe_tool_discovery(snapshot)
         return tools, projected
 
     async def prepare_model_input(self):
@@ -128,6 +137,9 @@ class MainPhase(ConversationPhase):
 
     def observe_tools(self, tools):
         self.agent._last_working_tools = [product_tool_definition(t) for t in tools]
+
+    def observe_tool_discovery(self, snapshot):
+        self.agent._last_working_tool_discovery = snapshot
 
     def flow_contract(self):
         return getattr(self.agent, "_flow_output_contract", None)
@@ -192,6 +204,12 @@ class SubPhase(ConversationPhase):
         for run in reversed(getattr(self.agent, "_sub_runs", [])):
             if run["messages"] is self.messages:
                 run["tools"] = [product_tool_definition(t) for t in tools]
+                break
+
+    def observe_tool_discovery(self, snapshot):
+        for run in reversed(getattr(self.agent, "_sub_runs", [])):
+            if run["messages"] is self.messages:
+                run["tool_discovery"] = snapshot
                 break
 
     def native_tokens(self):

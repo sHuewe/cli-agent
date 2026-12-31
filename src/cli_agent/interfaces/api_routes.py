@@ -508,6 +508,10 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             if callable(preview):
                 messages = preview()
                 restored_preview = True
+        current_tools = agent.current_tools_snapshot() if not session._busy and callable(
+            getattr(agent, "current_tools_snapshot", None)) else None
+        working_discovery = getattr(agent, "working_tool_discovery_snapshot", None)
+        current_discovery = getattr(agent, "current_tool_discovery_snapshot", None)
         from cli_agent.models.image_input import redact_image_messages
         return JSONResponse(redact_image_messages({
             "messages": messages,
@@ -526,8 +530,10 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             # and evidence state, so only preview the catalog while idle.
             "working_tools": agent.working_tools_snapshot() if callable(
                 getattr(agent, "working_tools_snapshot", None)) else [],
-            "current_tools": agent.current_tools_snapshot() if not session._busy and callable(
-                getattr(agent, "current_tools_snapshot", None)) else None,
+            "working_tool_discovery": working_discovery() if callable(working_discovery) else None,
+            "current_tools": current_tools,
+            "current_tool_discovery": current_discovery(current_tools) if current_tools is not None
+                and callable(current_discovery) else None,
             "tools": agent.tool_states_snapshot(),
             "contexts": agent.context_states_snapshot(),
             "okf": agent.okf_status_snapshot(),

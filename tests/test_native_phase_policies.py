@@ -117,6 +117,11 @@ async def test_deferring_is_request_local_and_does_not_expand_authority():
     assert "disabled" not in prompt
     assert "x" * 181 not in prompt
     assert main.messages[0]["content"] == "base"
+    initial = agent._last_working_tool_discovery
+    assert initial["direct"] == [ACTIVATE_TOOLS, "read"]
+    assert initial["activated"] == []
+    assert [row["name"] for row in initial["deferred"]] == ["lookup"]
+    assert len(initial["deferred"][0]["description"]) == 180
 
     activate = main.internal_tool_handlers()[ACTIVATE_TOOLS]
     assert (await activate(agent, {"names": ["lookup", "disabled"]}, [], "bad"))[0] == "error"
@@ -124,6 +129,20 @@ async def test_deferring_is_request_local_and_does_not_expand_authority():
     assert (await activate(agent, {"names": ["lookup"]}, [], "valid"))[0] == "success"
     assert _names(main) == {"read", "lookup", ACTIVATE_TOOLS}
     assert _names(worker) == {ACTIVATE_TOOLS}
+    definitions = [native_tool_definition(t, require_schema=False) for t in main.get_tools()]
+    await main.prepare_request(definitions, None)
+    latest = agent._last_working_tool_discovery
+    assert latest == {"direct": [ACTIVATE_TOOLS, "read"], "activated": ["lookup"], "deferred": []}
+    assert initial["activated"] == []  # old snapshots cannot mutate
+
+    agent._sub_runs = [{"messages": worker.messages, "tools": []}]
+    definitions = [native_tool_definition(t, require_schema=False) for t in worker.get_tools()]
+    await worker.prepare_request(definitions, None)
+    assert agent._sub_runs[0]["tool_discovery"]["direct"] == [ACTIVATE_TOOLS]
+    assert agent._sub_runs[0]["tool_discovery"]["activated"] == []
+    assert {row["name"] for row in agent._sub_runs[0]["tool_discovery"]["deferred"]} == {"read", "lookup"}
+    assert agent._last_working_tool_discovery is latest
+
     disabled.add("lookup")
     assert _names(main) == {"read", ACTIVATE_TOOLS}
     assert _names(worker) == {ACTIVATE_TOOLS}

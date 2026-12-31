@@ -210,6 +210,15 @@ actual model request. Changes to session settings affect future model requests,
 not the recorded definitions from a previous request. Restored sessions have
 no historical tool snapshot until a new model request is made.
 
+With tool deferring enabled, the last model request distinguishes directly
+offered tools, tools activated during that run, and deferred entries that were
+only included in the compact catalogue. Deferred entries have only the name
+and description that the model received, not a JSON schema. The idle session
+preview instead marks the initial visibility of each authorized tool in a
+fresh Main phase; it still offers the full definitions for inspection. Use the
+run selector to inspect a worker's independent discovery state. Refresh the
+dialog to inspect newly activated tools after another model request.
+
 ### Themes and additional stylesheets
 
 The built-in UI provides two complete color themes, selected via the workspace's

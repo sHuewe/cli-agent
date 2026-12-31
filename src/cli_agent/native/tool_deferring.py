@@ -70,6 +70,16 @@ class ToolDeferring:
             rows.append([_name(tool), description])
         return rows
 
+    def snapshot(self, visible, rows):
+        """Detached UI diagnostics for exactly one request or idle preview."""
+        visible = set(visible)
+        activated = visible & (self.activated - self.always_visible)
+        return {
+            "direct": sorted(visible - activated),
+            "activated": sorted(activated),
+            "deferred": [{"name": name, "description": description} for name, description in rows],
+        }
+
     def activate(self, raw_arguments, authorized):
         try:
             args = parse_tool_arguments(raw_arguments)
