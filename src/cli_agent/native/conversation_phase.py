@@ -13,6 +13,7 @@ from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
 from cli_agent.native.phase_contracts import SubAgentDependencies
 from cli_agent.native.provider import product_tool_definition
 from cli_agent.native.runtime import PhaseFinished, ProductPhase
+from cli_agent.native.tool_deferring import ACTIVATE_TOOLS, ToolDeferring, inject_catalog
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL, PUBLISH_TOOL_NAME
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name
 from cli_agent.runtime.skills import SKILL_TOOL_NAMES
@@ -30,6 +31,46 @@ class ConversationPhase(ProductPhase):
     def __init__(self, agent, **kwargs):
         super().__init__(agent, **kwargs)
         self.request_limit = getattr(agent, "_request_tool_limit", None)
+        self._deferring = None
+
+    def prepare_managed_graph(self):
+        role = "sub_run" if self.phase == "sub" else "main"
+        # Explicit Flow allowlists already curate the schemas; never add a
+        # control tool that the Flow did not authorize.
+        if (getattr(self.agent, f"{role}_tool_deferring", False)
+                and getattr(self.agent, "_flow_tool_allowlist", None) is None):
+            self._deferring = ToolDeferring(getattr(self.agent, f"{role}_always_visible_tools", ()))
+
+    def _authorized_catalog(self):
+        enabled = getattr(self.agent, "_tool_is_enabled", None)
+        return [t for t in super().get_tools() if enabled is None or enabled(_name(t))]
+
+    def _deferring_available(self):
+        # The soft worker limit reserves only Evidence calls, not discovery.
+        return (self._deferring is not None
+                and getattr(self.agent, "_flow_tool_allowlist", None) is None
+                and (self.phase != "sub" or self.state.tool_calls < SUB_RUN_SOFT_TOOL_LIMIT))
+
+    def get_tools(self):
+        if not self._deferring_available():
+            return super().get_tools()
+        return self._deferring.offer(self._authorized_catalog())
+
+    def internal_tool_handlers(self):
+        if self._deferring is None:
+            return {}
+        return {ACTIVATE_TOOLS: self._activate_tools}
+
+    async def _activate_tools(self, agent, raw_arguments, messages, call_id):
+        return self._deferring.activate(raw_arguments, self._authorized_catalog())
+
+    async def prepare_request(self, tools, projected, output_tools=(), text_output=None):
+        tools, projected = await super().prepare_request(tools, projected, output_tools, text_output)
+        if self._deferring_available() and any(t.name == ACTIVATE_TOOLS for t in tools):
+            projected = inject_catalog(projected, self._deferring.catalogue(
+                self._authorized_catalog(), {t.name for t in tools},
+            ))
+        return tools, projected
 
     async def prepare_model_input(self):
         # Both managed conversation phases use the session's cooperative

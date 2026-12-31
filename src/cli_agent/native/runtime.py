@@ -67,6 +67,13 @@ class ProductPhase:
         self.hosted_evidence = None
         self.allow_plan_completion = True
 
+    def prepare_managed_graph(self):
+        """Settle options that only apply to the host-owned native graph."""
+
+    def internal_tool_handlers(self):
+        """Phase-local product controls, never supplied by an external backend."""
+        return {}
+
     def phase_tools(self):
         """Phase-specific candidate catalog, prior to shared Flow restrictions."""
         return list(self.tools)
@@ -231,6 +238,7 @@ class ProductPhase:
 
                 transient_rejections=self.rejections,
                 allow_plan_completion=self.allow_plan_completion,
+                internal_handlers=self.internal_tool_handlers(),
             )
         # Session-bound SDK agents keep the worker lease as their effect
         # boundary. Invoke the same evidence capability behind that lease.
@@ -355,6 +363,7 @@ class ProductPhase:
                 async def validate(output: str) -> str:
                     return await contract.validate(output, self.messages)
 
+            self.prepare_managed_graph()
             return await run_managed_graph(
                 self, prompt="Execute the authorized phase.",
                 request_limit=max(3, self.max_tool_calls + 8

@@ -131,6 +131,8 @@ class VisionSettings:
 class AgentRoleConfig:
     system_prompt: str | None = None
     exclude_mcp: tuple[str, ...] = ()
+    tool_deferring: bool = field(default=False, kw_only=True)
+    always_visible_tools: tuple[str, ...] = field(default=(), kw_only=True)
 
 
 def validate_output_mode(value: Any, *, section: str) -> str:
@@ -474,7 +476,9 @@ def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str
 
 def _agent_role_config(values: Any, *, sub_run: bool) -> AgentRoleConfig:
     section = "agent.sub_run" if sub_run else "agent.main"
-    allowed = {"system_prompt", "exclude_mcp"} | ({"tool_description", "output_mode"} if sub_run else set())
+    allowed = {"system_prompt", "exclude_mcp", "tool_deferring", "always_visible_tools"} | (
+        {"tool_description", "output_mode"} if sub_run else set()
+    )
     if not isinstance(values, dict) or set(values) - allowed:
         raise ValueError(f"[{section}] must be a table containing only: {sorted(allowed)}")
     prompt = values.get("system_prompt")
@@ -487,14 +491,25 @@ def _agent_role_config(values: Any, *, sub_run: bool) -> AgentRoleConfig:
                    or "\x00" in name for name in excluded)
             or len(excluded) != len(set(excluded))):
         raise ValueError(f"{section}.exclude_mcp must be an array of unique nonempty MCP server names.")
+    always_visible = values.get("always_visible_tools", [])
+    if (not isinstance(always_visible, (list, tuple))
+            or any(not isinstance(name, str) or not name or name != name.strip()
+                   or "\x00" in name for name in always_visible)
+            or len(always_visible) != len(set(always_visible))):
+        raise ValueError(f"{section}.always_visible_tools must be an array of unique nonempty tool names.")
+    deferring = {
+        "tool_deferring": _bool_value(values, "tool_deferring", False, section=section),
+        "always_visible_tools": tuple(always_visible),
+    }
     if not sub_run:
-        return AgentRoleConfig(prompt, tuple(excluded))
+        return AgentRoleConfig(prompt, tuple(excluded), **deferring)
     description = values.get("tool_description")
     if description is not None and (not isinstance(description, str) or not description.strip()
                                     or "\x00" in description or len(description) > 4000):
         raise ValueError(f"{section}.tool_description must be nonempty text (max 4000 characters).")
     return SubRunRoleConfig(prompt, tuple(excluded), description,
-                            validate_output_mode(values.get("output_mode", "tool"), section=section))
+                            validate_output_mode(values.get("output_mode", "tool"), section=section),
+                            **deferring)
 
 
 def _phase_output_config(values: Any, *, section: str) -> PhaseOutputConfig:

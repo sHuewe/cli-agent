@@ -213,3 +213,80 @@ async def test_transient_model_retry_after_real_effect_does_not_repeat_dispatch(
     assert journal.read_text().splitlines() == ["started", "once"]
     assert len(contract.provider.requests) == 3
     assert contract.provider.requests[1] == contract.provider.requests[2]
+
+
+async def test_managed_tool_deferring_loads_schema_before_execution(contract):
+    contract.project(extra='[agent.main]\ntool_deferring = true\n'
+                           'always_visible_tools = ["os__list_files"]\n')
+    approvals = []
+
+    async def approve(name, arguments):
+        approvals.append((name, arguments))
+        return True
+
+    args = {"path": "deferred.txt", "content": "loaded"}
+    activation = "agent__activate_tools"
+
+    def discover(request):
+        assert activation in offered(request)
+        assert "os__list_files" in offered(request)
+        assert "os__write_file" not in offered(request)
+        assert contains(request, "Deferred tool catalogue:")
+        assert contains(request, "os__write_file")
+        return calls(call(activation, {"names": ["os__write_file"]}))
+
+    def execute(request):
+        assert "os__write_file" in offered(request)
+        assert approvals == []
+        return calls(call("os__write_file", args))
+
+    def finish(request):
+        assert "os__write_file" in offered(request)
+        return "done"
+
+    contract.provider.script(discover, execute, finish)
+    async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Create deferred.txt")).answer == "done"
+    assert approvals == [("os__write_file", args)]
+    assert (contract.workspace / "deferred.txt").read_text() == "loaded"
+
+
+async def test_deferring_rejects_unknown_selection_atomically(contract):
+    contract.project(extra='[agent.main]\ntool_deferring = true\n')
+    activation = "agent__activate_tools"
+
+    def discover(request):
+        assert "os__write_file" not in offered(request)
+        return calls(call(activation, {"names": ["os__write_file", "unknown__tool"]}))
+
+    def finish(request):
+        assert "os__write_file" not in offered(request)
+        assert contains(request, "not in the authorized catalogue")
+        return "denied"
+
+    contract.provider.script(discover, finish)
+    async with contract.builder(workspace_access="write").build() as agent:
+        assert (await agent.ask("Try to activate unavailable tools")).answer == "denied"
+
+
+async def test_deferring_does_not_execute_unoffered_tool(contract):
+    contract.project(extra='[agent.main]\ntool_deferring = true\n')
+    approvals = []
+
+    async def approve(*args):
+        approvals.append(args)
+        return True
+
+    def bypass(request):
+        assert "os__write_file" not in offered(request)
+        return calls(call("os__write_file", {"path": "bypass.txt", "content": "blocked"}))
+
+    def finish(request):
+        assert "os__write_file" not in offered(request)
+        return "denied"
+
+    contract.provider.script(bypass, finish)
+    async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Attempt a call without activation")).answer == "denied"
+    assert approvals == []
+    assert not (contract.workspace / "bypass.txt").exists()
