@@ -252,13 +252,19 @@ def build_admin_parser() -> argparse.ArgumentParser:
     inspect_tool.add_argument("server", help="Configured MCP server name")
     inspect_tool.add_argument("tool", help="Native MCP tool name")
     inspect_tool.add_argument("--config", type=Path, default=None)
-    inspect_tool.add_argument("--workspace", type=Path, default=Path.cwd())
+    inspect_tool.add_argument(
+        "--workspace", type=Path, default=Path.cwd(),
+        help="Workspace whose .cli-agent/project.toml overrides the user configuration (default: current directory).",
+    )
     _add_admin_workspace_access_arguments(inspect_tool)
     trust_tool = subparsers.add_parser("trust-tool", help="Generate a pinned auto-approval fragment for one MCP tool.")
     trust_tool.add_argument("server", help="Configured MCP server name")
     trust_tool.add_argument("tool", help="Native MCP tool name")
     trust_tool.add_argument("--config", type=Path, default=None)
-    trust_tool.add_argument("--workspace", type=Path, default=Path.cwd())
+    trust_tool.add_argument(
+        "--workspace", type=Path, default=Path.cwd(),
+        help="Workspace whose .cli-agent/project.toml overrides the user configuration (default: current directory).",
+    )
     trust_tool.add_argument("--update", action="store_true", help="Compare against an existing pinned approval and print a replacement fragment. The admin policy is never written automatically.")
     _add_admin_workspace_access_arguments(trust_tool)
     return parser
@@ -463,14 +469,14 @@ def _render_trusted_server_fragment(server: Any) -> str:
 
 
 async def run_admin(args: argparse.Namespace) -> None:
-    config = load_config(args.config)
-    admin_config = load_admin_config()
     workspace = args.workspace.expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError(f"Arbeitsordner existiert nicht: {workspace}")
+    config = load_config(args.config, workspace=workspace)
+    admin_config = load_admin_config()
     server = next((item for item in config.mcp_servers if item.name == args.server), None)
     if server is None:
-        raise ValueError(f"MCP-Server {args.server!r} ist in der Benutzerkonfiguration nicht definiert.")
+        raise ValueError(f"MCP-Server {args.server!r} ist in der effektiven Benutzer-/Projektkonfiguration nicht definiert.")
     config_file = args.config or default_config_file()
     inspection = await _inspect_mcp_tool(
         server=server,
