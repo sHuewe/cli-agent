@@ -817,6 +817,13 @@ async def run(args: argparse.Namespace) -> None:
     from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
     telemetry_config = effective_telemetry(config.telemetry, admin_config)
     configure_telemetry(telemetry_config)
+    debug_export = (
+        DebugExport(workspace, debug_name, replace(config, telemetry=telemetry_config), admin_config,
+                    response_format=getattr(args, "response_format", "text"),
+                    ai_label=getattr(args, "ai_label", None),
+                    ai_label_position=getattr(args, "ai_label_position", None))
+        if debug_name is not None else None
+    )
     model_client = create_model_client(
         config.model,
         network=admin_config.network,
@@ -862,13 +869,6 @@ async def run(args: argparse.Namespace) -> None:
     from cli_agent.security.audit import initialize_security_audit
 
     initialize_security_audit(agent, admin_config)
-    debug_export = (
-        DebugExport(workspace, debug_name, replace(config, telemetry=telemetry_config), admin_config,
-                    response_format=getattr(args, "response_format", "text"),
-                    ai_label=getattr(args, "ai_label", None),
-                    ai_label_position=getattr(args, "ai_label_position", None))
-        if debug_name is not None else None
-    )
     last_answer = None
 
     async with (debug_export.session(agent) if debug_export is not None else agent):

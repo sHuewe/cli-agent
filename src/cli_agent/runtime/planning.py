@@ -1,6 +1,7 @@
 """Bounded, read-only adaptive preparation before the main model loop."""
 from __future__ import annotations
 
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.native.provider import native_messages, native_tool_definition, product_messages, product_response, product_tool_definition
 from cli_agent.native.model_io import request_model, admitted_graph_response
@@ -454,6 +455,7 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
         from cli_agent.models.image_input import user_message
         messages.append(user_message(prompt))
         preparation = PlanningPhase(agent, messages=messages, run=run, budget=budget, result=result)
+        checkpoint_context(agent, "planning.started")
         await preparation.run(phase_runner=phase_runner)
     except Exception as exc:
         result.status = "failed"
@@ -473,6 +475,7 @@ async def run_planning(agent: Any, prompt: str, *, phase_runner=None) -> Plannin
             "knowledge_requests": [{"question": item["question"], "status": item.get("status")}
                                    for item in result.knowledge],
         })
+        checkpoint_context(agent, "planning.finished")
         logger.info("planning_finished status=%s tool_calls=%d knowledge_calls=%d duration_ms=%d",
                     result.status, run["tool_calls"], run["knowledge_calls"], run["duration_ms"])
     return result

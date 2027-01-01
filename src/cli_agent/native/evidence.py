@@ -29,6 +29,7 @@ from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.models.image_input import user_message
 from cli_agent.native.isolated_phase import run_isolated_phase
 from cli_agent.native.provider import native_messages, product_messages
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.state.evidence_diagnostics import conversation_history_for_cleanup, MAX_CLEANUP_DIAGNOSTIC_RUNS
 from cli_agent.native.tool_results import take_trusted_tool_result
@@ -185,6 +186,7 @@ class EvidenceTransport:
         callback = getattr(owner, "event_callback", None) if getattr(owner, "_sdk_event_reporting", False) else None
         started = time.monotonic()
         status = "error"
+        checkpoint_context(owner, f"{phase}.started")
         if callback is not None:
             await callback("model_started", {"call_id": call_id, "phase": phase})
         try:
@@ -227,12 +229,14 @@ class EvidenceTransport:
             if callback is not None:
                 await callback("model_finished", {"call_id": call_id, "phase": phase, "status": status})
             trace_event(owner, "diagnostic.snapshot", name="evidence_validation_runs.json" if validation else "cleanup_runs.json", value=diagnostics)
+            checkpoint_context(owner, f"{phase}.finished")
 
     def cleanup_finished(self, status):
         if self.cleanup_record is not None:
             self.cleanup_record["processing_result"].update(status=status, evidences_after=len(self.owner._evidence_state.evidences))
             trace_event(self.owner, "diagnostic.snapshot", name="cleanup_runs.json", value=self.owner._cleanup_runs)
             self.cleanup_record = None
+            checkpoint_context(self.owner, "cleanup.applied")
 
 
 class EvidenceProductBridge(AbstractCapability):

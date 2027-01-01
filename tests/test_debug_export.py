@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -292,3 +293,133 @@ def test_interactive_terminal_exports_latest_answer(tmp_path, monkeypatch):
     assert (directory / "result.md").read_text(encoding="utf-8") == "answer"
     assert _read(directory, "tokens.json")["text"] == "usage report"
     assert _read(directory, "llm_context.json")["messages"][0]["content"] == "answer"
+
+
+def test_config_exists_even_when_model_client_initialization_fails(tmp_path):
+    config = AppConfig(logging=LoggingConfig(enabled=False))
+    directory = tmp_path / ".cli-agent" / "debug" / "setup-failed"
+
+    def fail_model(*_args, **_kwargs):
+        assert _read(directory, "config.json")["model"]["model"] == config.model.model
+        raise RuntimeError("model initialization failed")
+
+    with pytest.raises(RuntimeError, match="model initialization failed"):
+        asyncio.run(run_once(
+            OneShotRunOptions(workspace=tmp_path, prompt="q", debug_name="setup-failed"),
+            dependencies=replace(_dependencies(config), create_model_client=fail_model),
+        ))
+    assert (directory / "config.json").is_file()
+    assert not (directory / "result.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_live_checkpoint_in_main_request_after_planning_and_on_cancel(tmp_path):
+    config = AppConfig(logging=LoggingConfig(enabled=False))
+    export = DebugExport(tmp_path, "live", config, _policy())
+    waiting = asyncio.Event()
+    calls = []
+
+    class Model:
+        model = "test"
+        base_url = "test://model"
+        last_usage = None
+
+        def __init__(self):
+            self.usage_history = []
+
+        async def chat(self, messages, tools, **kwargs):
+            calls.append(messages)
+            if len(calls) == 1:
+                self.last_usage = TokenUsage(13, 5, 18)
+                self.usage_history.append(self.last_usage)
+                return {"role": "assistant", "content": '{"plan":null}'}
+            waiting.set()
+            await asyncio.Event().wait()
+
+    agent = WebContextCliAgent(tmp_path, Model(), (), planning_enabled=True,
+                               logging_config=config.logging)
+
+    async def run():
+        async with export.session(agent):
+            await agent.ask("Investigate the sensor")
+
+    task = asyncio.create_task(run())
+    try:
+        # Observe the files while the Main LLM call is still waiting, before
+        # any session-finally block can run (also covers a hard process kill).
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        context = _read(export.directory, "llm_context.json")
+        tokens = _read(export.directory, "tokens.json")
+        assert context["debug_checkpoint"] == tokens["debug_checkpoint"]
+        assert context["debug_checkpoint"]["event"] == "main.model_request"
+        assert context["planning_run"]["status"] == "completed"
+        assert any("Investigate the sensor" in str(m.get("content")) for m in context["messages"])
+        assert tokens["phases"]["planning"]["total_tokens"] == 18
+        assert not (export.directory / "result.md").exists()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    final = _read(export.directory, "llm_context.json")
+    assert final["debug_checkpoint"]["event"] == "session.interrupted"
+    assert final["debug_checkpoint"]["sequence"] > context["debug_checkpoint"]["sequence"]
+    assert final["planning_run"]["status"] == "completed"
+    assert not hasattr(agent, "_debug_context_checkpoint")
+
+
+def test_failed_checkpoint_serialization_preserves_previous_files(tmp_path):
+    config = AppConfig(logging=LoggingConfig(enabled=False))
+    export = DebugExport(tmp_path, "valid", config, _policy())
+    agent = _Agent(tmp_path, None, (), logging_config=config.logging)
+    agent.active = True
+    export.capture(agent, "first")
+    paths = [export.directory / name for name in ("llm_context.json", "tokens.json")]
+    previous = [path.read_bytes() for path in paths]
+    agent.token_usage_snapshot = lambda: {"bad": float("nan")}
+    with pytest.raises(ValueError):
+        export.capture(agent, "broken")
+    assert [path.read_bytes() for path in paths] == previous
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX descriptor-relative replacement")
+def test_interrupted_atomic_replace_keeps_last_checkpoint(tmp_path, monkeypatch):
+    cfg = AppConfig(logging=LoggingConfig(enabled=False))
+    export = DebugExport(tmp_path, "atomic", cfg, _policy())
+    agent = _Agent(tmp_path, None, (), logging_config=cfg.logging)
+    agent.active = True
+    export.capture(agent, "first")
+    original = (export.directory / "llm_context.json").read_bytes()
+
+    def fail_replace(*_args, **_kwargs):
+        raise OSError("replacement interrupted")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replacement interrupted"):
+        export.capture(agent, "second")
+    assert (export.directory / "llm_context.json").read_bytes() == original
+    assert not list(export.directory.glob(".checkpoint-*.tmp"))
+
+
+def test_knowledge_checkpoints_observe_terminal_status():
+    from cli_agent.runtime.knowledge_diagnostics import (
+        finish_knowledge_context, knowledge_context_snapshots, start_knowledge_context,
+    )
+
+    agent = SimpleNamespace()
+    states = []
+    agent._debug_context_checkpoint = lambda event: states.append(
+        (event, knowledge_context_snapshots(agent)[-1]["status"]))
+    start_knowledge_context(agent, backend="generic")
+    finish_knowledge_context(agent, status="completed", reason="selected")
+    assert states == [("knowledge.started", "running"), ("knowledge.finished", "completed")]
+
+
+def test_checkpoint_callback_failure_does_not_interrupt_runtime(caplog):
+    from cli_agent.runtime.context_diagnostics import checkpoint_context
+
+    def fail(_event):
+        raise OSError("private diagnostic detail")
+
+    checkpoint_context(SimpleNamespace(_debug_context_checkpoint=fail), "main.started")
+    assert "Debug checkpoint failed" in caplog.text
+    assert "private diagnostic detail" not in caplog.text

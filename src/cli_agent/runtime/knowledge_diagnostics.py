@@ -1,7 +1,8 @@
 """Session-local diagnostics for the authenticated working-context viewer.
 
 Keep only the latest model request per Knowledge invocation, not a copy of
-every growing context. Never persist these snapshots or add them to prompts.
+every growing context. Never add these snapshots to prompts; only an explicit
+CLI debug export may persist them.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import copy
 from time import monotonic
 from typing import Any
 
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.state.message_visibility import messages_for_model
 
 
@@ -46,6 +48,7 @@ def start_knowledge_context(agent: Any, *, backend: str) -> None:
     }
     runs.append(run)
     agent._active_knowledge_context = run
+    checkpoint_context(agent, "knowledge.started")
 
 
 def knowledge_stage(agent: Any, stage: str) -> None:
@@ -121,6 +124,7 @@ def finish_knowledge_context(
         duration_ms=int((monotonic() - run["_started"]) * 1000),
     )
     agent._active_knowledge_context = None
+    checkpoint_context(agent, "knowledge.finished")
 
 
 def knowledge_context_snapshots(agent: Any) -> list[dict[str, Any]]:

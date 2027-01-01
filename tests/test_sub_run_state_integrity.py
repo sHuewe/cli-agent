@@ -334,6 +334,14 @@ async def test_cancelled_sub_run_restores_bindings_and_retains_terminal_diagnost
     before = copy.deepcopy(parent.snapshot())
     entered = asyncio.Event()
 
+    checkpoints = []
+
+    def checkpoint(event):
+        run = agent._sub_runs[-1]
+        checkpoints.append((event, run["status"], bool(run["messages"]), agent._evidence_state is parent))
+
+    agent._debug_context_checkpoint = checkpoint
+
     async def child_loop(child_agent, **kwargs):
         assert child_agent._coordinator_evidence_state is parent
         assert child_agent.model_client is not model
@@ -358,6 +366,7 @@ async def test_cancelled_sub_run_restores_bindings_and_retains_terminal_diagnost
         record = agent._sub_runs[0]
         assert record["status"] == "running"
         assert record["evidence_state"] is agent._evidence_state
+        assert checkpoints == [("sub.started", "running", True, False)]
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -374,6 +383,7 @@ async def test_cancelled_sub_run_restores_bindings_and_retains_terminal_diagnost
     assert record["status"] == "failed"
     assert "uncommitted" in record["evidence_state"].tool_results
     assert "uncommitted" not in parent.tool_results
+    assert checkpoints[-1] == ("sub.finished", "failed", True, True)
 
 
 @pytest.mark.asyncio
