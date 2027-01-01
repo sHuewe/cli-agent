@@ -16,6 +16,7 @@ from cli_agent.models.image_input import (
 )
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.native.isolated_phase import run_isolated_phase
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.platform.telemetry import span, set_attribute
 from cli_agent.models.model import RetryingModelClient, log_model_call_diagnostics
 
@@ -242,6 +243,7 @@ async def extract_images(agent: Any, parts: list[dict[str, str]], question: str,
         logger.warning("image_extraction_failed error_type=%s", type(exc).__name__)
         raise RuntimeError("Image extraction failed; check Vision model capabilities, configuration or connectivity.") from None
     finally:
+        checkpoint_context(agent, "image_extraction.finished")
         logger.info("image_extraction_finished status=%s duration_ms=%d images=%d",
                     status, int((monotonic() - start) * 1000), len(parts))
         if callback is not None:

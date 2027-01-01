@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cli_agent.native.tool_results import record_tool_result
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
@@ -260,4 +261,10 @@ plan, sub-run, publish and budget rules before any side effect.
         state=run_state or PhaseRunState(),
         reserved_tool_call_ids=reserved_tool_call_ids,
     )
-    return await runner.run()
+    if phase == "main":
+        checkpoint_context(agent, "main.started")
+    try:
+        return await runner.run()
+    finally:
+        if phase == "main":
+            checkpoint_context(agent, "main.finished")

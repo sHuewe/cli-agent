@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -154,6 +155,27 @@ class _ProcessRotatingFileHandler(RotatingFileHandler):
         self._process_lock = process_lock
         super().__init__(*args, **kwargs)
 
+    @contextmanager
+    def pause_for_snapshot(self):
+        """Close the write handle while retaining the process-family lock.
+
+        Windows' secure reader cannot open a file with an outstanding write
+        handle. Holding the handler lock also prevents rotation and concurrent
+        logging until all of this process's files have been copied.
+        """
+        self.acquire()
+        try:
+            self.flush()
+            if self.stream is not None:
+                stream = self.stream
+                self.stream = None
+                stream.close()
+            yield
+        finally:
+            # RotatingFileHandler will lazily reopen its append stream on
+            # the next emit. Do not close the handler or release its lockfile.
+            self.release()
+
     def close(self) -> None:
         try:
             super().close()
@@ -166,6 +188,20 @@ def process_log_file(path: Path, *, pid: int | None = None) -> Path:
 
     process_id = os.getpid() if pid is None else pid
     return path.with_name(f"{path.stem}-{process_id}{path.suffix}")
+
+
+@contextmanager
+def process_log_read_scope(path: Path):
+    """Quiesce only the managed writer for the requested process log family."""
+    current = process_log_file(path)
+    logger = logging.getLogger("cli_agent")
+    absolute = Path(os.path.abspath(current))
+    with ExitStack() as stack:
+        for handler in tuple(logger.handlers):
+            if (isinstance(handler, _ProcessRotatingFileHandler)
+                    and Path(handler.baseFilename) == absolute):
+                stack.enter_context(handler.pause_for_snapshot())
+        yield current
 
 
 def _process_lock_file(log_file: Path) -> Path:

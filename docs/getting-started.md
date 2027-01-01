@@ -88,8 +88,24 @@ This creates `.cli-agent/debug/exp_a/` inside the selected workspace:
 
 An explicit `--output` still writes to its usual destination in addition to
 `result.md`. A terminal interactive invocation exports the latest regular
-turn on exit, just like the UI's latest-run diagnostics. On a failed run,
-available diagnostics are retained and no successful answer is invented.
+turn on exit, just like the UI's latest-run diagnostics.
+
+The effective `config.json` is written before the model client and agent are
+initialized. `llm_context.json` and `tokens.json` are refreshed at phase
+boundaries (including the beginning and end of each sub-run) and immediately
+before model requests, independent of `--debug-trace`. Both documents contain
+`debug_checkpoint` with the event, timestamp and sequence; matching sequences
+identify the same checkpoint. Each file is replaced atomically. Only the
+latest checkpoint is retained, not a series of full-history copies. This adds
+local snapshot IO in named debug runs only.
+
+On normal exit, failure or cooperative interruption, a final snapshot and
+available process logs are exported. A hard process kill cannot execute that
+finalizer: the last completed checkpoint and the configuration remain
+available, while the newest logs may still reside in the original configured
+log directory. If a log copy fails (for example, because an external program
+holds a file open), the CLI issues a warning and preserves any successful
+answer and normal output. `result.md` is only written for a successful final answer.
 The option is not supported with `--with-web-ui`.
 
 **Sensitive diagnostics:** `--debug-name` requires the existing administrative

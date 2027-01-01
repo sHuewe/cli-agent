@@ -11,6 +11,7 @@ from typing import Any
 import uuid
 
 from cli_agent.models.model import request_with_phase_usage
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,9 @@ async def traced_chat(agent: Any, phase: str, *args: Any, client: Any = None, **
 
 async def trace_model_request(agent, phase, client, send, request_view, response_view):
     """Account for model usage; generate detached views only with debug tracing."""
+    # Save the latest UI-visible context before a potentially long provider call.
+    # This is independent of the full JSONL debug trace and a no-op normally.
+    checkpoint_context(agent, f"{phase}.model_request")
     trace = getattr(agent, "_debug_trace", None)
     if not isinstance(trace, DebugTrace) or trace.stopped:
         return await request_with_phase_usage(agent, phase, client, send)

@@ -697,6 +697,12 @@ def prepare_agent(
     config = effective_debug_config(config, policy, requested=options.debug_trace)
     config = replace(config, telemetry=effective_telemetry(config.telemetry, policy))
     configure_telemetry(config.telemetry)
+    debug_export = (
+        DebugExport(workspace, debug_name, config, policy,
+                    response_format=response_format, ai_label=options.ai_label,
+                    ai_label_position=options.ai_label_position)
+        if debug_name is not None else None
+    )
     model_client = deps.create_model_client(
         config.model,
         network=policy.network,
@@ -760,12 +766,6 @@ def prepare_agent(
     from cli_agent.security.audit import initialize_security_audit
 
     initialize_security_audit(agent, policy)
-    debug_export = (
-        DebugExport(workspace, debug_name, config, policy,
-                    response_format=response_format, ai_label=options.ai_label,
-                    ai_label_position=options.ai_label_position)
-        if debug_name is not None else None
-    )
     return PreparedAgent(
         agent=agent,
         config=config,

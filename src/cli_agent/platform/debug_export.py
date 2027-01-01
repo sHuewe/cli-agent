@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict
-from datetime import date, time
+from datetime import date, datetime, time, timezone
 import json
 import math
 import logging
@@ -12,10 +12,11 @@ from pathlib import Path
 import re
 import stat
 import sys
+import uuid
 from typing import Any
 
 from cli_agent.models.image_input import redact_image_messages
-from cli_agent.platform.logging_setup import process_log_file
+from cli_agent.platform.logging_setup import process_log_read_scope
 from cli_agent.runtime.debug_trace import _ensure_trace_gitignore
 from cli_agent.runtime.context_diagnostics import phase_context_snapshot
 from cli_agent.security.filesystem_security import (
@@ -108,6 +109,7 @@ class DebugExport:
             raise ValueError(f"Debug experiment already exists: {name}. Choose another --debug-name.") from exc
         identity = self.directory.lstat()
         self._identity = (identity.st_dev, identity.st_ino)
+        self._checkpoint_sequence = 0
 
         effective = asdict(config)
         # These are the output settings actually applied to result.md.
@@ -125,14 +127,9 @@ class DebugExport:
             raise ValueError("Debug export directory was replaced.")
 
     @contextmanager
-    def _new_file(self, name: str):
-        # Names are chosen by the host, never by model output. In addition
-        # to exclusive creation, pin POSIX ancestry against rename/symlink races.
-        validate_portable_relative_path(name)
-        if "/" in name or "\\" in name or name in {".", ".."}:
-            raise ValueError("Debug export file must be a basename.")
+    def _pinned_directory(self):
+        """Hold the verified POSIX directory open throughout a host write."""
         self._check_directory()
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         with ExitStack() as stack:
             if os.name == "posix" and os.open in os.supports_dir_fd:
                 dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -144,9 +141,25 @@ class DebugExport:
                 status = os.fstat(parent_fd)
                 if (status.st_dev, status.st_ino) != self._identity:
                     raise ValueError("Debug export directory was replaced.")
-                fd = os.open(name, flags, 0o600, dir_fd=parent_fd)
+                yield parent_fd
             else:
-                fd = os.open(self.directory / name, flags, 0o600)
+                yield None
+
+    @staticmethod
+    def _exclusive_flags() -> int:
+        return os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+    @contextmanager
+    def _new_file(self, name: str):
+        # Names are chosen by the host, never by model output.
+        validate_portable_relative_path(name)
+        if "/" in name or "\\" in name or name in {".", ".."}:
+            raise ValueError("Debug export file must be a basename.")
+        with self._pinned_directory() as directory_fd:
+            if directory_fd is not None:
+                fd = os.open(name, self._exclusive_flags(), 0o600, dir_fd=directory_fd)
+            else:
+                fd = os.open(self.directory / name, self._exclusive_flags(), 0o600)
             with os.fdopen(fd, "wb") as handle:
                 yield handle
 
@@ -157,11 +170,78 @@ class DebugExport:
     def _write_json(self, name: str, content: Any) -> None:
         self._write_text(name, json.dumps(content, ensure_ascii=True, indent=2, allow_nan=False) + "\n")
 
-    def capture(self, agent: Any) -> None:
+    def _write_checkpoint(self, name: str, payload: bytes) -> None:
+        """Publish a complete snapshot atomically, retaining the old one on failure."""
+        if name not in {"llm_context.json", "tokens.json"}:
+            raise ValueError("Only debug snapshots can be replaced.")
+        with self._pinned_directory() as directory_fd:
+            if directory_fd is None:
+                # Reuse the host's Windows-safe staging/DACL-preserving writer.
+                from cli_agent.platform.workspace_atomic_write import atomic_write, checked_version, file_version
+                target = self.directory / name
+                previous = checked_version(target)
+
+                def revalidate():
+                    self._check_directory()
+                    current = checked_version(target)
+                    if ((None if current is None else file_version(current))
+                            != (None if previous is None else file_version(previous))):
+                        raise OSError("Debug snapshot changed before replacement.")
+
+                atomic_write(target, payload, previous=previous, revalidate=revalidate)
+                return
+
+            # Never follow a redirected destination. The staged file and final
+            # name share the pinned directory, even if the path is renamed.
+            def current_version():
+                try:
+                    info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return None
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("Unsafe debug snapshot target.")
+                return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+            previous = current_version()
+            staging = f".checkpoint-{uuid.uuid4().hex}.tmp"
+            fd = os.open(staging, self._exclusive_flags(), 0o600, dir_fd=directory_fd)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                if current_version() != previous:
+                    raise OSError("Debug snapshot changed before replacement.")
+                if previous is None:
+                    # First publication must not overwrite an unexpected file.
+                    os.link(staging, name, src_dir_fd=directory_fd,
+                            dst_dir_fd=directory_fd, follow_symlinks=False)
+                else:
+                    os.replace(staging, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+            finally:
+                try:
+                    os.unlink(staging, dir_fd=directory_fd)
+                except FileNotFoundError:
+                    pass
+
+    def capture(self, agent: Any, event: str = "manual") -> None:
         # Project the model-visible histories exactly as the UI does. Do not
         # export raw image payloads or unbounded provider-internal state.
-        self._write_json("llm_context.json", redact_image_messages(phase_context_snapshot(agent)))
-        self._write_json("tokens.json", agent.token_usage_snapshot())
+        self._checkpoint_sequence += 1
+        checkpoint = {"sequence": self._checkpoint_sequence, "event": event,
+                      "timestamp": datetime.now(timezone.utc).isoformat()}
+        context = redact_image_messages(phase_context_snapshot(agent))
+        tokens = agent.token_usage_snapshot()
+        # Prepare both JSON documents before replacing either file. Matching
+        # sequence numbers identify their shared checkpoint after interruption.
+        def encode(data):
+            return (json.dumps({**data, "debug_checkpoint": checkpoint},
+                               ensure_ascii=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+
+        context_payload = encode(context)
+        token_payload = encode(tokens)
+        self._write_checkpoint("llm_context.json", context_payload)
+        self._write_checkpoint("tokens.json", token_payload)
 
     def write_result(self, answer: str) -> None:
         path = self.directory / "result.md"
@@ -177,30 +257,40 @@ class DebugExport:
     def copy_logs(self) -> None:
         if not self.config.logging.enabled:
             return
-        for handler in logging.getLogger("cli_agent").handlers:
-            handler.flush()
-        current = process_log_file(self.config.logging.file)
-        # Copy only this process's normal/rotated logs, not other CLI sessions,
-        # lock files, or unrelated files in the application log directory.
-        pattern = re.compile(re.escape(current.name) + r"(?:\.[1-9][0-9]*)?\Z")
-        paths = (
-            sorted(path for path in current.parent.iterdir() if pattern.fullmatch(path.name))
-            if current.parent.is_dir() else []
-        )
-        for path in paths:
-            try:
-                status = path.lstat()
-            except FileNotFoundError:
-                continue
-            if (not stat.S_ISREG(status.st_mode) or status.st_nlink != 1
-                    or path_entry_is_symlink_or_reparse(path)):
-                raise ValueError("Unsafe source log file.")
-            with bounded_regular_file_chunks(
-                path.parent, path.name, max_bytes=status.st_size,
-                expected_identity=(status.st_dev, status.st_ino),
-            ) as chunks, self._new_file(path.name) as target:
-                for chunk in chunks:
-                    target.write(chunk)
+        # On Windows the secure reader denies sharing with writers. Keep
+        # the log-family lock and suspend the active write handle while copying.
+        with process_log_read_scope(self.config.logging.file) as current:
+            # Copy only this process's normal/rotated logs, not other CLI sessions,
+            # lock files, or unrelated files in the application log directory.
+            pattern = re.compile(re.escape(current.name) + r"(?:\.[1-9][0-9]*)?\Z")
+            paths = (
+                sorted(path for path in current.parent.iterdir() if pattern.fullmatch(path.name))
+                if current.parent.is_dir() else []
+            )
+            for path in paths:
+                try:
+                    status = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if (not stat.S_ISREG(status.st_mode) or status.st_nlink != 1
+                        or path_entry_is_symlink_or_reparse(path)):
+                    raise ValueError("Unsafe source log file.")
+                with bounded_regular_file_chunks(
+                    path.parent, path.name, max_bytes=status.st_size,
+                    expected_identity=(status.st_dev, status.st_ino),
+                ) as chunks, self._new_file(path.name) as target:
+                    for chunk in chunks:
+                        target.write(chunk)
+
+    def _copy_logs_on_exit(self) -> None:
+        try:
+            self.copy_logs()
+        except Exception as exc:
+            # A locked/unavailable source log is a diagnostic failure, not a
+            # failed LLM answer. Keep original logs in their configured path.
+            logger.warning("Could not copy debug log files: %s", type(exc).__name__)
+            print(f"WARNING: Could not copy debug log files ({type(exc).__name__}); "
+                  "the original logs remain in their configured directory.", file=sys.stderr)
 
     @staticmethod
     def _finish(callback, *args) -> None:
@@ -218,9 +308,20 @@ class DebugExport:
         """Capture while the agent is live, then copy logs after its cleanup."""
         try:
             async with agent:
+                missing = object()
+                previous = getattr(agent, "_debug_context_checkpoint", missing)
+                agent._debug_context_checkpoint = lambda event: self.capture(agent, event)
                 try:
+                    self.capture(agent, "session.started")
                     yield agent
                 finally:
-                    self._finish(self.capture, agent)
+                    try:
+                        event = "session.interrupted" if sys.exc_info()[0] is not None else "session.finished"
+                        self._finish(self.capture, agent, event)
+                    finally:
+                        if previous is missing:
+                            del agent._debug_context_checkpoint
+                        else:
+                            agent._debug_context_checkpoint = previous
         finally:
-            self._finish(self.copy_logs)
+            self._copy_logs_on_exit()

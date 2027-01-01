@@ -17,6 +17,7 @@ from cli_agent.runtime.skills import SKILL_TOOL_NAMES
 from cli_agent.runtime.sandbox_tools import is_sandbox_tool_name
 from cli_agent.settings.skill_bindings import is_skill_binding_name
 from cli_agent.platform.telemetry import traced_sub_run
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.runtime.sub_run_scope import sub_run_scope
 from cli_agent.state.sub_run_evidence import (
     prepare_delegated_evidence, promote_delegated_evidence, recover_supported_findings,
@@ -485,6 +486,7 @@ async def execute_sub_run(
             tools = _delegated_tools(agent, local, child_skills, child_sandbox)
             messages = await _delegated_messages(agent, request, local, delegated.context, tools, child_skills)
             record["messages"] = messages
+            checkpoint_context(agent, "sub.started")
             result = await _run_child(agent, local, messages, tools, coordinator_messages, phase_runner)
         promote_delegated_evidence(parent, local, run_id, result)
         record["status"] = result["status"]
@@ -494,3 +496,4 @@ async def execute_sub_run(
         # swallow cancellation or turn it into a successful tool result.
         if record["status"] == "running":
             record["status"] = "failed"
+        checkpoint_context(agent, "sub.finished")
