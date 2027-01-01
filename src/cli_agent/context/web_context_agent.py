@@ -5,7 +5,7 @@ from cli_agent.runtime.debug_trace import trace_event
 from cli_agent.models.image_input import ImageAttachment
 
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from cli_agent.runtime.agent import CliAgent
@@ -148,6 +148,19 @@ class WebContextCliAgent(CliAgent):
             if usage is not None:
                 sections.append(self._format_loop_usage(name, ran=True, usage=usage))
         return "\n\n".join(sections)
+
+    def token_usage_snapshot(self) -> dict[str, Any]:
+        """Structured data and the exact text rendered by the local tokens command."""
+        return {
+            "text": self.token_usage_text(),
+            "phases": {phase: asdict(usage) for phase, usage in self._last_phase_usage.items()},
+            "sub_runs": [
+                {"id": run["id"], "index": index,
+                 "usage": asdict(self._last_sub_run_usage[run["id"]])
+                 if run["id"] in self._last_sub_run_usage else None}
+                for index, run in enumerate(self._sub_runs, start=1)
+            ],
+        }
 
     def _reset_last_usage(self) -> None:
         self._last_phase_usage.clear()

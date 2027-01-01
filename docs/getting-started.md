@@ -67,3 +67,36 @@ again as new template expressions. A leading backslash escapes a literal
 placeholder. Templates do not include loops, conditionals, or implicit
 environment-variable expansion.
 
+
+## Named experiment exports
+
+For repeatable terminal CLI experiments, use a unique name:
+
+```powershell
+cli-agent --model gpt-oss:20b --with-data --debug-name exp_a "Analyze phase L2"
+```
+
+This creates `.cli-agent/debug/exp_a/` inside the selected workspace:
+
+| File | Content |
+|---|---|
+| `config.json` | Effective configuration after user/project merging and CLI overrides (including model, agent roles and MCP selection). Literal header and environment values and known credential fields are redacted; environment variables are not resolved. |
+| `llm_context.json` | The same message and tool snapshots as LLM Context in the UI: Main, Planning, Knowledge, every Sub-Run, Evidence Validation and Cleanup, including tool discovery metadata. Image payloads are omitted as in the UI. |
+| `tokens.json` | Structured token and request statistics per phase and sub-run, plus the exact text of the `tokens` command. |
+| `result.md` | Final answer, with the same AI output labeling policy as `--output` (and metadata sidecar if applicable). |
+| `cli-agent-<pid>.log` and rotations | Copies of this process's available configured log files after agent shutdown; no files are copied when normal logging is disabled. |
+
+An explicit `--output` still writes to its usual destination in addition to
+`result.md`. A terminal interactive invocation exports the latest regular
+turn on exit, just like the UI's latest-run diagnostics. On a failed run,
+available diagnostics are retained and no successful answer is invented.
+The option is not supported with `--with-web-ui`.
+
+**Sensitive diagnostics:** `--debug-name` requires the existing administrative
+`[logging] allow_debug_trace = true` grant. It does not enable the separate
+JSONL debug trace; use `--debug-trace` as well if desired. Export files can
+contain prompts, tool data and private configuration values. Keep them local,
+do not commit or publish them, and protect the workspace. The debug directory
+is ignored by Git and blocked from built-in workspace MCP access. A name
+must be a portable basename and the experiment directory must not already
+exist, so repeated experiments cannot silently overwrite one another.
