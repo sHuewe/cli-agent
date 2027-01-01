@@ -253,7 +253,12 @@ def test_trust_tool_prints_admin_path_server_example_before_auto_approval(
         existing_contract_sha256=None,
     )
 
-    monkeypatch.setattr(cli_module, "load_config", lambda _path: config)
+    def fake_load_config(path, *, workspace):
+        assert path == tmp_path / "project.toml"
+        assert workspace == tmp_path.resolve()
+        return config
+
+    monkeypatch.setattr(cli_module, "load_config", fake_load_config)
     monkeypatch.setattr(cli_module, "load_admin_config", lambda: admin)
 
     async def fake_inspect(**_kwargs):
