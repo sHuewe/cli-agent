@@ -47,3 +47,34 @@ Read-only workspace access and write access are separately granted using
 `--with-os-read` and `--with-os-write`. File paths in built-in workspace
 tools are constrained to the selected workspace.
 
+
+## Permanent tool auto-approval
+
+Use the admin CLI to inspect an external MCP tool and generate a pinned
+approval for its current model-visible contract:
+
+```bash
+cli-agent admin inspect-tool example search --workspace /path/to/project
+cli-agent admin trust-tool example search --workspace /path/to/project
+```
+
+Both commands use the effective user and project configuration, including
+`.cli-agent/project.toml` in the selected workspace (the current directory
+by default). Use `--config` to select an alternative user configuration
+file. Pass the configured server name and the native tool name separately
+(e.g. `example` and `search`, not just `example__search`).
+
+Review the description, input schema and generated contract fingerprint.
+Copy the generated approval fragment into the matching
+`[[mcp.trusted_servers]]` entry in the machine-wide `admin_config.toml`
+only after explicitly approving that server identity and tool contract.
+The commands never modify the admin policy. If the contract changes,
+use `cli-agent admin trust-tool example search --update --workspace /path/to/project`
+to compare it against the existing pin and generate a replacement fragment
+for manual review.
+
+Permanent approvals are limited to external MCP tools; they do not
+override administrative network, server identity or workspace access
+restrictions. For servers requiring workspace access during inspection,
+explicitly pass `--with-os-read` or `--with-os-write` as required.
+See the [administrative policy reference](../configuration/admin.md#mcp).
