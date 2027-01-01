@@ -118,8 +118,8 @@ async def test_execution_retries_before_writing(tmp_path, monkeypatch, mode, acc
         assert not writes
         return None if json.loads(answer)["id"] == "known" else "Unknown ID"
 
-    prepared = SimpleNamespace(
-        agent=Agent(), config=None, file_contexts=(),
+    prepared = execution.PreparedAgent(
+        agent=Agent(), config=execution.AppConfig(), file_contexts=(),
         output_target=SimpleNamespace(write_text=writes.append),
     )
     monkeypatch.setattr(execution, "prepare_agent", lambda *a, **k: prepared)
@@ -212,8 +212,8 @@ async def test_native_flow_validation_retries_inside_main_graph(tmp_path, monkey
         candidates.append(answer)
         return "Invalid value" if reject or answer == "[0]" else None
 
-    monkeypatch.setattr(execution, "prepare_agent", lambda *a, **k: SimpleNamespace(
-        agent=agent, config=None, file_contexts=(),
+    monkeypatch.setattr(execution, "prepare_agent", lambda *a, **k: execution.PreparedAgent(
+        agent=agent, config=execution.AppConfig(), file_contexts=(),
         output_target=SimpleNamespace(write_text=writes.append),
     ))
     call = execution.run_once(execution.OneShotRunOptions(
