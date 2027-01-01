@@ -16,7 +16,7 @@ import uuid
 from typing import Any
 
 from cli_agent.models.image_input import redact_image_messages
-from cli_agent.platform.logging_setup import process_log_file
+from cli_agent.platform.logging_setup import process_log_read_scope
 from cli_agent.runtime.debug_trace import _ensure_trace_gitignore
 from cli_agent.runtime.context_diagnostics import phase_context_snapshot
 from cli_agent.security.filesystem_security import (
@@ -257,30 +257,40 @@ class DebugExport:
     def copy_logs(self) -> None:
         if not self.config.logging.enabled:
             return
-        for handler in logging.getLogger("cli_agent").handlers:
-            handler.flush()
-        current = process_log_file(self.config.logging.file)
-        # Copy only this process's normal/rotated logs, not other CLI sessions,
-        # lock files, or unrelated files in the application log directory.
-        pattern = re.compile(re.escape(current.name) + r"(?:\.[1-9][0-9]*)?\Z")
-        paths = (
-            sorted(path for path in current.parent.iterdir() if pattern.fullmatch(path.name))
-            if current.parent.is_dir() else []
-        )
-        for path in paths:
-            try:
-                status = path.lstat()
-            except FileNotFoundError:
-                continue
-            if (not stat.S_ISREG(status.st_mode) or status.st_nlink != 1
-                    or path_entry_is_symlink_or_reparse(path)):
-                raise ValueError("Unsafe source log file.")
-            with bounded_regular_file_chunks(
-                path.parent, path.name, max_bytes=status.st_size,
-                expected_identity=(status.st_dev, status.st_ino),
-            ) as chunks, self._new_file(path.name) as target:
-                for chunk in chunks:
-                    target.write(chunk)
+        # On Windows the secure reader denies sharing with writers. Keep
+        # the log-family lock and suspend the active write handle while copying.
+        with process_log_read_scope(self.config.logging.file) as current:
+            # Copy only this process's normal/rotated logs, not other CLI sessions,
+            # lock files, or unrelated files in the application log directory.
+            pattern = re.compile(re.escape(current.name) + r"(?:\.[1-9][0-9]*)?\Z")
+            paths = (
+                sorted(path for path in current.parent.iterdir() if pattern.fullmatch(path.name))
+                if current.parent.is_dir() else []
+            )
+            for path in paths:
+                try:
+                    status = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if (not stat.S_ISREG(status.st_mode) or status.st_nlink != 1
+                        or path_entry_is_symlink_or_reparse(path)):
+                    raise ValueError("Unsafe source log file.")
+                with bounded_regular_file_chunks(
+                    path.parent, path.name, max_bytes=status.st_size,
+                    expected_identity=(status.st_dev, status.st_ino),
+                ) as chunks, self._new_file(path.name) as target:
+                    for chunk in chunks:
+                        target.write(chunk)
+
+    def _copy_logs_on_exit(self) -> None:
+        try:
+            self.copy_logs()
+        except Exception as exc:
+            # A locked/unavailable source log is a diagnostic failure, not a
+            # failed LLM answer. Keep original logs in their configured path.
+            logger.warning("Could not copy debug log files: %s", type(exc).__name__)
+            print(f"WARNING: Could not copy debug log files ({type(exc).__name__}); "
+                  "the original logs remain in their configured directory.", file=sys.stderr)
 
     @staticmethod
     def _finish(callback, *args) -> None:
@@ -314,4 +324,4 @@ class DebugExport:
                         else:
                             agent._debug_context_checkpoint = previous
         finally:
-            self._finish(self.copy_logs)
+            self._copy_logs_on_exit()

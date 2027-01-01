@@ -103,7 +103,9 @@ On normal exit, failure or cooperative interruption, a final snapshot and
 available process logs are exported. A hard process kill cannot execute that
 finalizer: the last completed checkpoint and the configuration remain
 available, while the newest logs may still reside in the original configured
-log directory. `result.md` is only written for a successful final answer.
+log directory. If a log copy fails (for example, because an external program
+holds a file open), the CLI issues a warning and preserves any successful
+answer and normal output. `result.md` is only written for a successful final answer.
 The option is not supported with `--with-web-ui`.
 
 **Sensitive diagnostics:** `--debug-name` requires the existing administrative

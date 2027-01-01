@@ -5,6 +5,7 @@ import asyncio
 from dataclasses import replace
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from cli_agent.interfaces import cli
 from cli_agent.models.model import TokenUsage
 from cli_agent.platform.debug_export import DebugExport, validate_debug_name
 from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, run_once
-from cli_agent.platform.logging_setup import process_log_file
+from cli_agent.platform.logging_setup import configure_logging, process_log_file
 from cli_agent.platform.os_operations import Workspace, WorkspaceError
 from cli_agent.settings.admin_config import AdminConfig
 from cli_agent.settings.config import AppConfig, LoggingConfig, McpServerConfig, ModelConfig
@@ -423,3 +424,60 @@ def test_checkpoint_callback_failure_does_not_interrupt_runtime(caplog):
     checkpoint_context(SimpleNamespace(_debug_context_checkpoint=fail), "main.started")
     assert "Debug checkpoint failed" in caplog.text
     assert "private diagnostic detail" not in caplog.text
+
+
+def test_copy_logs_with_real_active_rotating_handler(tmp_path, monkeypatch):
+    # The earlier fake dependency never opened a persistent write handle.
+    # Run the actual handler and secure reader together on Linux and Windows.
+    logger = logging.getLogger("cli_agent")
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logger, "level", logger.level)
+    monkeypatch.setattr(logger, "propagate", logger.propagate)
+    monkeypatch.setattr(logger, "disabled", logger.disabled)
+    config = AppConfig(logging=LoggingConfig(
+        enabled=True, level="INFO", file=tmp_path / "logs" / "agent.log", backup_count=2,
+    ))
+    configure_logging(config.logging)
+    handler = logger.handlers[0]
+    current = process_log_file(config.logging.file)
+    rotated = current.with_name(current.name + ".1")
+    try:
+        logger.info("before rotation")
+        handler.doRollover()
+        logger.info("current log before snapshot")
+        assert handler.stream is not None
+        export = DebugExport(tmp_path, "real-handler", config, _policy())
+        export.copy_logs()
+        assert (export.directory / current.name).read_bytes() == current.read_bytes()
+        assert (export.directory / rotated.name).read_bytes() == rotated.read_bytes()
+        assert "current log before snapshot" in (export.directory / current.name).read_text(encoding="utf-8")
+        assert "before rotation" in (export.directory / rotated.name).read_text(encoding="utf-8")
+        # Pausing the writer must preserve the ownership lock and ongoing
+        # logging; it must not close unrelated handlers or the whole logger.
+        assert handler.stream is None
+        assert handler._process_lock._handle is not None
+        logger.info("after snapshot")
+        assert handler.stream is not None
+        assert "after snapshot" in current.read_text(encoding="utf-8")
+        assert "after snapshot" not in (export.directory / current.name).read_text(encoding="utf-8")
+    finally:
+        handler.close()
+        logger.removeHandler(handler)
+
+
+def test_log_copy_failure_warns_and_preserves_successful_answer(tmp_path, monkeypatch, capsys):
+    config = AppConfig(logging=LoggingConfig(enabled=False))
+
+    def fail_copy(_export):
+        raise PermissionError("simulated sharing violation")
+
+    monkeypatch.setattr(DebugExport, "copy_logs", fail_copy)
+    result = asyncio.run(run_once(
+        OneShotRunOptions(workspace=tmp_path, prompt="q", debug_name="locked-log", output=Path("out.md")),
+        dependencies=_dependencies(config),
+    ))
+    directory = tmp_path / ".cli-agent" / "debug" / "locked-log"
+    assert result.answer == "answer"
+    assert (directory / "result.md").read_text(encoding="utf-8") == "answer"
+    assert (tmp_path / "out.md").read_text(encoding="utf-8") == "answer"
+    assert "Could not copy debug log files (PermissionError)" in capsys.readouterr().err
