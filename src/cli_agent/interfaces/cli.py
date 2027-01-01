@@ -38,6 +38,7 @@ from cli_agent.platform.execution import (
     resolve_excluded_paths,
 )
 from cli_agent.platform.logging_setup import configure_logging, process_log_file
+from cli_agent.platform.debug_export import DebugExport, require_debug_export, validate_debug_name
 from cli_agent.settings.debug_policy import effective_debug_config
 from cli_agent.security.mcp_contracts import tool_contract_fingerprint
 from cli_agent.models.model_factory import create_model_client
@@ -215,6 +216,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skill", action="append", default=[], metavar="NAME", help="Activate a configured Agent Skill; repeat for multiple skills.")
     parser.add_argument("--debug", action="store_true", help="Show a complete traceback when an error occurs")
     parser.add_argument("--debug-trace", action="store_true", help="Record a sensitive local session trace (requires admin grant).")
+    parser.add_argument("--debug-name", type=validate_debug_name, default=None, metavar="NAME",
+                        help="Export sensitive experiment diagnostics to .cli-agent/debug/NAME (requires admin grant; terminal CLI only).")
     return parser
 
 
@@ -575,6 +578,9 @@ async def run_admin(args: argparse.Namespace) -> None:
 async def run(args: argparse.Namespace) -> None:
     if getattr(args, "web_ui_port", None) is not None and not getattr(args, "with_web_ui", False):
         raise ValueError("--web-ui-port requires --with-web-ui.")
+    debug_name = getattr(args, "debug_name", None)
+    if debug_name is not None and getattr(args, "with_web_ui", False):
+        raise ValueError("--debug-name is only supported by the terminal CLI, not --with-web-ui.")
     workspace = args.workspace.expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError(f"Arbeitsordner existiert nicht: {workspace}")
@@ -586,6 +592,8 @@ async def run(args: argparse.Namespace) -> None:
         else load_config(args.config)
     )
     admin_config: AdminConfig = load_admin_config()
+    if debug_name is not None:
+        require_debug_export(debug_name, admin_config)
     config = effective_debug_config(config, admin_config, requested=getattr(args, "debug_trace", False))
     config = apply_model_cli_override(config, model=args.model)
     from cli_agent.settings.project_config import read_project_system_prompt
@@ -629,10 +637,10 @@ async def run(args: argparse.Namespace) -> None:
         output=getattr(args, "output", None),
         overwrite_output=bool(getattr(args, "overwrite_output", False)),
     )
-    if output_target is None and getattr(args, "ai_label", None) is not None:
-        raise ValueError("--ai-label requires --output.")
-    if output_target is None and getattr(args, "ai_label_position", None) is not None:
-        raise ValueError("--ai-label-position requires --output.")
+    if output_target is None and debug_name is None and getattr(args, "ai_label", None) is not None:
+        raise ValueError("--ai-label requires --output or --debug-name.")
+    if output_target is None and debug_name is None and getattr(args, "ai_label_position", None) is not None:
+        raise ValueError("--ai-label-position requires --output or --debug-name.")
     if output_target is not None:
         from cli_agent.settings.output_labels import effective_mode, effective_position
         mode = effective_mode(getattr(config, "output_ai_label", "none"),
@@ -713,6 +721,8 @@ async def run(args: argparse.Namespace) -> None:
         print(_status_text(f"Logdatei: {process_log_file(config.logging.file)}"))
     if getattr(config.logging, "debug_trace", False):
         print(_status_text("WARNING: Debug trace enabled. Sensitive contents are recorded under .cli-agent/traces/."))
+    if debug_name is not None:
+        print(_status_text(f"WARNING: Sensitive debug export: {workspace / '.cli-agent' / 'debug' / debug_name}"))
     if config.okf:
         print(_status_text(f"OKF-Repository: {config.okf.repository}"))
     for file_context in file_contexts:
@@ -766,6 +776,7 @@ async def run(args: argparse.Namespace) -> None:
                 workspace=workspace,
                 prompt=one_shot_prompt,
                 debug_trace=getattr(args, "debug_trace", False),
+                debug_name=debug_name,
                 config_file=args.config,
                 model=args.model,
                 workspace_access=args.os_access,
@@ -845,8 +856,16 @@ async def run(args: argparse.Namespace) -> None:
     from cli_agent.security.audit import initialize_security_audit
 
     initialize_security_audit(agent, admin_config)
+    debug_export = (
+        DebugExport(workspace, debug_name, replace(config, telemetry=telemetry_config), admin_config,
+                    response_format=getattr(args, "response_format", "text"),
+                    ai_label=getattr(args, "ai_label", None),
+                    ai_label_position=getattr(args, "ai_label_position", None))
+        if debug_name is not None else None
+    )
+    last_answer = None
 
-    async with agent:
+    async with (debug_export.session(agent) if debug_export is not None else agent):
         for url in getattr(args, "add_web_context", ()):
             status = await agent.ask(f"add_web_context {url}")
             print(sanitize_terminal_text(status, multiline=True))
@@ -857,18 +876,25 @@ async def run(args: argparse.Namespace) -> None:
                 prompt = input("\n> ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
-                return
+                break
             if prompt.lower() in {"exit", "quit"}:
-                return
+                break
             if not prompt:
                 continue
+            regular_prompt = not is_local_agent_command(prompt)
+            if regular_prompt:
+                last_answer = None
             try:
                 answer = await agent.ask(prompt)
                 print(sanitize_terminal_text(answer, multiline=True))
-                if output_target is not None and not is_local_agent_command(prompt):
-                    output_target.write_text(answer)
+                if regular_prompt:
+                    last_answer = answer
+                    if output_target is not None:
+                        output_target.write_text(answer)
             except Exception as exc:
                 print_error(exc, debug=args.debug)
+    if debug_export is not None and last_answer is not None:
+        debug_export.write_result(last_answer)
 
 
 def main() -> None:

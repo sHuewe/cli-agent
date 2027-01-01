@@ -24,6 +24,7 @@ from cli_agent.context.file_context import (
     prepare_file_options,
 )
 from cli_agent.platform.logging_setup import configure_logging
+from cli_agent.platform.debug_export import DebugExport, require_debug_export
 from cli_agent.settings.debug_policy import effective_debug_config
 from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
 from cli_agent.models.model import ModelRetryPolicy, RetryingModelClient
@@ -111,6 +112,7 @@ class OneShotRunOptions:
     ai_label: str | None = None
     ai_label_position: str | None = None
     debug_trace: bool = False
+    debug_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -524,6 +526,7 @@ class PreparedAgent:
     config: AppConfig
     file_contexts: tuple[FileContext, ...]
     output_target: OutputTarget | None
+    debug_export: DebugExport | None = None
 
 
 def _resolve_base_system_prompt(
@@ -597,6 +600,9 @@ def prepare_agent(
             if overrides else deps.load_config(options.config_file)
         )
     policy = admin_config if admin_config is not None else deps.load_admin_config()
+    debug_name = getattr(options, "debug_name", None)
+    if debug_name is not None:
+        require_debug_export(debug_name, policy)
     knowledge_agent_options(config)
 
     config = apply_model_override(config, model=options.model)
@@ -754,11 +760,18 @@ def prepare_agent(
     from cli_agent.security.audit import initialize_security_audit
 
     initialize_security_audit(agent, policy)
+    debug_export = (
+        DebugExport(workspace, debug_name, config, policy,
+                    response_format=response_format, ai_label=options.ai_label,
+                    ai_label_position=options.ai_label_position)
+        if debug_name is not None else None
+    )
     return PreparedAgent(
         agent=agent,
         config=config,
         file_contexts=file_contexts,
         output_target=output_target,
+        debug_export=debug_export,
     )
 
 
@@ -775,7 +788,8 @@ async def _run_prompt_sequence(
     prepared = prepare_agent(options, dependencies=dependencies)
     agent = prepared.agent
     web_statuses: list[str] = []
-    async with agent:
+    debug_export = prepared.debug_export
+    async with (debug_export.session(agent) if debug_export is not None else agent):
         for url in options.add_web_context:
             web_statuses.append(await agent.ask(f"add_web_context {url}"))
         answer = ""
@@ -823,8 +837,11 @@ async def _run_prompt_sequence(
         usage = await agent.ask("tokens")
 
     final_prompt = prompts[-1]
-    if prepared.output_target is not None and not is_local_agent_command(final_prompt):
-        prepared.output_target.write_text(answer)
+    if not is_local_agent_command(final_prompt):
+        if prepared.output_target is not None:
+            prepared.output_target.write_text(answer)
+        if debug_export is not None:
+            debug_export.write_result(answer)
 
     return OneShotRunResult(
         answer=answer,

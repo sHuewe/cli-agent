@@ -510,27 +510,16 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                 restored_preview = True
         current_tools = agent.current_tools_snapshot() if not session._busy and callable(
             getattr(agent, "current_tools_snapshot", None)) else None
-        working_discovery = getattr(agent, "working_tool_discovery_snapshot", None)
         current_discovery = getattr(agent, "current_tool_discovery_snapshot", None)
         from cli_agent.models.image_input import redact_image_messages
+        from cli_agent.runtime.context_diagnostics import phase_context_snapshot
         return JSONResponse(redact_image_messages({
-            "messages": messages,
+            **phase_context_snapshot(agent, messages=messages),
             "restored_preview": restored_preview,
             **skill_status_snapshot(agent),
-            "sub_runs": agent.sub_run_snapshots() if callable(getattr(agent, "sub_run_snapshots", None)) else [],
-            "planning_run": agent.planning_run_snapshot() if callable(
-                getattr(agent, "planning_run_snapshot", None)) else None,
-            "knowledge_runs": agent.knowledge_run_snapshots() if callable(
-                getattr(agent, "knowledge_run_snapshots", None)) else [],
-            "cleanup_runs": agent.cleanup_run_snapshots() if callable(getattr(agent, "cleanup_run_snapshots", None)) else [],
-            "evidence_validation_runs": agent.evidence_validation_run_snapshots() if callable(
-                getattr(agent, "evidence_validation_run_snapshots", None)) else [],
             # Keep the runtime toggle API separate from model diagnostics. In
             # a sub-run the coordinator temporarily owns the child's skills
             # and evidence state, so only preview the catalog while idle.
-            "working_tools": agent.working_tools_snapshot() if callable(
-                getattr(agent, "working_tools_snapshot", None)) else [],
-            "working_tool_discovery": working_discovery() if callable(working_discovery) else None,
             "current_tools": current_tools,
             "current_tool_discovery": current_discovery(current_tools) if current_tools is not None
                 and callable(current_discovery) else None,
