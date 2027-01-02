@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
+from cli_agent.evidence.compaction import EvidenceCompactionConfig
 from cli_agent.evidence.core import EvidenceInputError, visible_evidence_state
 from cli_agent.state.product_sources import ProductSourceRegistry
 from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL, CREATE_PLAN_TOOL, PLAN_TOOL, MAX_PLAN_EVIDENCE_REFS, PlanState, PlanValidationError
@@ -61,12 +62,12 @@ def _source_artifacts(sources) -> dict[str, dict[str, Any]]:
 
 
 class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
-    def __init__(self):
+    def __init__(self, *, compaction: EvidenceCompactionConfig = EvidenceCompactionConfig()):
         self._plan_state = PlanState()
         # The coordinator already owns the session artifacts. A delegated
         # run instead uses the same mutable scope as its trusted dispatcher.
         self._lineage_artifact_scope: set[str] | None = None
-        super().__init__()
+        super().__init__(compaction=compaction)
 
     @property
     def plan(self):
@@ -238,6 +239,15 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
             source for key, entry in before.items() if entry != self.evidences.get(key)
             for source in entry["tool_calls"]]) if source.get("source_kind", "tool") == "tool"}
         self.compacted.difference_update(changed - unchanged)
+
+    def _source_catalog_entry(self, call_id):
+        entry = super()._source_catalog_entry(call_id)
+        source = self.tool_results[call_id]
+        # Only locally authorized, nonexpired artifact pointers. Inherited
+        # sources are explicitly excluded from the child's recall catalog.
+        if call_id not in self._recall_excluded_calls:
+            entry.update(_source_artifacts([source]).get(source["source_ref"], {}))
+        return entry
 
     def _model_source_artifacts(self, entries):
         """Keep compacted ancestor pointers visible without expanding delegation."""

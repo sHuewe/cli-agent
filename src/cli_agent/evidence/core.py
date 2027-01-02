@@ -11,13 +11,12 @@ import json
 import re
 from typing import Any
 
+from cli_agent.evidence.compaction import EvidenceCompactionConfig, parse_evidence_compaction
 from cli_agent.evidence.source_aliases import ContextSourceAliases
 from cli_agent.evidence.lineage import LINEAGE_FIELDS, expand_lineage, lineage_metadata
 
 MAX_SOURCE_CALLS = 1000
 MAX_SOURCE_RECALL_CHARS = 8192
-# Data MCP already bounds ordinary metadata to roughly 5 KB. Do not hide it.
-MAX_UNCOMPACTED_SOURCE_BYTES = 5 * 1024
 MAX_SOURCE_CATALOG_BYTES = 16 * 1024
 MAX_RECALL_CALLS = 2048
 USER_EVIDENCE_STATUS = "user_provided"
@@ -54,7 +53,8 @@ def visible_evidence_state(entries: dict) -> dict:
 
 
 class EvidenceStore:
-    def __init__(self) -> None:
+    def __init__(self, *, compaction: EvidenceCompactionConfig = EvidenceCompactionConfig()) -> None:
+        self.compaction = parse_evidence_compaction(compaction)
         self.evidences: dict[str, dict[str, Any]] = {}
         self.tool_results: dict[str, dict[str, Any]] = {}
         # Source payloads are kept separately from compact evidence provenance.
@@ -279,12 +279,16 @@ class EvidenceStore:
             evidence_refs = self.current_evidence_refs_by_call()
         placeholders = {}
         for call_id, source_ref in by_call.items():
-            placeholder = {"source_ref": source_ref, "status": "success", "compacted": True,
-                           "evidence_refs": evidence_refs.get(call_id, []), "retrievable": True}
+            placeholder = self._source_placeholder(source_ref, evidence_refs.get(call_id, []))
             placeholders[call_id] = placeholder
             for recall_id in self._source_recall_calls.get(call_id, set()) & self.compacted:
                 placeholders[recall_id] = placeholder
         return placeholders
+
+    @staticmethod
+    def _source_placeholder(ref: str, evidence_refs: list[str]) -> dict:
+        return {"source_ref": ref, "status": "success", "compacted": True,
+                "evidence_refs": evidence_refs, "retrievable": True}
 
     def recall_source(self, ref: str, offset: int = 0, *, recall_call_id: str | None = None) -> dict:
         """Read a page of a hidden textual tool result, never re-run a tool."""
@@ -316,7 +320,7 @@ class EvidenceStore:
             visible_bytes = self.tool_results[call_id].get("visible_result_bytes")
             if type(visible_bytes) is not int or visible_bytes < 0:
                 visible_bytes = len(self.source_payloads[call_id].encode("utf-8"))
-            if visible_bytes <= MAX_UNCOMPACTED_SOURCE_BYTES:
+            if visible_bytes <= self.compaction.immediate_threshold_bytes:
                 continue
             if call_id not in self.compacted:
                 ref = source["source_ref"]
@@ -329,6 +333,84 @@ class EvidenceStore:
             # If a source was recalled for another finding, compact the recall
             # response with the original. It never acquires a new S reference.
             self.compacted.update(self._source_recall_calls.get(call_id, ()))
+
+    def compact_to_budget(self, returns: list[tuple[str, str, int]], *, other_visible_bytes: int = 0) -> bool:
+        """Compact recoverable old source returns until the soft byte budget is met.
+
+        Each tuple is (visible return key, original source call key, projected
+        UTF-8 bytes), in actual history order. Only visible registered tool
+        sources and tracked recalls are candidates; other visible tool returns
+        count toward the budget but cannot be hidden. Canonical messages stay intact.
+        """
+        budget = self.compaction.visible_result_budget_bytes
+        if not budget or not self._source_recall_enabled or not returns:
+            return False
+
+        def size(value):
+            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+        catalog = self.compacted_source_catalog()
+        total = (other_visible_bytes + sum(byte_count for _, _, byte_count in returns)
+                 + (size(catalog) if catalog else 0))
+        if total <= budget:
+            return False
+
+        # A recently recalled source is active too. Do not hide its new page
+        # merely because the original call occurred long ago.
+        keep = self.compaction.keep_recent_tool_results
+        recent = {key for _, key, _ in returns[-keep:]} if keep else set()
+        groups: dict[str, list[tuple[str, int]]] = {}
+        for return_key, source_key, byte_count in returns:
+            if return_key not in self.compacted:
+                groups.setdefault(source_key, []).append((return_key, byte_count))
+
+        def successful(key):
+            source = self.tool_results.get(key)
+            return bool(source and source.get("source_kind", "tool") == "tool"
+                        and source.get("sandbox_exit_code", 0) == 0)
+
+        # A known parent of a visible, successful result is a good candidate
+        # even without findings. Do not infer missing/incomplete lineage.
+        by_ref = {source["source_ref"]: key for key, source in self.tool_results.items()}
+        ancestors: set[str] = set()
+        pending = [parent for key in groups if successful(key)
+                   and self.tool_results[key].get("lineage_complete") is True
+                   for parent in self.tool_results[key].get("parent_source_refs", [])]
+        for ref in pending:
+            key = by_ref.get(ref)
+            if key is None or key in ancestors or not successful(key):
+                continue
+            ancestors.add(key)
+            source = self.tool_results[key]
+            if source.get("lineage_complete") is True:
+                pending.extend(source.get("parent_source_refs", []))
+
+        cited = self.cited_source_calls()
+        evidence_refs = self.current_evidence_refs_by_call()
+        # Stable ordering: upstream sources first, then oldest cited sources.
+        candidates = sorted((key for key in groups if key not in recent and successful(key)
+                             and self._source_recallable(key) and (key in ancestors or key in cited)),
+                            key=lambda key: key not in ancestors)
+        changed = False
+        for key in candidates:
+            if total <= budget:
+                break
+            ref = self.tool_results[key]["source_ref"]
+            new_catalog = catalog if ref in catalog else {**catalog, ref: self._source_catalog_entry(key)}
+            new_catalog_size = size(new_catalog)
+            if new_catalog_size > MAX_SOURCE_CATALOG_BYTES:
+                continue
+            added_catalog_bytes = new_catalog_size - (size(catalog) if catalog else 0)
+            placeholder_bytes = size(self._source_placeholder(ref, evidence_refs.get(key, [])))
+            saved = sum(byte_count - placeholder_bytes for _, byte_count in groups[key]) - added_catalog_bytes
+            if saved <= 0:
+                continue  # Never increase context by compacting a tiny result.
+            self.compacted.add(key)
+            self.compacted.update(self._source_recall_calls.get(key, ()))
+            catalog = new_catalog
+            total -= saved
+            changed = True
+        return changed
 
     def begin_task(self) -> None:
         """Retain session findings, reset task-local visibility."""

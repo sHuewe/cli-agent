@@ -23,6 +23,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import UsageLimits
 
 from cli_agent.evidence.cleanup import apply_cleanup_delta
+from cli_agent.evidence.compaction import EvidenceCompactionConfig
 from cli_agent.evidence.core import EvidenceInputError, EvidenceStore, EvidenceValidationRejected, USER_EVIDENCE_STATUS
 from cli_agent.evidence.validation import (
     EvidenceValidationOutput, MAX_VALIDATION_RETRIES, VALIDATION_SYSTEM_PROMPT,
@@ -47,7 +48,8 @@ over their inputs; cite upstream sources only when needed beyond recorded lineag
 If agent__get_source is offered, the compacted_sources catalog lists recoverable
 tool results. A compacted return retains its tool call and contains source_ref,
 compacted=true, current evidence_refs and retrievable=true. Short tool returns
-stay visible and also show their current evidence_refs. Reuse those results directly.
+stay visible initially; older results may be compacted under the visibility budget
+even without findings when a derived result exists. Reuse visible results directly.
 Retrieve the original
 source by S reference only when needed;
 follow next_offset for further pages. Cite the original S reference, not the
@@ -151,8 +153,8 @@ class EvidenceSession(EvidenceStore):
     session has a fresh store per run. Context added here persists until the host
     removes it. No implicit disk access or persistence.
     """
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, *, compaction: EvidenceCompactionConfig = EvidenceCompactionConfig()) -> None:
+        super().__init__(compaction=compaction)
         self._active = False
         self._contexts: set[str] = set()
         self._user_prompts: dict[str, str] = {}
@@ -439,7 +441,7 @@ class EvidenceCapability(AbstractCapability):
         self.project_registered(messages)
         await self._maybe_cleanup(ctx, messages)
         self.session.sync_evidence_sources()
-        return self._with_state(self.project_registered(messages), ctx.run_id)
+        return self._with_state(self._budget_projection(messages), ctx.run_id)
 
     async def _add(self, ctx: RunContext, id: str, statement: str, source_refs: list[str],
                    type: EvidenceType = "hypothesis") -> dict:
@@ -760,6 +762,44 @@ class EvidenceCapability(AbstractCapability):
             projected.append(replace(message, parts=parts))
         return projected
 
+    def _budget_projection(self, messages):
+        """Apply deterministic budget compaction only at real request boundaries."""
+        projected = self._project_compacted_returns(messages)
+        state = self.session
+        if not state.compaction.visible_result_budget_bytes or not state._source_recall_enabled:
+            return projected
+        recall_sources = {recall: key for key, recalls in state._source_recall_calls.items()
+                          for recall in recalls}
+        returns = []
+        other_visible_bytes = 0
+        for message in projected:
+            if not isinstance(message, ModelRequest):
+                continue
+            for part in message.parts:
+                if not isinstance(part, ToolReturnPart):
+                    continue
+                visible_bytes = len(part.model_response_str().encode("utf-8"))
+                if part.outcome != "success":
+                    other_visible_bytes += visible_bytes
+                    continue
+                key = part.tool_call_id if self.registered_sources else self._result_key(message, part)
+                source = state.tool_results.get(key)
+                if source and source.get("source_kind", "tool") == "tool" and source["tool_name"] == part.tool_name:
+                    source_key = key
+                elif part.tool_name == GET_SOURCE_TOOL_NAME:
+                    key = part.tool_call_id if self.registered_sources else self._feedback_key(message.run_id, part.tool_call_id)
+                    source_key = recall_sources.get(key)
+                    if source_key is None or source_key not in state.tool_results:
+                        other_visible_bytes += visible_bytes
+                        continue
+                else:
+                    other_visible_bytes += visible_bytes
+                    continue
+                returns.append((key, source_key, visible_bytes))
+        if state.compact_to_budget(returns, other_visible_bytes=other_visible_bytes):
+            return self._project_compacted_returns(messages)
+        return projected
+
     def _with_state(self, projected, run_id=None):
         extra = self._context_parts()
         if extra:
@@ -800,7 +840,7 @@ class EvidenceCapability(AbstractCapability):
         state.sync_evidence_sources()
         state._prune_images()
         return replace(request_context, messages=self._with_state(
-            self._project_compacted_returns(projected), ctx.run_id))
+            self._budget_projection(projected), ctx.run_id))
 
     async def _maybe_cleanup(self, ctx, messages):
         state = self.session

@@ -230,3 +230,51 @@ async def test_managed_select_data_repairs_sort_shape_and_limits_artifact(contra
         assert [t.status for t in result.tool_calls if t.name == "data__select_data"] == ["success"]
         artifact = json.loads((contract.workspace / paths[1]).read_text())
         assert [row["name"] for row in artifact["rows"]] == ["b", "c"]
+
+
+async def test_data_lineage_compacts_older_artifact_without_evidence_and_keeps_pointer(contract):
+    import json
+
+    contract.project(extra="[agent.evidence_compaction]\nvisible_result_budget_bytes = 1\n"
+                           "keep_recent_tool_results = 1\n")
+    root = {}
+
+    def tool_returns(req):
+        return [json.loads(message["content"]) for message in req["messages"] if message["role"] == "tool"]
+
+    def start(req):
+        rows = [{f"value_{column}": row + column for column in range(12)} for row in range(5)]
+        return calls(call("data__wrap_data", {"content": json.dumps(rows)}))
+
+    def select(req):
+        root.update(tool_returns(req)[-1])
+        return calls(call("data__select_data", {"path": root["workspace_path"],
+                                               "columns": ["value_0"], "limit": 2}))
+
+    def reuse(req):
+        results = tool_returns(req)
+        original = next(item for item in results if item["source_ref"] == root["source_ref"])
+        assert original["compacted"] is True
+        assert original["evidence_refs"] == []
+        assert results[-1].get("row_count") == 2, results[-1]  # latest derived result stays visible
+        context = next(message["content"] for message in req["messages"]
+                       if "[cli-agent evidence state:" in str(message.get("content", "")))
+        state = json.loads(context.split("\n", 1)[1])
+        assert not state["evidences"]
+        catalog = state["compacted_sources"][root["source_ref"]]
+        assert catalog["workspace_path"] == root["workspace_path"]
+        assert catalog["records_path"] == root["records_path"]
+        return calls(call("data__preview_data", {"path": catalog["workspace_path"],
+                                                "records_path": catalog["records_path"]}))
+
+    def done(req):
+        page = tool_returns(req)[-1]
+        if isinstance(page.get("result"), str):
+            page = json.loads(page["result"])
+        assert page.get("row_count") == 5, page
+        return "done"
+
+    contract.provider.script(start, select, reuse, done)
+    async with contract.builder(with_data=True).build() as agent:
+        result = await agent.ask("Select some rows and inspect the original data.")
+        assert result.answer == "done"

@@ -77,8 +77,9 @@ or knowledge repositories.
   model requests.
 - After storing an accepted finding, cited tool returns and their registered
   transitive ancestor tool returns are compacted in the model-facing
-  projection only if the visible tool result exceeds 5 KiB (5,120 UTF-8 bytes).
-  Short returns keep their data and show the current `evidence_refs` (including
+  projection immediately if the visible tool result exceeds the configurable
+  threshold (default 5 KiB / 5,120 UTF-8 bytes). Short returns initially keep
+  their data and show the current `evidence_refs` (including
   indirect references via registered lineage). JSON objects retain their fields;
   if a tool itself returns an `evidence_refs` field, its original object is nested
   under `result` to distinguish tool data from host-assigned references.
@@ -94,7 +95,29 @@ or knowledge repositories.
   intact. Only recoverable textual snapshots
   are compacted; missing snapshots, binary tool results and sources that
   cannot fit in the bounded recall catalog remain visible. This is
-  reversible evidence-directed compaction, not destructive history pruning.
+  reversible compaction, not destructive history pruning.
+- Before a model request, if visible textual tool returns plus the recall
+  catalog exceed the configurable soft budget (default 32 KiB), first compact
+  recoverable older ancestors of visible successful results with known lineage,
+  even without a finding. Then compact older recoverable evidence-linked
+  results. Keep the most recent source/recall returns (default 3) during this
+  budget pass. A candidate must save more bytes than its placeholder and
+  added catalog metadata cost. Unrelated, failed, unavailable and binary
+  sources are not compacted merely to meet the budget. The budget counts
+  UTF-8 bytes, not tokens; it can remain exceeded when no safe candidate exists.
+  The request projection changes, not canonical history or validation snapshots.
+  Configure in `[agent.evidence_compaction]` in user/project TOML:
+
+  ```toml
+  [agent.evidence_compaction]
+  immediate_threshold_bytes = 5120
+  visible_result_budget_bytes = 32768
+  keep_recent_tool_results = 3
+  ```
+
+  Set `visible_result_budget_bytes = 0` to disable budget-based compaction.
+  For standalone use, pass `EvidenceCompactionConfig` from
+  `cli_agent.evidence.compaction` as `EvidenceSession(compaction=...)`.
 - The model-facing `compacted_sources` catalog (up to 16 KiB) describes
   compacted source references. `agent__get_source(source_ref, offset=0)`
   returns a page of at most 8,192 Unicode characters, with `next_offset`
@@ -185,7 +208,8 @@ be invented; an incomplete chain cannot establish an unsupported premise.
 
 `get_source_snapshot(ref)` also exposes the optional lineage fields.
 In cli-agent, live, already-authorized artifact pointers of compacted
-ancestors remain visible in the product evidence state; delegating a
+sources remain visible in `compacted_sources` even without a finding.
+Evidence-linked pointers also remain in `source_artifacts`; delegating a
 finding does not grant access to ancestor artifacts. Sub-runs may only
 recall their own compacted tool results, not inherited validation snapshots. Original snapshots
 and direct citations are unchanged by compaction.

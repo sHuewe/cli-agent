@@ -94,7 +94,7 @@ class ConversationMixin:
         self._last_working_tools = []
         self._last_working_tool_discovery = None
         if getattr(self, "_evidence_state", None) is not None:
-            self._evidence_state = ProductEvidenceSession()
+            self._evidence_state = ProductEvidenceSession(compaction=self._evidence_state.compaction)
         artifacts = getattr(self, "_result_artifacts", None)
         if artifacts is not None:
             artifacts.cleanup()

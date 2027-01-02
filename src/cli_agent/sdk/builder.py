@@ -19,6 +19,7 @@ from cli_agent.settings.config import (
     _model_config, _model_retry_config, _mcp_server_config, _agent_config, _vision_config,
 )
 from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, validate_a2a_credentials
+from cli_agent.evidence.compaction import parse_evidence_compaction
 
 
 def _host_list(values: Any, key: str) -> tuple[str, ...]:
@@ -125,7 +126,7 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
-    "context_length", "retry", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector", "knowledge",
+    "context_length", "retry", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "evidence_compaction", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector", "knowledge",
     "logging", "max_pdf_pages", "a2a_agents",
     "planning_output_mode", "knowledge_output_mode", "sub_run_output_mode",
     "main_tool_deferring", "main_always_visible_tools",
@@ -193,8 +194,10 @@ class AgentBuilder:
             model_opts["retry"] = _model_retry_config(model_opts["retry"])
         if model_opts:
             config = replace(config, model=replace(config.model, **model_opts))
-        agent_opts = {key: overrides[key] for key in ("timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls")
+        agent_opts = {key: overrides[key] for key in ("timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "evidence_compaction", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls")
                       if key in overrides}
+        if "evidence_compaction" in agent_opts:
+            agent_opts["evidence_compaction"] = parse_evidence_compaction(agent_opts["evidence_compaction"])
         if agent_opts:
             config = replace(config, agent=replace(config.agent, **agent_opts))
         phase_opts = {

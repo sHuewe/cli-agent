@@ -1005,6 +1005,9 @@ class AgentApiService:
             agent.history[:] = restored["history"]
             agent._image_context = restored["image_context"]
             if getattr(agent, "_evidence_enabled", True):
+                previous_evidence = getattr(agent, "_evidence_state", None)
+                if previous_evidence is not None:
+                    restored["evidence"].compaction = previous_evidence.compaction
                 agent._evidence_state = restored["evidence"]
             # A freshly initialized agent might have performed startup
             # commands. Their working context is not from the saved session.

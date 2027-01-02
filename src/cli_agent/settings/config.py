@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from cli_agent.settings.a2a_config import A2AAgentConfig, parse_a2a_agents
 from cli_agent.models.model import ModelRetryPolicy
+from cli_agent.evidence.compaction import EvidenceCompactionConfig, parse_evidence_compaction
 
 import os
 import json
@@ -161,6 +162,7 @@ class AgentConfig:
     evidence_enabled: bool = True
     sub_runs_enabled: bool = True
     evidence_validation_enabled: bool = False
+    evidence_compaction: EvidenceCompactionConfig = field(default_factory=EvidenceCompactionConfig, kw_only=True)
     mcp_tool_timeout: float = DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
     planning_enabled: bool = False
     max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS
@@ -523,7 +525,7 @@ def _phase_output_config(values: Any, *, section: str) -> PhaseOutputConfig:
 def _agent_config(values: Any) -> AgentConfig:
     if not isinstance(values, dict):
         raise ValueError("[agent] must be a table.")
-    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "max_additional_knowledge_calls", "main", "sub_run", "planning", "knowledge"}:
+    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "evidence_compaction", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "max_additional_knowledge_calls", "main", "sub_run", "planning", "knowledge"}:
         raise ValueError("[agent] contains unknown options.")
     timezone = values.get("timezone")
     if timezone is not None:
@@ -553,6 +555,7 @@ def _agent_config(values: Any) -> AgentConfig:
         raise ValueError("agent.max_additional_knowledge_calls must be a nonnegative integer.")
     return AgentConfig(
         timezone=timezone, system_prompt=system_prompt,
+        evidence_compaction=parse_evidence_compaction(values.get("evidence_compaction", {})),
         main=_agent_role_config(values.get("main", {}), sub_run=False),
         sub_run=_agent_role_config(values.get("sub_run", {}), sub_run=True),
         planning=_phase_output_config(values.get("planning", {}), section="agent.planning"),
