@@ -193,7 +193,8 @@ async def test_mixed_model_batch_cannot_complete_plan_and_preserves_rejection(pl
                 args = calls["bad"]
                 assert (json.loads(args) if isinstance(args, str) else args) == bad_args
                 assert "close-early" in calls and calls["close-early"] not in ({}, "{}")
-                assert calls["good"] in ({}, "{}")
+                args = calls["good"]
+                assert (json.loads(args) if isinstance(args, str) else args) == good_args
                 return {"role": "assistant", "content": "", "tool_calls": [
                     tool("close", "agent__update_plan", complete([state.evidence_source_refs["good"]]))]}
             assert state.plan["steps"][0]["status"] == "completed"
