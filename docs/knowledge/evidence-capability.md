@@ -243,6 +243,26 @@ step. Planning without evidence remains unchanged. Sub-run assignments may still
 coordinator plan step, but promoted findings are independent of it. The saved
 session format is retained; obsolete plan links are discarded on restore.
 
+The Main agent has two separate plan tools. `agent__create_plan` creates a
+plan only when no plan exists; its JSON schema requires `goal` and `steps`,
+with `id`, `description` and `status` for every step. `agent__update_plan`
+patches an existing plan and never creates one implicitly. New steps still
+require all three fields; only existing steps support partial updates by ID.
+Creating a second plan or updating a missing plan is rejected. Planning
+remains optional, and the Planning phase can still install its plan for Main.
+Explicit Flow/SDK tool allowlists or always-visible tool lists that previously
+listed only `agent__update_plan` should also list `agent__create_plan` if
+the model is to create plans. Sub-runs receive neither tool.
+
+Rejected calls do not change the plan. Missing fields are reported in
+the tool's error result: `missing_fields` for top-level properties and
+`step_errors` for affected steps, with their IDs (when valid), indices in
+the submitted step array (zero-based) when applicable, and missing fields. Reports are
+bounded to 16 step errors; `more_step_errors` indicates truncation.
+A completed product step without evidence references is also reported as
+missing `evidence_refs`. Save supporting evidence and wait for acceptance
+before marking the step completed in a separate model response.
+
 The product explicitly registers original user prompts, Knowledge and image
 extraction as C sources, because its multi-phase handoffs are not ordinary
 native user prompts. For S sources the capability itself captures completed

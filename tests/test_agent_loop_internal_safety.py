@@ -13,7 +13,7 @@ from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
-from cli_agent.state.plan import PLAN_TOOL_NAME
+from cli_agent.state.plan import CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME
 from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
 
@@ -83,6 +83,23 @@ async def test_bad_plan_reports_error_without_fake_success_and_keeps_next_answer
 
 
 @pytest.mark.asyncio
+async def test_create_and_update_plan_calls_preserve_batch_order():
+    initial = {"goal": "Read", "steps": [
+        {"id": "read", "description": "Read source", "status": "pending"},
+    ]}
+    patch = {"steps": [{"id": "read", "status": "in_progress"}]}
+    _, agent, messages, _, _ = await run_internal([
+        call(PLAN_TOOL_NAME, patch, "too-early"),
+        call(CREATE_PLAN_TOOL_NAME, initial, "create"),
+        call(PLAN_TOOL_NAME, patch, "update"),
+    ])
+    results = [(m["tool_call_id"], json.loads(m["content"])["status"])
+               for m in messages if m.get("role") == "tool"]
+    assert results == [("too-early", "error"), ("create", "created"), ("update", "updated")]
+    assert agent._evidence_state.plan["steps"][0]["status"] == "in_progress"
+
+
+@pytest.mark.asyncio
 async def test_evidence_update_failure_is_protocol_complete_and_correctable():
     output, agent, messages, events, model = await run_internal([
         call(ADD_EVIDENCE_TOOL_NAME, {
@@ -137,7 +154,7 @@ async def test_mixed_internal_batch_reports_events_for_each_call(monkeypatch):
         return {"status": "partial", "evidence_ids": [], "summary": "No evidence"}
     monkeypatch.setattr(product_phase, "execute_sub_run", fake_subrun)
     output, agent, messages, events, model = await run_internal([
-        call(PLAN_TOOL_NAME, {
+        call(CREATE_PLAN_TOOL_NAME, {
             "goal": "Study readings",
             "steps": [{"id": "read", "description": "Read source", "status": "in_progress"}],
         }, "plan-1"),
@@ -206,7 +223,7 @@ async def test_evidence_validation_cancellation_is_never_masked_or_reported_as_s
     monkeypatch.setattr(runtime, "evidence_capabilities", validating)
     calls = []
     if preceding_result:
-        calls.append(call(PLAN_TOOL_NAME, {
+        calls.append(call(CREATE_PLAN_TOOL_NAME, {
             "goal": "Check evidence",
             "steps": [{"id": "read", "description": "Read source", "status": "in_progress"}],
         }, "plan-first"))

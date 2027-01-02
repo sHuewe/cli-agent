@@ -25,7 +25,7 @@ class Coordinator:
         return [
             {"type": "function", "function": {"name": name}}
             for name in (
-                "agent__start_sub_run", "agent__update_plan",
+                "agent__start_sub_run", "agent__create_plan", "agent__update_plan",
                 "agent__publish_artifact", "server__read",
             )
         ]
@@ -91,6 +91,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
         assert "server__read" in names
         assert "agent__start_sub_run" not in names
         assert "agent__update_plan" not in names
+        assert "agent__create_plan" not in names
         assert "agent__publish_artifact" not in names
         local.register_result("child-call", tool_name="server__read", content="Child calculation input")
         local.add_evidence({

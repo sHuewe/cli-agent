@@ -70,7 +70,7 @@ coordinator and workers independently (exact exposed tool names):
 ```toml
 [agent.main]
 tool_deferring = true
-always_visible_tools = ["agent__start_sub_run", "agent__update_plan"]
+always_visible_tools = ["agent__start_sub_run", "agent__create_plan", "agent__update_plan"]
 
 [agent.sub_run]
 tool_deferring = true

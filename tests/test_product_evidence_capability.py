@@ -122,6 +122,36 @@ async def test_flow_cannot_call_native_evidence_outside_allowlist():
 
 
 @pytest.mark.asyncio
+async def test_flow_update_plan_allowlist_does_not_authorize_creation():
+    state = ProductEvidenceSession()
+
+    class Client:
+        count = 0
+
+        async def chat(self, *, messages, tools):
+            self.count += 1
+            assert {t["function"]["name"] for t in tools} == {"agent__update_plan"}
+            if self.count == 1:
+                return action("forbidden", "agent__create_plan", {
+                    "goal": "Check temperature",
+                    "steps": [{"id": "read", "description": "Read", "status": "pending"}],
+                })
+            assert state.plan is None
+            return {"role": "assistant", "content": "done"}
+
+    owner = SimpleNamespace(_evidence_state=state, model_client=Client(),
+                            _flow_tool_allowlist=frozenset({"agent__update_plan"}), _agui_frontend_tools={})
+    owner._append_tool_error = ConversationMixin._append_tool_error.__get__(owner)
+    owner._discard_rejected_tool_call = ConversationMixin._discard_rejected_tool_call.__get__(owner)
+    from cli_agent.runtime.product_phase import PhaseRunState
+    runner = runtime.create_product_phase(owner, messages=[{"role": "system", "content": "rules"}],
+                                 tools=state.tool_definitions(), routes={}, enabled_server_names=set(),
+                                 max_tool_calls=3, phase="main", knowledge_state=None, state=PhaseRunState())
+    assert await runner.run() == "done"
+    assert state.plan is None
+
+
+@pytest.mark.asyncio
 async def test_host_native_results_capture_once_and_only_after_authorized_return():
     from pydantic_ai.messages import ModelRequest, ToolReturnPart
     from cli_agent.native.evidence import evidence_capabilities

@@ -235,7 +235,7 @@ def test_packaged_ui_catalogs_cover_builtin_toolsets(tmp_path):
     from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
     from cli_agent.runtime.image_extraction import REQUEST_IMAGE_EXTRACTION
     from cli_agent.runtime.planning import REENTRY
-    from cli_agent.state.plan import PLAN_TOOL_NAME
+    from cli_agent.state.plan import PLAN_TOOL_NAMES
     from cli_agent.evidence.capability import EVIDENCE_TOOL_NAMES
     from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
     from cli_agent.state.sub_runs import START_SUB_RUN
@@ -252,7 +252,7 @@ def test_packaged_ui_catalogs_cover_builtin_toolsets(tmp_path):
         *("data__" + name for name in data_tools),
         *("okf__" + name for name in okf_tools),
         *SKILL_TOOL_NAMES, *SANDBOX_TOOL_NAMES,
-        PLAN_TOOL_NAME, *EVIDENCE_TOOL_NAMES,
+        *PLAN_TOOL_NAMES, *EVIDENCE_TOOL_NAMES,
         REENTRY, REQUEST_IMAGE_EXTRACTION, PUBLISH_TOOL_NAME,
         START_SUB_RUN, "vector__knowledge_search", "final_result",
     }

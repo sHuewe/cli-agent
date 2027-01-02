@@ -76,7 +76,7 @@ def test_plan_feedback_is_model_visible():
             if self.calls < 3:
                 return {"role": "assistant", "content": "", "tool_calls": [{
                     "id": f"plan-{self.calls}", "type": "function",
-                    "function": {"name": "agent__update_plan", "arguments":
+                    "function": {"name": "agent__create_plan" if self.calls == 1 else "agent__update_plan", "arguments":
                                  _plan() if self.calls == 1 else {
                                      "steps": [{"id": "s1", "status": "in_progress"}]
                                  }},

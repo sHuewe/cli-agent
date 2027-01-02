@@ -9,6 +9,7 @@ import uuid
 from typing import Any
 
 from cli_agent.state.product_evidence import ProductEvidenceSession
+from cli_agent.state.plan import PLAN_TOOL_NAMES
 from cli_agent.evidence.capability import (
     ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME,
 )
@@ -262,7 +263,7 @@ def _delegated_tools(agent: Any, local: ProductEvidenceSession, child_skills, ch
     tools = [
         tool for tool in agent._model_tools()
         if tool["function"]["name"] not in {
-            START_SUB_RUN, "agent__update_plan", "agent__publish_artifact"
+            START_SUB_RUN, *PLAN_TOOL_NAMES, "agent__publish_artifact"
         } | SKILL_TOOL_NAMES and not is_sandbox_tool_name(tool["function"]["name"])
         and not tool["function"]["name"].startswith("a2a__")
     ]
