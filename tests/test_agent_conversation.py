@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -347,6 +348,8 @@ def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcrip
         "id": "E1", "type": "observation", "statement": "Measured 100 W.",
         "source_refs": ["S1"],
     })
+    # Match the source aliases committed by the native evidence tool.
+    evidence.sync_evidence_sources()
     messages = [
         {"role": "system", "content": "rules"},
         {"role": "assistant", "content": "", "tool_calls": [
@@ -355,6 +358,7 @@ def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcrip
         ]},
         {"role": "tool", "tool_call_id": "call-sub", "content": "raw sensor output"},
     ]
+    original = copy.deepcopy(messages)
     agent._sub_runs = [{
         "id": "sub-1", "task": "Review sensor measurements",
         "status": "completed", "messages": messages, "tools": [],
@@ -363,10 +367,17 @@ def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcrip
 
     snapshot = agent.sub_run_snapshots()[0]
     assert snapshot["status"] == "completed"
-    assert not any(message.get("role") == "tool" for message in snapshot["messages"])
+    calls = [call for message in snapshot["messages"] if message.get("role") == "assistant"
+             for call in message.get("tool_calls", [])]
+    assert calls == original[1]["tool_calls"]
+    returns = [message for message in snapshot["messages"] if message.get("role") == "tool"]
+    assert [message["tool_call_id"] for message in returns] == ["call-sub"]
+    assert json.loads(returns[0]["content"]) == {
+        "source_ref": "S1", "status": "success", "compacted": True,
+        "evidence_refs": ["E1"], "retrievable": True,
+    }
     assert "Measured 100 W." in snapshot["messages"][-1]["content"]
-    assert messages[-1]["content"] == "raw sensor output"
-    assert len(messages) == 3
+    assert messages == original
 
 
 def test_live_main_snapshot_uses_coordinator_evidence_during_sub_run() -> None:
