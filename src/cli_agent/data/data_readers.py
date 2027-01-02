@@ -518,9 +518,15 @@ class DataReadMixin:
         # An explicit pointer (including the empty pointer for the root) is
         # authoritative. Never substitute another table for an invalid pointer.
         if records_path is not None:
-            return cls._normalize_selected_json_records(
-                raw, cls._resolve_json_pointer(raw, records_path), records_path,
-            )
+            try:
+                return cls._normalize_selected_json_records(
+                    raw, cls._resolve_json_pointer(raw, records_path), records_path,
+                )
+            except DataOperationError as exc:
+                candidates, complete = cls._discover_json_record_sets(raw, max_candidates=8)
+                raise DataOperationError(
+                    f"{exc} {cls._record_path_hint(candidates, complete)}"
+                ) from exc
 
         root_error = None
         if isinstance(raw, list):
@@ -531,14 +537,16 @@ class DataReadMixin:
             except DataOperationError as exc:
                 root_error = exc
 
-        candidates, complete = cls._discover_json_record_sets(raw, max_candidates=2)
+        candidates, complete = cls._discover_json_record_sets(raw, max_candidates=8)
         if len(candidates) > 1:
             raise DataOperationError(
-                "Multiple JSON record arrays found; specify records_path (use inspect_json(path) to discover it)."
+                "Multiple JSON record arrays found; specify records_path. "
+                + cls._record_path_hint(candidates, complete)
             )
         if not complete:
             raise DataOperationError(
-                "JSON record discovery is incomplete; specify records_path (use inspect_json(path) to discover it)."
+                "JSON record discovery is incomplete; specify records_path. "
+                + cls._record_path_hint(candidates, complete)
             )
         if not candidates:
             if root_error is not None:
@@ -548,6 +556,26 @@ class DataReadMixin:
             )
         pointer = candidates[0]["records_path"]
         return cls._normalize_selected_json_records(raw, cls._resolve_json_pointer(raw, pointer), pointer)
+
+    @staticmethod
+    def _record_path_hint(candidates: list[dict[str, Any]], complete: bool) -> str:
+        """Bound error hints to JSON-escaped pointers, never row contents."""
+        pointers = []
+        for candidate in candidates:
+            encoded = json.dumps(candidate["records_path"], ensure_ascii=True)
+            if len(encoded) <= 256:
+                pointers.append(encoded)
+            else:
+                complete = False  # Never suggest a truncated (invalid) pointer.
+        if len(pointers) == 1 and complete:
+            return (
+                f"Available records_path candidates: [{pointers[0]}]. "
+                "Retry with this pointer or omit records_path for automatic selection."
+            )
+        hint = "Available records_path candidates: [" + ", ".join(pointers) + "]."
+        if not complete:
+            hint += " Candidate list is incomplete."
+        return hint + " Use inspect_json(path) to discover record arrays if needed."
 
     @classmethod
     def _normalize_selected_json_records(

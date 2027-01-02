@@ -17,7 +17,7 @@ from cli_agent.native.builtin_toolsets import DataFunctionToolset, RAW_RESULT_ME
 from cli_agent.security.mcp_path_policy import read_path_policy
 from cli_agent.settings.config import AppConfig, McpServerConfig, default_config_file, load_config
 from cli_agent.data.data_operations import DataOperationError, DataOperations, MAX_DATA_ROWS, MAX_SAMPLE_ROWS
-from cli_agent.data.dataframe_types import DataFrameInput, DataFrameSource, DerivedColumn, ResampleAggregation
+from cli_agent.data.dataframe_types import DataFrameInput, DataFrameSource, DerivedColumn, RecordsPath, ResampleAggregation
 from cli_agent.platform.logging_setup import configure_logging
 from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceError
 
@@ -108,27 +108,26 @@ def _server_instructions(access: str) -> str:
 
 Use calculate for arithmetic. No normal tabular tool accepts inline data.
 Use export_data(path, format) ONLY to deliver a finished dataset outside the
-agent, e.g. a downloadable CSV/JSON/Markdown file. It is an output-only step:
-exported rows are not returned to the LLM. NEVER use it for analysis,
+agent. Exported rows are not returned to the LLM. NEVER use it for analysis,
 inspection, validation, summarization, transformations, context reduction or
-intermediate processing. For further analysis, reuse normal Data-tool
-artifacts via workspace_path and records_path. To deliver a dataset, finish
-analysis first, then export and publish the export's workspace_path with
-agent__publish_artifact.
+intermediate processing. Reuse Data-tool artifacts via workspace_path and records_path.
+Finish analysis, then export and publish its workspace_path with agent__publish_artifact.
 For new Markdown, JSON, CSV, TSV, JSONL or NDJSON text, call
 wrap_data(content) once. For existing authorized files, pass their path directly.
-The first wrap_data result supplies verified workspace_path and records_path
-('/rows' for one table, '/tables/N/rows' for multiple tables).
-Always propagate both. If records_path is omitted, only a unique JSON table is
-inferred; inspect_json(path) can discover it otherwise. For multi-table Markdown use table_index. Do not copy
-or reserialize data between calls; await the input artifact before chaining.
+Pass the returned workspace_path as path. Omit records_path for a unique JSON
+table; otherwise specify the exact pointer for that file. Never mix paths and
+pointers from different artifacts. Invalid explicit pointers fail. On ambiguity,
+use inspect_json(path). For multi-table Markdown use table_index.
+Do not copy or reserialize rows between calls.
 
 Tables contain all rows in structuredContent; the LLM sees bounded column
 statistics and full sample rows, never all rows in metadata. Results are
 session-scoped workspace_path artifacts, not durable user-named files.
 For long series, concat_data blocks, resample_data, then derive_columns or
-describe_data. Sort/filter with select_data, then page with preview_data;
-group via aggregate_data.
+describe_data. Sort/filter with select_data, then page with preview_data if needed;
+group via aggregate_data. Avoid no-op copies and redundant previews.
+Use the original time series for integrate_data and analyze_intervals;
+do not filter out nonqualifying samples before these operations.
 Reuse artifacts even for narrower ranges; refetch only if insufficient.
 Skip inspect_json when records_path is known.
 Filters use objects with column, op, and value (except for null checks).
@@ -218,7 +217,7 @@ def create_data_toolset(
     def export_data(
         path: str,
         format: Literal["csv", "json", "markdown"],
-        records_path: str | None = None,
+        records_path: RecordsPath = None,
         table_index: int = 0,
     ) -> CallToolResult:
         """Prepare a final workspace dataset for delivery outside the agent.
@@ -277,8 +276,9 @@ def create_data_toolset(
     def inspect_json(path: str) -> str:
         """Discover JSON record arrays in an existing workspace file.
 
-        Use only when records_path is unknown. This tool returns pointers and
-        columns, not data rows; it does not ingest raw JSON content.
+        Use when table selection is ambiguous or a records_path cannot be
+        resolved. A unique JSON table can be read directly without inspection.
+        Returns pointers and columns, not data rows or raw JSON content.
         """
         return operations.inspect_json(path)
 
@@ -287,13 +287,14 @@ def create_data_toolset(
         path: str,
         table_index: int = 0,
         distinct_values_limit: int = 20,
-        records_path: str | None = None,
+        records_path: RecordsPath = None,
     ) -> str:
         """Inspect schema and complete low-cardinality domains of a file.
 
-        Never returns dataset rows. Reuse known records_path for JSON,
-        or table_index for an existing Markdown document. Use select_data
-        only when actual rows are needed.
+        Never returns dataset rows. Omit records_path for a unique JSON table;
+        otherwise use the exact pointer for this file. For Markdown, use
+        table_index. Skip when metadata already supplies the schema; use
+        select_data only for actual transformations.
         """
         return operations.inspect_schema(
             path, table_index=table_index,
@@ -307,13 +308,14 @@ def create_data_toolset(
         table_index: int = 0,
         sample_rows: Annotated[int, Field(ge=1, le=MAX_SAMPLE_ROWS)] = 5,
         offset: Annotated[int, Field(ge=0, le=MAX_DATA_ROWS)] = 0,
-        records_path: str | None = None,
+        records_path: RecordsPath = None,
     ) -> str:
         """Preview up to 50 complete records from a workspace file.
 
-        Sort/filter with select_data first, then page its artifact using offset
-        (0-based) and next_offset from this result. Prefer inspect_schema for
-        schema discovery. Propagate the known records_path.
+        If sorting/filtering is needed, use select_data first. Page its artifact
+        using offset (0-based) and next_offset. Prefer inspect_schema for schema
+        discovery. Skip previews if metadata suffices; omit records_path for
+        a unique JSON table.
         """
         return operations.inspect_data(
             path, table_index=table_index,
@@ -328,13 +330,18 @@ def create_data_toolset(
         filters: list[DataFilter] | None = None,
         sort_by: list[str] | None = None,
         descending: bool = False,
-        records_path: str | None = None,
+        records_path: RecordsPath = None,
     ) -> CallToolResult:
-        """Select, filter and sort one workspace dataset without dropping rows.
+        """Select columns, filter rows or sort a workspace dataset.
 
-        Use a prior workspace_path plus its records_path (usually '/rows').
-        Filters are declarative column/op/value objects and combined with AND.
-        The complete result becomes a new structured session artifact.
+        Use the source workspace_path as path; omit records_path for a unique
+        JSON table. Otherwise use that artifact's exact pointer (not always
+        '/rows'). Filters are column/op/value objects combined with AND.
+        Avoid a no-op copy: pass the original artifact directly to analysis
+        tools when no selection, filtering or sorting is needed.
+        Do not remove samples by value before time-series integration or
+        interval analysis. All matching rows are stored in the new artifact;
+        the model receives metadata and a bounded preview, not all rows.
         """
         result_columns, result_rows = operations._select_records(
             path, table_index=table_index, columns=columns,
@@ -353,7 +360,7 @@ def create_data_toolset(
         table_index: int = 0,
         filters: list[DataFilter] | None = None,
         limit: int = 50,
-        records_path: str | None = None,
+        records_path: RecordsPath = None,
     ) -> CallToolResult:
         """Count distinct values in one file column (maximum 200 results).
 
@@ -385,7 +392,7 @@ def create_data_toolset(
         filters: list[DataFilter] | None = None,
         sort_by: list[str] | None = None,
         descending: bool = False,
-        records_path: str | None = None,
+        records_path: RecordsPath = None,
     ) -> CallToolResult:
         """Group or aggregate rows from an existing workspace dataset.
 
@@ -404,9 +411,9 @@ def create_data_toolset(
         nunique counts distinct non-null values. sum, mean, median and std
         require numeric (non-boolean) column values. Without group_by, all
         filtered rows form one group. Filters use column/op/value and AND logic.
-        Preserve the source records_path, including for generated tables.
-        The full result is a structured session artifact; pass its
-        workspace_path and records_path for subsequent data operations.
+        Omit records_path for a unique JSON table; otherwise use the source's
+        exact pointer. The full result is a structured session artifact;
+        use its returned workspace_path for subsequent data operations.
         """
         result_columns, result_rows = operations._aggregate_records(
             path, data=None, data_format=None, table_index=table_index, aggregations=_serialize_aggregations(aggregations),
@@ -436,12 +443,12 @@ def create_data_toolset(
                 """Join 2-8 timestamped workspace datasets by their actual timestamps.
 
                 Each source declares path, alias, time_column, value_column, and
-                its known records_path (JSON Pointer such as '/rows'). Default
+                an optional records_path (omit for a unique JSON table). Default
                 exact matches timestamps without interpolation. For GoodWe vs.
                 Shelly-style unequal sample rates, explicitly choose nearest,
                 backward or forward, use how='left', and provide a maximum
                 tolerance_seconds. Outputs are session-scoped data artifacts:
-                reuse the returned workspace_path and records_path='/rows'.
+                reuse the returned workspace_path directly.
                 """
                 return frames.join_data(
                     sources, direction=direction, how=how,
@@ -452,7 +459,7 @@ def create_data_toolset(
             def derive_columns(
                 path: str,
                 operations: list[DerivedColumn],
-                records_path: str | None = None,
+                records_path: RecordsPath = None,
             ) -> CallToolResult:
                 """Compute new DataFrame columns without running arbitrary code.
 
@@ -462,7 +469,7 @@ def create_data_toolset(
                 order. Only diff_per_time uses time_column (default timestamp),
                 time_unit and required max_gap_seconds. Unsorted times fail;
                 duplicates, null values and long gaps yield null rates.
-                Pass source records_path; chain via workspace_path and '/rows'.
+                Omit records_path for a unique JSON table; chain via workspace_path.
                 """
                 return frames.derive_columns(
                     path, operations, records_path=records_path,
@@ -486,10 +493,7 @@ def create_data_toolset(
                     str | None,
                     Field(description="Name of the ISO datetime input column; omit only if it can be inferred unambiguously."),
                 ] = None,
-                records_path: Annotated[
-                    str | None,
-                    Field(description="JSON Pointer to input rows, e.g. '/points' or '/rows'; propagate it from the source artifact."),
-                ] = None,
+                records_path: RecordsPath = None,
             ) -> CallToolResult:
                 """Resample time series into fixed-width [start, end) buckets.
 
@@ -519,8 +523,8 @@ def create_data_toolset(
                 (and not daylight-saving-aware local day lengths). UTC labels
                 are returned. Summing sampled power (W) does NOT yield
                 energy (Wh); use integrate_data for time-weighted integration.
-                Propagate source records_path. Results are session artifacts;
-                chain via workspace_path and records_path="/rows".
+                Omit records_path for a unique JSON table. Results are session
+                artifacts; chain via workspace_path.
                 """
                 return frames.resample_data(
                     path, frequency, aggregations,
@@ -532,14 +536,15 @@ def create_data_toolset(
                 path: str,
                 columns: list[str] | None = None,
                 time_column: str | None = None,
-                records_path: str | None = None,
+                records_path: RecordsPath = None,
             ) -> str:
                 """Return compact numeric statistics without forwarding rows.
 
                 Includes count, missing values, min/max, mean, median, sample
                 std, quartiles, first/last valid values and optionally the
                 timestamps of extrema. Numeric columns are auto-selected by
-                default. Pass a known records_path; output is bounded to 5 KB.
+                default. Skip if existing metadata already answers the question.
+                Omit records_path for a unique JSON table; output is bounded to 5 KB.
                 """
                 return frames.describe_data(
                     path, columns=columns, time_column=time_column,
@@ -554,10 +559,14 @@ def create_data_toolset(
                 condition: Literal["lt", "lte", "gt", "gte", "eq", "ne"],
                 threshold: float,
                 max_gap_seconds: float,
-                records_path: str | None = None,
+                records_path: RecordsPath = None,
             ) -> CallToolResult:
                 """Find consecutive measurement intervals meeting a threshold.
 
+                Use the original time series directly, without filtering out
+                nonqualifying samples; filtering can merge separate intervals
+                and alter their durations. E.g. condition="gt", threshold=0
+                finds contiguous positive-value intervals.
                 The earlier sample holds until the next timestamp. No
                 extrapolation follows the final sample. Segments with null
                 endpoints or gaps longer than max_gap_seconds are excluded.
@@ -567,7 +576,13 @@ def create_data_toolset(
                 time-weighted mean and integral (input-value-units * seconds).
                 Statistics use only qualifying left samples and their valid
                 segment durations, without the exclusive right endpoint.
-                No measurement-specific interpretation or unit conversion.
+                Rank the resulting intervals with select_data on its returned
+                workspace_path, descending=true: sort_by=["integral_value_seconds"]
+                for largest integral, ["max_value"] for peak or ["duration_seconds"]
+                for longest. Preview only if needed. For W, divide the integral
+                in W*s by 3,600,000 for kWh. Choose max_gap_seconds for the
+                expected sample cadence; check covered_seconds and skipped_gaps.
+                No measurement-specific interpretation or automatic unit conversion.
                 """
                 return frames.analyze_intervals(
                     path, time_column=time_column, value_column=value_column,
@@ -583,15 +598,24 @@ def create_data_toolset(
                 max_gap_seconds: float,
                 method: Literal["trapezoid", "previous"] = "trapezoid",
                 time_unit: Literal["seconds", "hours"] = "hours",
-                records_path: str | None = None,
+                records_path: RecordsPath = None,
             ) -> str:
                 """Integrate irregular measurements with an explicit gap limit.
 
+                For a signed net integral (e.g. net energy), use the full time
+                series for the requested period, including positive, negative
+                and zero values.
+                Do not filter by value first: that removes contributions and
+                can bridge nonconsecutive samples. Summing sampled power is
+                not integration.
                 trapezoid averages consecutive values; previous uses the
                 earlier value throughout its interval. Null endpoints and
-                excessive gaps are excluded. No final-sample extrapolation.
-                The result is input-value-units times seconds or hours:
-                e.g. W * h gives Wh, NOT kWh. Returns compact JSON.
+                excessive gaps are excluded; no extrapolation beyond samples.
+                Choose max_gap_seconds for the expected sampling cadence;
+                check covered_seconds and skipped gap/null intervals.
+                Returns compact JSON with integral in input-value-units times
+                seconds or hours. For W, divide Wh by 1000 or W*s by 3,600,000
+                to obtain kWh. Omit records_path for a unique JSON table.
                 """
                 return frames.integrate_data(
                     path, time_column=time_column, value_column=value_column,
@@ -611,8 +635,8 @@ def create_data_toolset(
                 Column order may differ. Rows keep source order and duplicates
                 by default. Optionally sort by columns or explicitly
                 deduplicate on unique_by, keeping the first or last row.
-                Each source uses its known records_path; chain the result via
-                workspace_path and records_path='/rows'.
+                Each source may omit records_path for a unique JSON table;
+                chain the result via workspace_path.
                 """
                 return frames.concat_data(
                     sources, sort_by=sort_by, unique_by=unique_by, keep=keep,

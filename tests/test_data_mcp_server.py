@@ -758,6 +758,49 @@ def test_main_converts_workspace_initialization_error_to_system_exit(
         data_mcp_server.main()
 
 
+async def test_time_series_tools_retry_wrong_pointer_and_document_correct_usage(tmp_path):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    workspace = Workspace.from_directory(
+        tmp_path, McpServerConfig(name="data", built_in=True),
+    )
+    server = data_mcp_server.create_server(DataOperations(workspace), access="read")
+    manager = server._tool_manager
+    (tmp_path / "history.json").write_text(json.dumps({"points": [
+        {"time": "2026-12-30T12:00:00Z", "value": 1000},
+        {"time": "2026-12-30T13:00:00Z", "value": -500},
+        {"time": "2026-12-30T14:00:00Z", "value": 2000},
+        {"time": "2026-12-30T15:00:00Z", "value": 0},
+    ]}), encoding="utf-8")
+
+    for name in ("select_data", "preview_data", "integrate_data", "analyze_intervals",
+                 "inspect_schema", "resample_data", "describe_data"):
+        schema = manager.get_tool(name).parameters
+        assert "records_path" not in schema.get("required", [])
+        pointer = schema["properties"]["records_path"]
+        assert pointer["default"] is None
+        assert "Omit for a unique JSON table" in pointer["description"]
+    assert "Avoid a no-op copy" in manager.get_tool("select_data").description
+    assert "positive, negative" in manager.get_tool("integrate_data").description
+    assert "without filtering" in manager.get_tool("analyze_intervals").description
+    assert "integral_value_seconds" in manager.get_tool("analyze_intervals").description
+
+    arguments = {"path": "history.json", "time_column": "time",
+                 "value_column": "value", "max_gap_seconds": 3600}
+    with pytest.raises(ToolError, match="Available records_path candidates") as wrong:
+        await manager.call_tool("integrate_data", {**arguments, "records_path": "/rows"}, convert_result=True)
+    assert '"/points"' in str(wrong.value)
+
+    result = await manager.call_tool("integrate_data", {**arguments, "method": "previous"}, convert_result=True)
+    assert json.loads(result[0][0].text)["integral"] == 2500
+    intervals = await manager.call_tool(
+        "analyze_intervals", {**arguments, "condition": "gt", "threshold": 0}, convert_result=True,
+    )
+    rows = intervals.structuredContent["rows"]
+    assert len(rows) == 2  # Negative sample separates the positive intervals.
+    assert [row["integral_value_seconds"] for row in rows] == [3_600_000, 7_200_000]
+
+
 def test_derived_schema_documents_diff_and_resample_inference(tmp_path):
     workspace = Workspace.from_directory(
         tmp_path, McpServerConfig(name="data", built_in=True),
