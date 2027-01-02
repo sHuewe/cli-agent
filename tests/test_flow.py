@@ -17,7 +17,7 @@ def _write_config(path: Path) -> None:
         "[model]\n"
         'provider = "ollama"\n'
         'model = "test"\n'
-        'base_url = "http://localhost:11434"\n',
+        'base_url = "http://localhost:11434/v1"\n',
         encoding="utf-8",
     )
 
@@ -1837,7 +1837,7 @@ response_format = "json"
     assert calls[0].response_format == "json"
 
 
-def test_flow_assigns_dump_prefix_per_step_and_foreach_iteration(
+def test_flow_assigns_trace_step_per_step_and_foreach_iteration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1887,14 +1887,14 @@ name = "${item.name}"
     definition = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
-    assert [call.dump_file_prefix for call in calls] == [
+    assert [call.trace_step for call in calls] == [
         "extract",
         "process.foreach-1",
         "process.foreach-2",
     ]
 
 
-def test_flow_dump_prefixes_cannot_collide_with_step_ids(
+def test_flow_trace_steps_cannot_collide_with_step_ids(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1940,15 +1940,15 @@ foreach = "steps.discover.output.items"
     definition = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
-    assert [call.dump_file_prefix for call in calls] == [
+    assert [call.trace_step for call in calls] == [
         "process_1",
         "discover",
         "process.foreach-1",
     ]
-    assert len({call.dump_file_prefix for call in calls}) == 3
+    assert len({call.trace_step for call in calls}) == 3
 
 
-def test_flow_accepts_long_step_id_without_oversized_dump_filename(
+def test_flow_accepts_long_trace_step_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1977,7 +1977,7 @@ prompt_file = "prompt.md"
     definition = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
-    prefix = calls[0].dump_file_prefix
+    prefix = calls[0].trace_step
     assert prefix == long_id
 
     agent = flow_module.ExecutionDependencies().agent_type
@@ -2022,7 +2022,7 @@ prompt_file = "prompt.md"
     definition = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
-    prefixes = [call.dump_file_prefix for call in calls]
+    prefixes = [call.trace_step for call in calls]
     assert prefixes[0].startswith("Build.case-")
     assert prefixes[1].startswith("build.case-")
     assert prefixes[0].casefold() != prefixes[1].casefold()
@@ -2066,7 +2066,7 @@ prompt_file = "prompt.md"
     definition = load_flow(tmp_path / "flow.toml", workspace=tmp_path)
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
-    assert [call.dump_file_prefix for call in calls] == ["Build", "build"]
+    assert [call.trace_step for call in calls] == ["Build", "build"]
 
 
 def test_flow_data_paths_are_relative_to_workspace_not_flow_file(
@@ -2462,7 +2462,7 @@ iteration = "${iteration.id}"
         "card-2.json",
         "Card-3.json",
     ]
-    assert [call.dump_file_prefix for call in calls] == [
+    assert [call.trace_step for call in calls] == [
         "cards.card-2",
         "cards.Card-3",
     ]
@@ -2902,7 +2902,7 @@ iteration = "${iteration.id}"
 
     assert [call.prompt for call in calls] == ["process card-3"]
     assert calls[0].output == (tmp_path / "status" / "card-3.json").resolve()
-    assert calls[0].dump_file_prefix == "process.card-3"
+    assert calls[0].trace_step == "process.card-3"
 
 
 def test_foreach_preflight_does_not_retain_all_checkpoint_contents(
@@ -3298,7 +3298,7 @@ id = "${iteration.id}"
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
     assert [call.prompt for call in calls] == ["discover", "process -card"]
-    assert calls[1].dump_file_prefix == "process.-card"
+    assert calls[1].trace_step == "process.-card"
 
 
 def test_overwrite_step_does_not_inherit_previous_steps_checkpoint_snapshot(
@@ -4267,7 +4267,7 @@ directory = "${conversation.item}"
         ),
         ("concept=logging dir=application",),
     ]
-    assert [call.dump_file_prefix for call in conversations] == [
+    assert [call.trace_step for call in conversations] == [
         "process.auth",
         "process.logging",
     ]
@@ -6481,7 +6481,7 @@ results = "${steps.score.output}"
 
 
 
-def test_subflow_dump_prefix_disambiguates_case_colliding_parent_ids(
+def test_subflow_trace_step_disambiguates_case_colliding_parent_ids(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6529,7 +6529,7 @@ flow = "child.toml"
     definition = load_flow(tmp_path / "parent.toml", workspace=tmp_path)
     asyncio.run(run_flow(definition, workspace=tmp_path))
 
-    prefixes = [call.dump_file_prefix for call in calls]
+    prefixes = [call.trace_step for call in calls]
     assert prefixes[0].startswith("Build.case-")
     assert prefixes[1].startswith("build.case-")
     assert prefixes[0].endswith(".once.work")

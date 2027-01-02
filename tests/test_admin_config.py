@@ -458,7 +458,7 @@ def test_invalid_admin_telemetry_fails_closed(tmp_path, body):
     ('[[web.providers]]\ntype = "confluence"\nbase_url = "https:///wiki"\ntoken_env = "PAT"', "hostname"),
     ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://user:pw@localhost/wiki"\ntoken_env = "PAT"', "Credentials"),
     ('[[web.providers]]\ntype = "confluence"\nbase_url = "https://localhost/wiki?q=x"\ntoken_env = "PAT"', "query or fragment"),
-    ('[[model.credentials]]\nprovider = "ollama"\nhost = "localhost"', "openai"),
+    ('[[model.credentials]]\nprovider = "unsupported"\nhost = "localhost"', "openai"),
     ('[[model.credentials]]\nprovider = "openai"\nhost = "https://localhost"', "Hostname"),
     ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://user:pw@localhost/mcp"', "Credentials"),
     ('[[mcp.trusted_servers]]\nname = "invalid"\ntransport = "streamable_http"\nurl = "https://localhost/mcp#fragment"', "fragment"),
@@ -468,3 +468,97 @@ def test_malformed_admin_policy_fails_closed(tmp_path, body, message):
     path.write_text(body, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         load_admin_config(path)
+
+
+def test_trusted_stdio_requires_native_path_syntax(tmp_path):
+    import os
+    import sys
+
+    path = tmp_path / "admin.toml"
+    foreign = "C:/Program Files/Company/tool.exe" if os.name == "posix" else "/usr/bin/tool"
+    for command in (foreign, str(tmp_path / "{workspace_directory}" / "tool")):
+        path.write_text(
+            '[[mcp.trusted_servers]]\nname = "tool"\ntransport = "stdio"\n'
+            f'command = {json.dumps(command)}\n', encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="native absolute"):
+            load_admin_config(path)
+    path.write_text(
+        '[[mcp.trusted_servers]]\nname = "tool"\ntransport = "stdio"\n'
+        f'command = {json.dumps(sys.executable)}\n', encoding="utf-8",
+    )
+    assert load_admin_config(path).mcp.trusted_servers[0].command == sys.executable
+
+
+@pytest.mark.parametrize(("transport", "fields", "invalid"), [
+    ("stdio", 'command = "{python}"', 'required_workspace_acess = "write"'),
+    ("stdio", 'command = "{python}"', 'trust_instruction = true'),
+    ("stdio", 'command = "{python}"', 'headers = {}'),
+    ("streamable_http", 'url = "https://mcp.internal/mcp"', 'trust_instruction = true'),
+    ("streamable_http", 'url = "https://mcp.internal/mcp"', 'args = []'),
+])
+def test_trusted_mcp_profile_rejects_unknown_or_other_transport_fields(
+    tmp_path, transport, fields, invalid,
+):
+    path = tmp_path / "admin.toml"
+    path.write_text(
+        f'[[mcp.trusted_servers]]\nname = "tool"\ntransport = "{transport}"\n'
+        f'{fields}\n{invalid}\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown fields"):
+        load_admin_config(path)
+
+
+def test_pinned_approval_rejects_unknown_fields(tmp_path):
+    path = tmp_path / "admin.toml"
+    path.write_text(
+        f'[[mcp.trusted_servers]]\nname = "tool"\ntransport = "stdio"\n'
+        'command = "{python}"\n[[mcp.trusted_servers.auto_approve_tools]]\n'
+        f'name = "search"\ncontract_sha256 = "{VALID_CONTRACT}"\n'
+        'scope = "read"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown fields: scope"):
+        load_admin_config(path)
+
+
+def test_loaded_stdio_profile_minimum_access_is_enforced(tmp_path):
+    from cli_agent.platform.execution import apply_named_mcp_overrides
+    from cli_agent.settings.config import AppConfig
+
+    path = tmp_path / "admin.toml"
+    path.write_text(
+        '[[mcp.trusted_servers]]\nname = "tool"\ntransport = "stdio"\n'
+        'command = "{python}"\nrequired_workspace_access = "read"\n',
+        encoding="utf-8",
+    )
+    admin = load_admin_config(path)
+    with pytest.raises(PermissionError, match="requires workspace access"):
+        apply_named_mcp_overrides(AppConfig(), admin_config=admin,
+                                  server_names=("tool",), workspace_access="none")
+    selected = apply_named_mcp_overrides(AppConfig(), admin_config=admin,
+                                         server_names=("tool",), workspace_access="read")
+    assert selected.mcp_servers[0].name == "tool"
+
+
+@pytest.mark.parametrize(("body", "unknown"), [
+    ("[security_audti]\nenabled = true", "security_audti"),
+    ("[network]\nmodel_allowed_host = []", "model_allowed_host"),
+    ("[model]\ncredential = []", "credential"),
+    ("[web]\nprovider = []", "provider"),
+    ("[mcp]\ntrusted_server = []", "trusted_server"),
+    ('[[model.credentials]]\nprovider = "openai"\nhost = "localhost"\nallowed_api_key_env = []', "allowed_api_key_env"),
+    ('[network]\nweb_allowed_hosts = ["localhost"]\n[[web.providers]]\ntype = "confluence"\nbase_url = "https://localhost"\ntoken_env = "PAT"\ntoken_en = "OTHER"', "token_en"),
+])
+def test_unknown_admin_keys_fail_closed(tmp_path, body, unknown):
+    path = tmp_path / "admin.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match=f"unknown fields: {unknown}"):
+        load_admin_config(path)
+
+
+def test_empty_admin_policy_retains_defaults(tmp_path):
+    path = tmp_path / "admin.toml"
+    path.write_text("", encoding="utf-8")
+    assert load_admin_config(path) == load_admin_config(tmp_path / "missing.toml")

@@ -49,32 +49,44 @@ def _safe_script_path(workspace: Path, value: str) -> Path:
     return result
 
 
-def _interpreter_path(workspace: Path, raw: str | None) -> tuple[Path, Path | None]:
-    """Return executable and its lexical workspace path for protection.
+def _interpreter_path(
+    workspace: Path, raw: str | None, *, flow_root: Path | None = None,
+) -> tuple[Path, Path, Path | None]:
+    """Return resolved target, lexical launch path and workspace protection.
 
-    Linux venv executables are normally symlinks to a system Python. Unlike
-    script sources, interpreter symlinks are accepted but their lexical paths
-    and resolved targets are checked on each execution.
+    Relative overrides belong to the same trusted root as the script. A
+    separate Flow Root must not select an interpreter from the data workspace.
+    Linux venv executables may be symlinks to system Python: retain the launch
+    spelling to preserve the venv and check their resolved identities too.
     """
+    explicit = raw is not None
     if raw is None:
         raw = sys.executable
     if not isinstance(raw, str) or not raw.strip() or "${" in raw:
         raise ValueError("python_script.interpreter must be a static path.")
     path = Path(raw)
     win = PureWindowsPath(raw)
-    if ".." in path.parts or ".." in win.parts or (win.drive and not path.is_absolute() and os.name != "nt"):
+    if ".." in path.parts or ".." in win.parts or (win.anchor and not path.is_absolute()):
         raise ValueError("python_script.interpreter contains an unsafe path.")
-    lexical = path if path.is_absolute() else workspace / path
+    root = flow_root or workspace
+    lexical = path if path.is_absolute() else root / path
+    separate_root = explicit and flow_root is not None and flow_root != workspace
+    if separate_root:
+        if lexical.is_relative_to(workspace):
+            raise ValueError("External Flow interpreter must not be inside the data workspace.")
+        # Check each existing ancestor, not just the executable target: a venv
+        # reached through a workspace directory can launch system Python while
+        # loading workspace-controlled pyvenv.cfg and site-packages.
+        for entry in (*reversed(lexical.parents), lexical):
+            if entry.resolve(strict=True).is_relative_to(workspace):
+                raise ValueError("External Flow interpreter must not traverse the data workspace.")
     executable = lexical.resolve(strict=True)
     if not executable.is_file():
         raise ValueError("python_script.interpreter must reference a file.")
     # The literal path is retained for symlink-change detection. Do not
     # resolve a workspace symlink and silently forget the writable entry.
-    try:
-        lexical.relative_to(workspace)
-    except ValueError:
-        return executable, None
-    return executable, lexical
+    protection = lexical if lexical.is_relative_to(workspace) else None
+    return executable, lexical, protection
 
 
 def _digest(path: Path, *, limit: int | None = None) -> str:
@@ -93,12 +105,8 @@ def _digest(path: Path, *, limit: int | None = None) -> str:
 
 def prepare_script_config(workspace: Path, config: dict[str, Any], *, flow_root: Path | None = None) -> dict[str, Any]:
     script = _safe_script_path(flow_root or workspace, config["path"])
-    interpreter, lexical = _interpreter_path(workspace, config.get("interpreter"))
+    interpreter, launch, lexical = _interpreter_path(workspace, config.get("interpreter"), flow_root=flow_root)
     interpreter_hash = _digest(interpreter)
-    raw_executable = config.get("interpreter") or sys.executable
-    launch = Path(raw_executable)
-    if not launch.is_absolute():
-        launch = workspace / launch
     bootstrap = Path(__file__).with_name("flow_python_windows_bootstrap.py").resolve(strict=True)
     return {
         **config,
@@ -119,18 +127,15 @@ def verify_script_config(workspace: Path, config: dict[str, Any]) -> tuple[Path,
     if (str(bootstrap) != config["_bootstrap"]
             or _digest(bootstrap, limit=MAX_SCRIPT_BYTES) != config["_bootstrap_sha256"]):
         raise ValueError("Python subprocess bootstrap changed after Flow startup.")
-    script = _safe_script_path(Path(config["_script_root"]) if config.get("_script_root") else workspace, config["path"])
+    flow_root = Path(config["_script_root"]) if config.get("_script_root") else None
+    script = _safe_script_path(flow_root or workspace, config["path"])
     if str(script) != config["_script"] or _digest(script, limit=MAX_SCRIPT_BYTES) != config["_script_sha256"]:
         raise ValueError("Python script changed after Flow startup.")
-    interpreter, lexical = _interpreter_path(workspace, config.get("interpreter"))
+    interpreter, launch, lexical = _interpreter_path(workspace, config.get("interpreter"), flow_root=flow_root)
     if (str(interpreter) != config["_interpreter"]
             or _digest(interpreter) != config["_interpreter_sha256"]
             or (str(lexical) if lexical else None) != config["_interpreter_lexical"]):
         raise ValueError("Python interpreter changed after Flow startup.")
-    raw_executable = config.get("interpreter") or sys.executable
-    launch = Path(raw_executable)
-    if not launch.is_absolute():
-        launch = workspace / launch
     if str(launch) != config["_interpreter_launch"]:
         raise ValueError("Python interpreter selection changed after Flow startup.")
     # Use the lexical entry point for execution: venv/bin/python is commonly a

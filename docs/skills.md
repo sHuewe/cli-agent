@@ -1,11 +1,22 @@
 # Agent Skills
 
+[Documentation](README.md) · [Project home](../README.md)
+
+Skills provide reusable instructions, resources and optional script bindings. Installation and execution are distinct from activation.
+
+- [Sandbox and execution matrix](security/sandbox.md)
+- [User configuration](configuration/user.md#skills)
+- [Project configuration](configuration/project.md#skills)
+- [Admin sandbox policy](configuration/admin.md#sandbox)
+
+Optional Agent Skills provide procedural guidance independently of MCP tools. Activate configured skills with `--skill NAME` or let the agent choose them. The separately administrator-authorized [sandbox](security/sandbox.md) (offline by default, with optional admin-only network grants for installed skill scripts) can execute installed scripts and LLM-generated code in approved runtimes with configured language interpreters. Generated code is restricted to offline runtimes. Installed-script execution tools are scoped per skill; optional typed bindings simplify script calls. Network-enabled script calls require exact-name approval (interactive/session, CLI or Flow preapproval, or SDK callback); offline calls do not. Active skills can be delegated explicitly to sub-runs. User and project configuration can supply named values and text context files, loaded on activation. Docker is optional; skills remain read-only by default. See the sections below and the [sandbox execution matrix](security/sandbox.md#tool-availability-and-approval) for setup, language selection and tool availability.
+
 The CLI supports a subset of the [Agent Skills specification](https://agentskills.io/specification).
 Skills are separate from workspace MCP tools and do not grant any additional
 workspace permissions. By default skills are read-only: activation exposes
 instructions and permits reading UTF-8 resources. Executing installed scripts,
 executing generated code or processing binary skill assets requires a separately
-administrator-authorized [sandbox](sandbox.md); no host shell is provided.
+administrator-authorized [sandbox](security/sandbox.md); no host shell is provided.
 Generated code is always offline; network-enabled skills can run installed
 scripts only.
 
@@ -122,7 +133,7 @@ Values must be TOML tables with valid skill names and JSON-compatible values
 total, 16 nested levels. No schema or extra tool is needed. Values are not
 automatically passed to scripts or sandbox files; the agent selects explicit
 arguments as needed. Do not put credentials or secrets here: data is sent to
-the model and may appear in context dumps. Existing flow checkpoints are not
+the model and may appear in explicitly enabled debug traces. Existing flow checkpoints are not
 invalidated automatically by config changes.
 
 ## Skill context files
@@ -336,7 +347,7 @@ scripts or offline generated code. It cannot activate additional skills.
 An explicit empty list (`skills: []`) means no skills; omission is rejected.
 No `skill_resources` parameter
 is needed. Resource hints belong in the delegated task or evidence.
-See [Sandbox](sandbox.md) for runtime authorization and artifact handoff.
+See [Sandbox](security/sandbox.md) for runtime authorization and artifact handoff.
 
 ## Tool availability and approvals
 
@@ -374,7 +385,7 @@ approval are required. The native Flow step can set
 Flow approval callback. These are host-defined steps, not model-facing tools;
 model-facing execution modes do not alter deterministic Flow declarations.
 
-See [Sandbox](sandbox.md#tool-availability-and-approval).
+See [Sandbox](security/sandbox.md#tool-availability-and-approval).
 
 ## Trust model and security boundary
 
@@ -411,7 +422,7 @@ skills with a separately approved runtime mapping in the machine-wide sandbox
 policy. A separate admin-only `sandbox.network_enabled_skills` allowlist may
 grant bridge networking for installed scripts of named mapped skills. Such
 skills are excluded from generated code execution; only offline skill runtimes
-are eligible for agent__execute_code. See [Sandbox](sandbox.md).
+are eligible for agent__execute_code. See [Sandbox](security/sandbox.md).
 
 
 ## Typed skill tool bindings (cli-agent extension)

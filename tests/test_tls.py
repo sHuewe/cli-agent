@@ -268,7 +268,8 @@ async def test_sdk_vision_preserves_effective_tls_snapshot(tmp_path, local_certi
 
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
-            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "vision answer"},
+            body = json.dumps({"id": "chatcmpl-vision", "object": "chat.completion", "created": 1700000000,
+                               "model": "vision", "choices": [{"index": 0, "message": {"role": "assistant", "content": "vision answer"},
                                              "finish_reason": "stop"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -312,3 +313,31 @@ async def test_sdk_vision_preserves_effective_tls_snapshot(tmp_path, local_certi
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("mode", ["default", "extend", "replace"])
+def test_managed_tls_does_not_open_or_use_ambient_keylog(monkeypatch, tmp_path, local_certificate, mode):
+    # Compare verification policy against Python's ordinary default without
+    # ambient diagnostics; do not make real network requests or log any keys.
+    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    reference = ssl.create_default_context(cafile=str(local_certificate[0]))
+    monkeypatch.setattr(certifi, "where", lambda: str(local_certificate[0]))
+    server = server_context(local_certificate, ssl.TLSVersion.TLSv1_2)
+    target = tmp_path / "forbidden.keys"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(target))
+    rules = () if mode == "default" else (
+        TlsTrustRule("localhost", str(local_certificate[0]), mode == "extend"),
+    )
+    context = create_tls_context("https://localhost", rules)
+    assert context.keylog_filename is None
+    assert not target.exists()
+    assert context.verify_flags == reference.verify_flags
+    assert context.options == reference.options
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert handshake(context, server) == "TLSv1.2"
+    assert not target.exists()
+    # Ensure it is ignored even if opening the ambient path would fail.
+    monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path / "missing-dir" / "keys"))
+    assert create_tls_context("https://localhost", rules).keylog_filename is None

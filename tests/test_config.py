@@ -9,6 +9,8 @@ import cli_agent.settings.config as config_module
 from cli_agent.settings.config import load_config
 from cli_agent.platform.logging_setup import (
     _FileLock,
+    _LOG_OWNER_MARKER,
+    _process_lock_file,
     _cleanup_process_log_files,
     configure_logging,
     process_log_file,
@@ -38,6 +40,36 @@ def test_agent_timezone_defaults_to_system_and_can_be_configured(tmp_path: Path)
 def test_agent_timezone_rejects_invalid_configuration(tmp_path: Path, content: str) -> None:
     config_file = tmp_path / "config.toml"
     config_file.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(config_file)
+
+
+def test_role_tool_deferring_configuration(tmp_path: Path) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("", encoding="utf-8")
+    config = load_config(config_file).agent
+    assert not config.main.tool_deferring and not config.sub_run.tool_deferring
+    assert config.main.always_visible_tools == config.sub_run.always_visible_tools == ()
+
+    config_file.write_text(
+        '[agent.main]\ntool_deferring = true\nalways_visible_tools = ["agent__start_sub_run"]\n'
+        '[agent.sub_run]\ntool_deferring = false\nalways_visible_tools = ["os__read_text_file"]\n',
+        encoding="utf-8",
+    )
+    config = load_config(config_file).agent
+    assert config.main.tool_deferring and not config.sub_run.tool_deferring
+    assert config.main.always_visible_tools == ("agent__start_sub_run",)
+    assert config.sub_run.always_visible_tools == ("os__read_text_file",)
+
+
+@pytest.mark.parametrize("setting", [
+    'tool_deferring = "yes"', 'always_visible_tools = "read"',
+    'always_visible_tools = ["read", "read"]', 'always_visible_tools = [""]',
+    'always_visible_tools = [1]',
+])
+def test_role_tool_deferring_rejects_invalid_values(tmp_path, setting):
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("[agent.sub_run]\n" + setting, encoding="utf-8")
     with pytest.raises(ValueError):
         load_config(config_file)
 
@@ -74,14 +106,14 @@ def test_logging_file_rejects_absolute_paths(tmp_path: Path) -> None:
         f'[logging]\nfile = "{(tmp_path / "outside.log").as_posix()}"\n',
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="relativer Pfad"):
+    with pytest.raises(ValueError, match="safe .log filename"):
         load_config(config_file)
 
 
 def test_logging_file_rejects_parent_traversal(tmp_path: Path) -> None:
     config_file = tmp_path / "config.toml"
     config_file.write_text('[logging]\nfile = "../outside.log"\n', encoding="utf-8")
-    with pytest.raises(ValueError, match="\.\."):
+    with pytest.raises(ValueError, match="safe .log filename"):
         load_config(config_file)
 
 
@@ -98,6 +130,60 @@ context_length = 262144
         encoding="utf-8",
     )
     assert load_config(config_file).model.context_length == 262_144
+
+
+def test_model_retry_config_and_vision_inheritance(tmp_path: Path) -> None:
+    from cli_agent.models.model import ModelRetryPolicy
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("", encoding="utf-8")
+    assert load_config(config_file).model.retry is None
+
+    config_file.write_text(
+        "[model.retry]\nmax_attempts = 3\ninitial_delay_seconds = 0.5\n"
+        "backoff_multiplier = 3\nmax_delay_seconds = 8\n"
+        "[vision]\nenabled = true\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_file)
+    expected = ModelRetryPolicy(3, 0.5, 3, 8)
+    assert config.model.retry == expected
+    assert config.vision.resolve(config.model).retry == expected
+
+
+def test_project_model_retry_partial_override_and_disable(tmp_path: Path) -> None:
+    from cli_agent.models.model import ModelRetryPolicy
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(
+        "[model.retry]\nmax_attempts = 3\ninitial_delay_seconds = 2\n",
+        encoding="utf-8",
+    )
+    project = tmp_path / ".cli-agent"
+    project.mkdir()
+    (project / "project.toml").write_text(
+        "[model.retry]\nmax_attempts = 1\n", encoding="utf-8",
+    )
+    assert load_config(config_file, workspace=tmp_path).model.retry == ModelRetryPolicy(
+        max_attempts=1, initial_delay_seconds=2,
+    )
+
+
+@pytest.mark.parametrize("content", [
+    "[model]\nretry = true",
+    "[model.retry]\nunknown = 2",
+    "[model.retry]\nmax_attempts = 0",
+    "[model.retry]\nmax_attempts = 11",
+    "[model.retry]\nmax_attempts = true",
+    "[model.retry]\ninitial_delay_seconds = -1",
+    "[model.retry]\nbackoff_multiplier = 0",
+    "[model.retry]\nmax_delay_seconds = 301",
+])
+def test_model_retry_invalid_config(tmp_path: Path, content: str) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"model\.retry"):
+        load_config(config_file)
 
 
 @pytest.mark.parametrize("value", [0, -1, '"invalid"', "true"])
@@ -122,7 +208,7 @@ def test_configure_logging_writes_file(tmp_path: Path, monkeypatch: pytest.Monke
     config_file.write_text('[logging]\nfile = "agent.log"\n', encoding="utf-8")
     configure_logging(load_config(config_file).logging)
     logging.getLogger("cli_agent.test").info("tool_call name=example")
-    log_file = process_log_file(state_dir / "agent.log")
+    log_file = process_log_file(state_dir / "logs" / "agent.log")
     assert "tool_call name=example" in log_file.read_text(encoding="utf-8")
 
 
@@ -138,6 +224,7 @@ def test_cleanup_process_log_files_bounds_inactive_families(tmp_path: Path) -> N
     newest_log = process_log_file(base_file, pid=300)
     for index, path in enumerate((old_log, middle_log, newest_log), start=1):
         path.write_text(str(index), encoding="utf-8")
+        _process_lock_file(path).write_bytes(_LOG_OWNER_MARKER)
         path.touch()
         path.stat()
     old_log.touch()
@@ -167,6 +254,8 @@ def test_cleanup_process_log_files_preserves_active_family(tmp_path: Path) -> No
 
     active_lock = _FileLock(active_log.with_name(f"{active_log.name}.lock"))
     assert active_lock.acquire()
+    active_lock.mark_owned()
+    _process_lock_file(inactive_log).write_bytes(_LOG_OWNER_MARKER)
     try:
         _cleanup_process_log_files(base_file, current_pid=999, keep_inactive=0)
         assert active_log.exists()
@@ -280,7 +369,9 @@ def test_default_config_is_created_from_safe_packaged_template(tmp_path: Path, m
     assert "[network]" not in active_lines
     assert not any(line.startswith("allow_untrusted_stdio") for line in active_lines)
     assert "# [[mcp_servers]]" in content
-    assert "# [okf]" in content
+    assert "# [knowledge]" in content
+    assert '# builtin = "okf"' in content
+    assert "# [okf]" not in content
 
 
 def test_existing_default_config_is_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -427,3 +518,33 @@ def test_invalid_additional_knowledge_limit(tmp_path, value):
     path.write_text(f"[agent]\nmax_additional_knowledge_calls = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="agent.max_additional_knowledge_calls"):
         load_config(path)
+
+@pytest.mark.parametrize("filename", [".", "logs", "logs/.", "config.toml", "logs/../../foreign.log", "other/agent.log", "NUL.log", "agent.log:stream"])
+def test_logging_rejects_non_log_namespace(tmp_path, monkeypatch, filename):
+    monkeypatch.setattr(config_module, "application_directory", lambda: tmp_path / "state")
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(f'[logging]\nfile = "{filename}"\n')
+    with pytest.raises(ValueError, match="safe .log filename"):
+        load_config(config_file)
+    assert not (tmp_path / "state").exists()
+
+
+@pytest.mark.parametrize("override", ['file = "."', 'max_bytes = 1', 'backup_count = 0'])
+def test_project_cannot_select_log_storage_or_retention(tmp_path, monkeypatch, override):
+    state = tmp_path / "state"
+    monkeypatch.setattr(config_module, "application_directory", lambda: state)
+    workspace = tmp_path / "workspace"
+    (workspace / ".cli-agent").mkdir(parents=True)
+    (workspace / ".cli-agent" / "project.toml").write_text("[logging]\n" + override)
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("")
+    with pytest.raises(ValueError, match="Project .*logging"):
+        load_config(config_file, workspace=workspace)
+    assert not state.exists()
+
+
+def test_default_log_dir_is_dedicated(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_module, "application_directory", lambda: tmp_path / "state")
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("")
+    assert load_config(config_file).logging.file == tmp_path.resolve() / "state/logs/cli-agent.log"

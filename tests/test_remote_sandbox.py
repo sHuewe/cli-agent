@@ -128,3 +128,24 @@ def test_valid_unicode_logs_round_trip():
     decoded = decode_result(parse_wire(wire_json(result_payload(result))))
     assert decoded == result
     json.dumps(decoded.stdout, ensure_ascii=False).encode("utf-8")
+
+
+def test_remote_file_mapping_checks_quotas_without_opening_tar(monkeypatch):
+    from cli_agent.sandbox import protocol, runtime
+
+    def unexpected_tar(*args, **kwargs):
+        pytest.fail("JSON mapping validation must not construct a TAR archive")
+
+    monkeypatch.setattr(runtime.tarfile, "open", unexpected_tar)
+    monkeypatch.setattr(runtime, "MAX_FILES", 4)
+    files = {"a/b/first": b"one", "a/b/second": b"two"}
+    assert protocol.decode_files(protocol.encode_files(files)) == files
+
+    with pytest.raises(SandboxError, match="entry quota"):
+        protocol.encode_files({"a/b/c/d/file": b""})
+    with pytest.raises(SandboxError, match="entry quota"):
+        protocol.decode_files({"a/b/c/d/file": ""})
+    with pytest.raises(SandboxError, match="Conflicting"):
+        protocol.encode_files({"a": b"", "a/b": b""})
+    with pytest.raises(SandboxError, match="Conflicting"):
+        protocol.decode_files({"a": "", "a/b": ""})

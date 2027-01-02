@@ -57,6 +57,9 @@ function Normalize-Hosts([string[]]$Hosts, [switch]$IncludeLocal) {
 }
 
 function Toml-String([string]$Value) {
+    if ($Value -match '[\x00-\x1F\x7F]') {
+        throw "Hostnamen duerfen keine Steuerzeichen enthalten."
+    }
     return '"' + $Value.Replace('\', '\\').Replace('"', '\"') + '"'
 }
 
@@ -79,6 +82,119 @@ function Invoke-Takeown([string]$Path, [string]$Description) {
     & takeown.exe /F $Path /A | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "$Description konnte nicht uebernommen werden (takeown Exit-Code $LASTEXITCODE)."
+    }
+}
+
+# MoveFileEx with REPLACE_EXISTING and without COPY_ALLOWED renames the
+# protected staged file on the same volume. File.Replace would preserve the
+# destination DACL, which is not trusted during initial setup or repair.
+function Move-ProtectedPolicy([string]$Source, [string]$Destination) {
+    if (-not ("CliAgent.PolicyFileMove" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+namespace CliAgent {
+    public static class PolicyFileMove {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool MoveFileEx(string existingFile, string newFile, uint flags);
+    }
+}
+"@
+    }
+    # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+    if (-not [CliAgent.PolicyFileMove]::MoveFileEx($Source, $Destination, 9)) {
+        $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        throw (New-Object ComponentModel.Win32Exception($errorCode))
+    }
+}
+
+# Use the platform ACL APIs rather than PowerShell module autoloading.
+# Windows PowerShell 5.1 uses .NET Framework; PowerShell 7 uses the
+# FileSystemAclExtensions methods on modern .NET.
+function Get-PolicyFileAcl([string]$Path) {
+    if ($PSVersionTable.PSEdition -eq "Desktop") {
+        return [IO.File]::GetAccessControl($Path)
+    }
+    return [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($Path))
+}
+
+function Assert-ProtectedPolicyAcl([string]$Path) {
+    $acl = Get-PolicyFileAcl -Path $Path
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $adminSid = 'S-1-5-32-544'
+    $systemSid = 'S-1-5-18'
+    $usersSid = 'S-1-5-32-545'
+    if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner($sidType).Value -ne $adminSid) {
+        throw "Die Policy-Datei hat keinen geschuetzten ACL/Administratorbesitzer."
+    }
+    $rules = @($acl.GetAccessRules($true, $true, $sidType))
+    if ($rules.Count -ne 3) {
+        throw "Die Policy-Datei hat unerwartete ACL-Eintraege."
+    }
+    $seen = @{}
+    foreach ($rule in $rules) {
+        $sid = $rule.IdentityReference.Value
+        if ($seen.ContainsKey($sid) -or $rule.IsInherited -or
+                $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) {
+            throw "Die Policy-Datei hat unerwartete ACL-Eintraege."
+        }
+        $seen[$sid] = $true
+        if ($sid -in @($adminSid, $systemSid)) {
+            if ($rule.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw "Die Policy-Datei hat unerwartete Administratorrechte."
+            }
+        } elseif ($sid -eq $usersSid) {
+            if ($rule.FileSystemRights -notin @([Security.AccessControl.FileSystemRights]::Read, ([Security.AccessControl.FileSystemRights]::Read -bor [Security.AccessControl.FileSystemRights]::Synchronize))) {
+                throw "Normale Benutzer duerfen die Policy nur lesen."
+            }
+        } else {
+            throw "Die Policy-Datei hat einen unerwarteten ACL-Prinzipal."
+        }
+    }
+}
+
+function Write-PolicyContent([IO.FileStream]$Stream, [string]$Content) {
+    # BOM-free UTF-8 for both Windows PowerShell 5.1 and modern PowerShell.
+    $encoding = New-Object System.Text.UTF8Encoding($false, $true)
+    $bytes = $encoding.GetBytes($Content)
+    $Stream.Write($bytes, 0, $bytes.Length)
+    $Stream.Flush($true)
+}
+
+# Requires the already protected target directory. Do not delete, truncate,
+# or alter the old file before staging, validation and the atomic rename.
+function Publish-AdminPolicy([string]$Directory, [string]$Destination, [string]$Content) {
+    Assert-NotReparsePoint -Path $Directory -Description "Der Admin-Policy-Ordner"
+    Assert-NotReparsePoint -Path $Destination -Description "Die Admin-Policy-Datei"
+    $staged = Join-Path $Directory (".admin_config." + [Guid]::NewGuid().ToString("N") + ".tmp")
+    $stream = [IO.File]::Open($staged, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        try {
+            Write-PolicyContent -Stream $stream -Content $Content
+        } finally {
+            $stream.Dispose()
+        }
+        Invoke-Takeown -Path $staged -Description "Der Besitz der neuen Policy-Datei"
+        Invoke-Icacls -Arguments @($staged, "/inheritance:r") -Description "Die ACL-Vererbung der neuen Policy-Datei"
+        Invoke-Icacls -Arguments @(
+            $staged,
+            "/grant:r",
+            '*S-1-5-32-544:(F)',
+            '*S-1-5-18:(F)',
+            '*S-1-5-32-545:(R)'
+        ) -Description "Die ACL der neuen Policy-Datei"
+        Assert-ProtectedPolicyAcl -Path $staged
+        $encoding = New-Object System.Text.UTF8Encoding($false, $true)
+        if ([IO.File]::ReadAllText($staged, $encoding) -cne $Content) {
+            throw "Der Inhalt der neuen Policy-Datei stimmt nicht ueberein."
+        }
+        Assert-NotReparsePoint -Path $Destination -Description "Die Admin-Policy-Datei"
+        Move-ProtectedPolicy -Source $staged -Destination $Destination
+    } finally {
+        if (Test-Path -LiteralPath $staged) {
+            Remove-Item -LiteralPath $staged -Force
+        }
     }
 }
 
@@ -138,28 +254,9 @@ Invoke-Icacls -Arguments @(
     '*S-1-5-32-545:(OI)(CI)(RX)'
 ) -Description "Die ACL fuer $targetDirectory"
 
-# Do not preserve a pre-existing file object or any explicit ACLs attached to
-# it. After the directory is protected, remove the old file and create a new
-# policy file under the trusted directory ACL.
-if (Test-Path -LiteralPath $targetFile) {
-    Assert-NotReparsePoint -Path $targetFile -Description "Die Admin-Policy-Datei"
-    Remove-Item -LiteralPath $targetFile -Force
-}
-
-# .NET's UTF8Encoding(false) is UTF-8 without BOM on Windows PowerShell 5.1
-# as well as modern PowerShell. tomllib expects a BOM-free UTF-8 TOML file.
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($targetFile, $content, $utf8NoBom)
-
-# Replace the inherited file ACL with the exact machine-policy ACL.
-Invoke-Icacls -Arguments @($targetFile, "/inheritance:r") -Description "Die ACL-Vererbung fuer $targetFile"
-Invoke-Icacls -Arguments @(
-    $targetFile,
-    "/grant:r",
-    '*S-1-5-32-544:(F)',
-    '*S-1-5-18:(F)',
-    '*S-1-5-32-545:(R)'
-) -Description "Die ACL fuer $targetFile"
+# Fully stage and secure the replacement before publishing it. Any staging or
+# rename error leaves an existing valid policy in place (and fails setup).
+Publish-AdminPolicy -Directory $targetDirectory -Destination $targetFile -Content $content
 
 Write-Host "Admin-Policy geschrieben: $targetFile"
 Write-Host "Normale Benutzer koennen die Policy lesen, aber weder die Datei noch ihren Policy-Ordner ohne erhoehte Rechte veraendern."

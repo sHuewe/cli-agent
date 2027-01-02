@@ -10,7 +10,9 @@ import time
 from typing import Any
 import uuid
 
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
+from cli_agent.models.model import request_with_phase_usage
+from cli_agent.runtime.context_diagnostics import checkpoint_context
+from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
 
 logger = logging.getLogger(__name__)
 MAX_TRACE_BYTES = 64 * 1024 * 1024
@@ -34,6 +36,61 @@ def _trace_payload(value: Any) -> Any:
     return value
 
 
+def _ensure_trace_gitignore(dump_directory: Path) -> None:
+    gitignore = dump_directory / ".gitignore"
+    if path_entry_is_symlink_or_reparse(gitignore):
+        raise RuntimeError(
+            "Debug trace refused: .cli-agent/.gitignore must not be a "
+            "symlink or reparse point."
+        )
+
+    if gitignore.exists():
+        if not gitignore.is_file():
+            raise RuntimeError(
+                "Debug trace refused: .cli-agent/.gitignore must be "
+                "a regular file."
+            )
+        try:
+            if regular_file_has_multiple_links(gitignore):
+                raise RuntimeError(
+                    "Debug trace refused: .cli-agent/.gitignore "
+                    "has multiple hardlinks."
+                )
+
+            size = gitignore.stat().st_size
+            with gitignore.open("rb") as handle:
+                if size > 8192:
+                    handle.seek(-8192, os.SEEK_END)
+                tail = handle.read()
+            last_line = tail.splitlines()[-1] if tail.splitlines() else b""
+            if last_line == b"*":
+                return
+
+            needs_newline = size > 0 and not tail.endswith((b"\n", b"\r"))
+            with gitignore.open("ab") as handle:
+                if needs_newline:
+                    handle.write(b"\n")
+                handle.write(b"*\n")
+            return
+        except OSError as exc:
+            raise RuntimeError(
+                "Debug trace could not safely "
+                "check or update .cli-agent/.gitignore."
+            ) from exc
+
+    try:
+        with gitignore.open("xb") as handle:
+            handle.write(b"*\n")
+    except FileExistsError:
+        # A concurrent creator won the race. Re-run validation so an
+        # existing permissive file is never silently accepted.
+        _ensure_trace_gitignore(dump_directory)
+    except OSError as exc:
+        raise RuntimeError(
+            "Debug trace could not create .cli-agent/.gitignore."
+        ) from exc
+
+
 class DebugTrace:
     """One exclusively created file per live agent session, with a hard size cap."""
 
@@ -47,8 +104,6 @@ class DebugTrace:
         self.stopped = False
 
     def _open(self) -> None:
-        from cli_agent.runtime.context_dumps import ContextDumpMixin
-
         parent = self.workspace / ".cli-agent"
         directory = parent / "traces"
         for folder in (parent, directory):
@@ -61,7 +116,7 @@ class DebugTrace:
             raise OSError("Unsafe trace directory")
         # No capture until ignore rules have been established. This does not
         # modify project.toml tracking or ignore unrelated workspace files.
-        ContextDumpMixin._ensure_dump_gitignore(directory)
+        _ensure_trace_gitignore(directory)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
         name = f"{stamp}_{self.session_id}.jsonl"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -138,24 +193,37 @@ def trace_event(agent: Any, kind: str, **payload: Any) -> None:
 async def traced_chat(agent: Any, phase: str, *args: Any, client: Any = None, **kwargs: Any) -> Any:
     """Capture logical model requests/responses, never HTTP credentials or wire headers."""
     client = agent.model_client if client is None else client
+    return await trace_model_request(
+        agent, phase, client, lambda: client.chat(*args, **kwargs),
+        lambda: {
+            "messages": args[0] if args else kwargs.get("messages"),
+            "tools": args[1] if len(args) > 1 else kwargs.get("tools"),
+            "response_schema": kwargs.get("response_schema"),
+        },
+        lambda result: result,
+    )
+
+
+async def trace_model_request(agent, phase, client, send, request_view, response_view):
+    """Account for model usage; generate detached views only with debug tracing."""
+    # Save the latest UI-visible context before a potentially long provider call.
+    # This is independent of the full JSONL debug trace and a no-op normally.
+    checkpoint_context(agent, f"{phase}.model_request")
     trace = getattr(agent, "_debug_trace", None)
     if not isinstance(trace, DebugTrace) or trace.stopped:
-        return await client.chat(*args, **kwargs)
+        return await request_with_phase_usage(agent, phase, client, send)
     call_id = uuid.uuid4().hex
     start = time.monotonic()
-    messages = args[0] if args else kwargs.get("messages")
-    tools = args[1] if len(args) > 1 else kwargs.get("tools")
     trace.emit("llm.request", phase=phase, call_id=call_id,
-               model=getattr(client, "model", None), messages=messages,
-               tools=tools, response_schema=kwargs.get("response_schema"))
+               model=getattr(client, "model", None), **request_view())
     try:
-        result = await client.chat(*args, **kwargs)
+        result = await request_with_phase_usage(agent, phase, client, send)
     except BaseException as exc:
         trace.emit("llm.error", phase=phase, call_id=call_id,
                    error_type=type(exc).__name__, duration_ms=round((time.monotonic()-start)*1000))
         raise
     usage = getattr(client, "last_usage", None)
-    trace.emit("llm.response", phase=phase, call_id=call_id, message=result,
+    trace.emit("llm.response", phase=phase, call_id=call_id, message=response_view(result),
                duration_ms=round((time.monotonic()-start)*1000),
                usage={key: getattr(usage, key, None) for key in ("input_tokens", "output_tokens", "total_tokens")})
     return result

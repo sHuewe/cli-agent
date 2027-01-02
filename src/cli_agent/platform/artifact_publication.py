@@ -44,7 +44,7 @@ def register_artifact(store, path: str, filename: str) -> tuple[str, PublishedAr
         raise ValueError("Invalid download filename.")
     if not isinstance(path, str):
         raise ValueError("Invalid artifact path.")
-    # Verify ownership and inode, never follow client/model-selected arbitrary paths.
+    # Verify ownership and original bytes; never follow arbitrary client/model paths.
     store.read_registered(path)
     item = PublishedArtifact(path=path, filename=filename,
         mime_type=mimetypes.guess_type(filename)[0] or "application/octet-stream")

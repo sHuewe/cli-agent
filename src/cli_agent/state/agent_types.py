@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
-from mcp import ClientSession
+from mcp.types import CallToolResult, ListToolsResult
 
 from cli_agent.settings.config import McpServerConfig
 
@@ -26,6 +26,14 @@ class _RuntimeMcpServerConfig:
 
 
 ServerConfig = McpServerConfig | _RuntimeMcpServerConfig
-ToolRoute = tuple[ClientSession, str, ServerConfig]
+class EffectToolSession(Protocol):
+    """Discovered tool catalog and raw result interface used by the broker."""
+
+    async def list_tools(self) -> ListToolsResult: ...
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult: ...
+
+
+ToolRoute = tuple[EffectToolSession, str, ServerConfig]
 ApprovalCallback = Callable[[str, dict[str, Any]], Awaitable[bool | str]]
 UserMessageCallback = Callable[[str, str | None], Awaitable[None]]

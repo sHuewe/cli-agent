@@ -1,7 +1,8 @@
 # API-backed variant of the existing Web-UI JavaScript.
 # The browser talks only to the Starlette API endpoints and never to agent.ask().
 from importlib.resources import files
-from cli_agent.settings.config import vision_agent_options
+from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
+from cli_agent.settings.project_config import agent_role_options
 
 # Packaged browser code; keep the module-level API_APP_JS contract for callers.
 API_APP_JS = files("cli_agent.interfaces").joinpath("static", "app.js").read_text(encoding="utf-8")
@@ -71,7 +72,7 @@ async def run_web_ui_via_api(
         workspace, getattr(getattr(config, "ui", None), "template", None),
     )
     # Validate custom layouts before entering the API server.
-    render_index_html(getattr(config, "ui", None), project_template=project_template)
+    rendered_ui = render_index_html(getattr(config, "ui", None), project_template=project_template)
     from cli_agent.settings.project_config import read_project_ui_stylesheets
     project_stylesheets = read_project_ui_stylesheets(
         workspace, getattr(getattr(config, "ui", None), "stylesheets", ()),
@@ -80,7 +81,7 @@ async def run_web_ui_via_api(
     project_icon = read_project_ui_icon(
         workspace, getattr(getattr(config, "ui", None), "icon", None),
     )
-    config_file = args.config or default_config_file()
+    config_file = (args.config or default_config_file()).expanduser().resolve()
     exclusions = tuple(excluded_paths)
     preview_workspace = (
         Workspace.from_directory(
@@ -113,11 +114,11 @@ async def run_web_ui_via_api(
             max_planning_tool_calls=config.agent.max_planning_tool_calls,
             max_additional_knowledge_calls=config.agent.max_additional_knowledge_calls,
             system_prompt=system_prompt,
+            **agent_role_options(workspace, config.agent),
             evidence_enabled=config.agent.evidence_enabled,
             evidence_validation_enabled=config.agent.evidence_validation_enabled,
             sub_runs_enabled=config.agent.sub_runs_enabled,
             config_file=config_file,
-            dump_llm_context=False,
             network=admin_config.network,
             web_providers=admin_config.web.providers,
             mcp_policy=admin_config.mcp,
@@ -128,8 +129,7 @@ async def run_web_ui_via_api(
                 fallback=session.approve,
             ),
             user_message_callback=session.broker.show_mcp_user_message,
-            okf=config.okf,
-            knowledge_vector=config.knowledge_vector,
+            **knowledge_agent_options(config),
             model_credential_rules=admin_config.model_credentials,
             file_contexts=tuple(file_contexts),
             response_format=getattr(args, "response_format", "text"),
@@ -175,7 +175,7 @@ async def run_web_ui_via_api(
             "origin": origin,
             "session_id": session.id,
             "ui_config": getattr(config, "ui", None),
-            "ui_template": project_template,
+            "rendered_ui": rendered_ui,
             "ui_stylesheets": project_stylesheets,
             "ui_icon_asset": project_icon,
             "info": {

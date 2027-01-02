@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from cli_agent.settings.a2a_config import A2AAgentConfig, parse_a2a_agents
+from cli_agent.models.model import ModelRetryPolicy
 
 import os
 import json
@@ -98,11 +99,12 @@ def ensure_default_config_file() -> Path:
 class ModelConfig:
     provider: str = "ollama"
     model: str = "qwen3.5:9b"
-    base_url: str = "http://localhost:11434"
+    base_url: str = "http://localhost:11434/v1"
     api_key_env: str | None = None
     timeout: float = 120.0
     headers: dict[str, str] = field(default_factory=dict)
     context_length: int | None = None
+    retry: ModelRetryPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,31 @@ class VisionSettings:
 
 
 @dataclass(frozen=True)
+class AgentRoleConfig:
+    system_prompt: str | None = None
+    exclude_mcp: tuple[str, ...] = ()
+    tool_deferring: bool = field(default=False, kw_only=True)
+    always_visible_tools: tuple[str, ...] = field(default=(), kw_only=True)
+
+
+def validate_output_mode(value: Any, *, section: str) -> str:
+    if not isinstance(value, str) or value not in {"tool", "prompted", "native"}:
+        raise ValueError(f"{section}.output_mode must be tool, prompted or native.")
+    return value
+
+
+@dataclass(frozen=True)
+class PhaseOutputConfig:
+    output_mode: str = "tool"
+
+
+@dataclass(frozen=True)
+class SubRunRoleConfig(AgentRoleConfig):
+    tool_description: str | None = None
+    output_mode: str = "tool"
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     timezone: str | None = None
     system_prompt: str | None = None
@@ -138,6 +165,10 @@ class AgentConfig:
     planning_enabled: bool = False
     max_planning_tool_calls: int = DEFAULT_MAX_PLANNING_TOOL_CALLS
     max_additional_knowledge_calls: int = DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
+    main: AgentRoleConfig = field(default_factory=AgentRoleConfig)
+    sub_run: SubRunRoleConfig = field(default_factory=SubRunRoleConfig)
+    planning: PhaseOutputConfig = field(default_factory=PhaseOutputConfig)
+    knowledge: PhaseOutputConfig = field(default_factory=PhaseOutputConfig)
 
 
 
@@ -157,6 +188,7 @@ class UiButtonsConfig:
     list_sessions: bool = True
     reset_history: bool = True
     show_working_context: bool = True
+    show_evidences: bool = True
     end_session: bool = True
     language_selector: bool = True
     commands: UiCommandButtonsConfig = field(default_factory=UiCommandButtonsConfig)
@@ -174,6 +206,7 @@ class UiConfig:
     stylesheets: tuple[str, ...] = ()
     buttons: UiButtonsConfig = field(default_factory=UiButtonsConfig)
     allow_system_prompt_override: bool = False
+    tools: dict[str, bool | str | dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -188,7 +221,7 @@ class TelemetryConfig:
 class LoggingConfig:
     enabled: bool = True
     level: str = "INFO"
-    file: Path = application_directory() / "cli-agent.log"
+    file: Path = field(default_factory=lambda: application_directory().expanduser().resolve() / "logs" / "cli-agent.log")
     debug_trace: bool = False
     max_bytes: int = 5_000_000
     backup_count: int = 3
@@ -221,6 +254,24 @@ class VectorKnowledgeConfig:
 
 
 @dataclass(frozen=True)
+class KnowledgeConfig:
+    mcp_servers: tuple[str, ...]
+    max_tool_calls: int = DEFAULT_OKF_MAX_TOOL_CALLS
+    max_context_chars: int = 100_000
+
+    def __post_init__(self):
+        if (not isinstance(self.mcp_servers, tuple)
+                or any(not isinstance(n, str) or not n.strip() or n != n.strip()
+                       for n in self.mcp_servers)
+                or len(set(self.mcp_servers)) != len(self.mcp_servers)):
+            raise ValueError("knowledge.mcp_servers requires unique nonempty server names.")
+        if type(self.max_tool_calls) is not int or not 1 <= self.max_tool_calls <= 200:
+            raise ValueError("knowledge.max_tool_calls must be between 1 and 200.")
+        if type(self.max_context_chars) is not int or not 1 <= self.max_context_chars <= 1_000_000:
+            raise ValueError("knowledge.max_context_chars must be between 1 and 1000000.")
+
+
+@dataclass(frozen=True)
 class McpServerConfig:
     name: str
     transport: str = "stdio"
@@ -235,6 +286,8 @@ class McpServerConfig:
     compress_min_chars: int = 8000
     built_in: bool = False
     required_workspace_access: str = "none"
+    main_enabled: bool = True
+    builtin_kind: str | None = None
 
     def allow_write_files(self) -> bool:
         return self.config.get("allow_write_files", False) is True
@@ -399,15 +452,15 @@ def _skills_config(values: Any) -> SkillsConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
-    dump_llm_context: bool = False
     agent: AgentConfig = AgentConfig()
     ui: UiConfig = field(default_factory=UiConfig)
     model: ModelConfig = ModelConfig()
-    logging: LoggingConfig = LoggingConfig()
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
     telemetry: TelemetryConfig = TelemetryConfig()
     mcp_servers: tuple[McpServerConfig, ...] = ()
     okf: OkfConfig | None = None
     knowledge_vector: VectorKnowledgeConfig | None = None
+    knowledge: KnowledgeConfig | None = None
     max_pdf_pages: int = 100
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     output_ai_label: str = "none"
@@ -423,10 +476,54 @@ def _bool_value(values: dict[str, Any], key: str, default: bool, *, section: str
     return value
 
 
+def _agent_role_config(values: Any, *, sub_run: bool) -> AgentRoleConfig:
+    section = "agent.sub_run" if sub_run else "agent.main"
+    allowed = {"system_prompt", "exclude_mcp", "tool_deferring", "always_visible_tools"} | (
+        {"tool_description", "output_mode"} if sub_run else set()
+    )
+    if not isinstance(values, dict) or set(values) - allowed:
+        raise ValueError(f"[{section}] must be a table containing only: {sorted(allowed)}")
+    prompt = values.get("system_prompt")
+    if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()):
+        raise ValueError(f"{section}.system_prompt must be a nonempty filename.")
+    excluded = values.get("exclude_mcp", [])
+    # TOML arrays are lists; SDK dataclass round-trips preserve tuples.
+    if (not isinstance(excluded, (list, tuple))
+            or any(not isinstance(name, str) or not name or name != name.strip()
+                   or "\x00" in name for name in excluded)
+            or len(excluded) != len(set(excluded))):
+        raise ValueError(f"{section}.exclude_mcp must be an array of unique nonempty MCP server names.")
+    always_visible = values.get("always_visible_tools", [])
+    if (not isinstance(always_visible, (list, tuple))
+            or any(not isinstance(name, str) or not name or name != name.strip()
+                   or "\x00" in name for name in always_visible)
+            or len(always_visible) != len(set(always_visible))):
+        raise ValueError(f"{section}.always_visible_tools must be an array of unique nonempty tool names.")
+    deferring = {
+        "tool_deferring": _bool_value(values, "tool_deferring", False, section=section),
+        "always_visible_tools": tuple(always_visible),
+    }
+    if not sub_run:
+        return AgentRoleConfig(prompt, tuple(excluded), **deferring)
+    description = values.get("tool_description")
+    if description is not None and (not isinstance(description, str) or not description.strip()
+                                    or "\x00" in description or len(description) > 4000):
+        raise ValueError(f"{section}.tool_description must be nonempty text (max 4000 characters).")
+    return SubRunRoleConfig(prompt, tuple(excluded), description,
+                            validate_output_mode(values.get("output_mode", "tool"), section=section),
+                            **deferring)
+
+
+def _phase_output_config(values: Any, *, section: str) -> PhaseOutputConfig:
+    if not isinstance(values, dict) or set(values) - {"output_mode"}:
+        raise ValueError(f"[{section}] must be a table containing only output_mode.")
+    return PhaseOutputConfig(validate_output_mode(values.get("output_mode", "tool"), section=section))
+
+
 def _agent_config(values: Any) -> AgentConfig:
     if not isinstance(values, dict):
         raise ValueError("[agent] must be a table.")
-    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "max_additional_knowledge_calls"}:
+    if set(values) - {"timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "max_additional_knowledge_calls", "main", "sub_run", "planning", "knowledge"}:
         raise ValueError("[agent] contains unknown options.")
     timezone = values.get("timezone")
     if timezone is not None:
@@ -456,6 +553,10 @@ def _agent_config(values: Any) -> AgentConfig:
         raise ValueError("agent.max_additional_knowledge_calls must be a nonnegative integer.")
     return AgentConfig(
         timezone=timezone, system_prompt=system_prompt,
+        main=_agent_role_config(values.get("main", {}), sub_run=False),
+        sub_run=_agent_role_config(values.get("sub_run", {}), sub_run=True),
+        planning=_phase_output_config(values.get("planning", {}), section="agent.planning"),
+        knowledge=_phase_output_config(values.get("knowledge", {}), section="agent.knowledge"),
         max_additional_knowledge_calls=max_additional_knowledge_calls,
         planning_enabled=planning_enabled, max_planning_tool_calls=max_planning_tool_calls,
         mcp_tool_timeout=validate_mcp_tool_timeout(
@@ -465,29 +566,31 @@ def _agent_config(values: Any) -> AgentConfig:
     )
 
 
+def _logging_filename(name: str) -> str:
+    """Portable basename, without device names, ADS or path syntax."""
+    reserved = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+    if (
+        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.log", name)
+        or name.split(".", 1)[0].casefold() in reserved
+    ):
+        raise ValueError("[logging].file requires a safe .log filename in the logs directory.")
+    return name
+
+
 def _logging_file(values: dict[str, Any], defaults: LoggingConfig) -> Path:
-    if "file" not in values:
-        return defaults.file
+    from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
 
-    raw = str(values["file"]).strip()
-    if not raw:
-        raise ValueError("[logging].file darf nicht leer sein.")
-    relative = Path(raw)
-    if relative.is_absolute() or PureWindowsPath(raw).is_absolute():
-        raise ValueError(
-            "[logging].file muss ein relativer Pfad innerhalb des cli-agent-State-Verzeichnisses sein."
-        )
-    if any(part == ".." for part in relative.parts):
-        raise ValueError("[logging].file darf das cli-agent-State-Verzeichnis nicht mit '..' verlassen.")
-
-    base = application_directory().expanduser().resolve()
-    target = (base / relative).resolve()
-    try:
-        target.relative_to(base)
-    except ValueError as exc:
-        raise ValueError(
-            "[logging].file muss innerhalb des cli-agent-State-Verzeichnisses liegen."
-        ) from exc
+    raw = str(values.get("file", defaults.file.name)).strip()
+    # Accept legacy bare filenames and the documented logs/<filename> spelling.
+    if raw.startswith(("logs/", "logs\\")):
+        raw = raw[5:]
+    name = _logging_filename(raw)
+    directory = application_directory().expanduser().resolve() / "logs"
+    target = directory / name
+    if path_entry_is_symlink_or_reparse(directory) or path_entry_is_symlink_or_reparse(target):
+        raise ValueError("[logging].file must not refer to a symlink or reparse point.")
+    if (directory.exists() and not directory.is_dir()) or (target.exists() and not target.is_file()):
+        raise ValueError("[logging].file requires a regular log file in the logs directory.")
     return target
 
 
@@ -546,6 +649,19 @@ def _telemetry_config(values: Any) -> TelemetryConfig:
     )
 
 
+def _model_retry_config(values: Any) -> ModelRetryPolicy | None:
+    if values is None or isinstance(values, ModelRetryPolicy):
+        return values
+    if not isinstance(values, dict) or set(values) - {
+        "max_attempts", "initial_delay_seconds", "backoff_multiplier", "max_delay_seconds",
+    }:
+        raise ValueError("[model.retry] must be a table containing only retry policy options.")
+    try:
+        return ModelRetryPolicy(**values)
+    except ValueError as exc:
+        raise ValueError(f"Invalid [model.retry]: {exc}") from exc
+
+
 def _model_config(values: dict[str, Any]) -> ModelConfig:
     defaults = ModelConfig()
     provider = str(values.get("provider", defaults.provider)).strip().lower()
@@ -580,12 +696,17 @@ def _model_config(values: dict[str, Any]) -> ModelConfig:
         timeout=float(values.get("timeout", defaults.timeout)),
         headers=headers,
         context_length=context_length,
+        retry=_model_retry_config(values.get("retry")),
     )
 
 
 def _vision_config(values: Any, model: ModelConfig) -> VisionSettings:
-    if not isinstance(values, dict) or set(values) - (set(ModelConfig.__dataclass_fields__) | {"enabled"}):
-        raise ValueError("[vision] must be a table containing only enabled and model options.")
+    allowed = (set(ModelConfig.__dataclass_fields__) - {"retry"}) | {"enabled"}
+    if not isinstance(values, dict) or set(values) - allowed:
+        raise ValueError(
+            "[vision] must be a table containing only enabled and model options "
+            "(retry is inherited from [model.retry])."
+        )
     settings = VisionSettings(_bool_value(values, "enabled", False, section="vision"),
                               {key: value for key, value in values.items() if key != "enabled"})
     settings.resolve(model)
@@ -598,6 +719,17 @@ def vision_agent_options(config: AppConfig) -> dict[str, Any]:
     if vision is None:
         return {}
     return {"vision_enabled": vision.enabled, "vision_model_config": vision.resolve(config.model)}
+
+
+def knowledge_agent_options(config: AppConfig) -> dict[str, Any]:
+    """Reject removed runtime modes; indexing configuration remains independent."""
+    if config.okf is not None or config.knowledge_vector is not None:
+        raise ValueError("Legacy [okf]/[knowledge.vector] runtime configuration was removed; migrate to named [knowledge].mcp_servers.")
+    # Keep null legacy constructor arguments for compatible factories.
+    options = {"okf": None, "knowledge_vector": None}
+    if getattr(config, "knowledge", None) is not None:
+        options["knowledge_config"] = config.knowledge
+    return options
 
 
 def _okf_config(values: dict[str, Any]) -> OkfConfig:
@@ -676,18 +808,22 @@ def _mcp_server_config(values: dict[str, Any]) -> McpServerConfig:
         raise ValueError("Every [[mcp_servers]] entry requires a name.")
     if name.casefold() == "knowledge_reentry":
         raise ValueError("MCP server name 'knowledge_reentry' is reserved for an internal agent tool.")
+    if "builtin" in values:
+        from cli_agent.settings.knowledge_sources import builtin_knowledge_config
+        return builtin_knowledge_config(values)
+    main_enabled = _bool_value(values, "main_enabled", True, section=f"MCP server {name!r}")
     if transport not in {"stdio", "streamable_http"}:
         raise ValueError(f"Unsupported MCP transport for {name!r}: {transport!r}.")
 
     if transport == "stdio":
-        extra_keys = set(values) - {"name"}
+        extra_keys = set(values) - {"name", "main_enabled"}
         if extra_keys:
             raise ValueError(
                 f"The stdio MCP server {name!r} may be referenced in user configuration only "
                 "by name. Launch configuration is defined exclusively "
                 "in [[mcp.trusted_servers]] of admin policy."
             )
-        return McpServerConfig(name=name)
+        return McpServerConfig(name=name, main_enabled=main_enabled)
 
     raw_args = values.get("args", [])
     if not isinstance(raw_args, list) or not all(isinstance(value, str) for value in raw_args):
@@ -726,6 +862,7 @@ def _mcp_server_config(values: dict[str, Any]) -> McpServerConfig:
         config=raw_config,
         compress_result=compress_result,
         compress_min_chars=compress_min_chars,
+        main_enabled=main_enabled,
     )
 
 
@@ -766,11 +903,41 @@ def _ui_button_group(
     )
 
 
+def _ui_tool_display_settings(values: Any) -> dict[str, bool | str | dict[str, str]]:
+    """Exact-name presentation overrides, independent of tool authorization."""
+    from cli_agent.interfaces.web_ui_locales import available_locales
+
+    if not isinstance(values, dict) or len(values) > 512:
+        raise ValueError("[ui.tools] must be a table of at most 512 tool display settings.")
+
+    def valid_text(value: Any, limit: int) -> bool:
+        return (isinstance(value, str) and 0 < len(value) <= limit
+                and value == value.strip()
+                and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+    result = {}
+    locales = set(available_locales()) if values else set()
+    for name, value in values.items():
+        if not valid_text(name, 256):
+            raise ValueError("ui.tools keys must be nonempty technical names of at most 256 characters without controls.")
+        if isinstance(value, bool) or valid_text(value, 120):
+            result[name] = value
+        elif (isinstance(value, dict) and value and set(value) <= locales
+              and all(valid_text(label, 120) for label in value.values())):
+            result[name] = dict(value)
+        else:
+            raise ValueError(
+                f"ui.tools.{name} must be a boolean, a nonempty label (max 120 characters, no controls), "
+                "or a table of such labels keyed by available UI locales."
+            )
+    return result
+
+
 def _ui_config(values: Any) -> UiConfig:
     """Parse presentation-only browser settings, with strict field validation."""
     if not isinstance(values, dict):
         raise ValueError("[ui] must be a table.")
-    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override"}:
+    if set(values) - {"title", "show_metadata", "icon", "default_language", "template", "theme", "stylesheets", "buttons", "allow_system_prompt_override", "tools"}:
         raise ValueError("[ui] contains unknown options.")
 
     title = values.get("title", "cli-agent")
@@ -830,7 +997,7 @@ def _ui_config(values: Any) -> UiConfig:
         raise ValueError("[ui.buttons] must be a table.")
     button_fields = (
         "new_session", "list_sessions", "reset_history",
-        "show_working_context", "end_session", "language_selector",
+        "show_working_context", "show_evidences", "end_session", "language_selector",
     )
     if set(buttons) - {*button_fields, "commands"}:
         raise ValueError("[ui.buttons] contains unknown options.")
@@ -861,10 +1028,13 @@ def _ui_config(values: Any) -> UiConfig:
         icon=icon, default_language=default_language, template=template,
         theme=theme, stylesheets=tuple(stylesheets), buttons=button_config,
         allow_system_prompt_override=_bool_value(values, "allow_system_prompt_override", False, section="ui"),
+        tools=_ui_tool_display_settings(values.get("tools", {})),
     )
 
 
 def _parse_config_values(values: dict[str, Any]) -> AppConfig:
+    if _bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"):
+        raise ValueError("dump_llm_context was removed; explicitly request logging.debug_trace instead.")
     """Validate the effective configuration after field-level overrides."""
     if "network" in values:
         raise ValueError(
@@ -903,18 +1073,37 @@ def _parse_config_values(values: dict[str, Any]) -> AppConfig:
             "Der MCP-Servername 'okf' ist reserviert, wenn [okf] konfiguriert ist."
         )
     knowledge_values = values.get("knowledge", {})
-    if not isinstance(knowledge_values, dict) or set(knowledge_values) - {"vector"}:
+    if not isinstance(knowledge_values, dict) or set(knowledge_values) - {
+        "vector", "mcp_servers", "max_tool_calls", "max_context_chars",
+    }:
         raise ValueError("[knowledge] contains unknown options.")
     vector_values = knowledge_values.get("vector")
     if vector_values is not None and not isinstance(vector_values, dict):
         raise ValueError("[knowledge.vector] muss eine Tabelle sein.")
     knowledge_vector = _vector_config(vector_values, has_okf=okf is not None) if vector_values is not None else None
+    knowledge = None
+    if "mcp_servers" in knowledge_values:
+        if okf is not None or knowledge_vector is not None:
+            raise ValueError("Use either named Knowledge MCP servers or legacy [okf]/[knowledge.vector], not both.")
+        names = knowledge_values["mcp_servers"]
+        if not isinstance(names, list):
+            raise ValueError("knowledge.mcp_servers must be an array of server names.")
+        knowledge = KnowledgeConfig(
+            tuple(names),
+            knowledge_values.get("max_tool_calls", DEFAULT_OKF_MAX_TOOL_CALLS),
+            knowledge_values.get("max_context_chars", 100_000),
+        )
+        unknown = set(knowledge.mcp_servers) - {s.name for s in mcp_servers} - {"os", "data"}
+        if unknown:
+            raise ValueError(f"Unknown Knowledge MCP servers: {sorted(unknown)}")
+    elif set(knowledge_values) - {"vector"}:
+        raise ValueError("Knowledge limits require knowledge.mcp_servers.")
     from cli_agent.settings.output_labels import parse_output_policy, parse_output_position
     return AppConfig(
         output_ai_label=parse_output_policy(values.get("output", {}), "ai_label"),
         output_ai_label_position=parse_output_position(values.get("output", {})),
         knowledge_vector=knowledge_vector,
-        dump_llm_context=_bool_value(values, "dump_llm_context", False, section="Root-Konfiguration"),
+        knowledge=knowledge,
         agent=_agent_config(values.get("agent", {})),
         ui=_ui_config(values.get("ui", {})),
         model=_model_config(model_values),
@@ -949,6 +1138,11 @@ def load_config(path: Path | None = None, *, workspace: Path | None = None) -> A
             merge_project_overrides, read_project_overrides,
         )
         overrides = read_project_overrides(workspace)
+        project_logging = overrides.get("logging", {})
+        if not isinstance(project_logging, dict):
+            raise ValueError("Project [logging] must be a table.")
+        if {"file", "max_bytes", "backup_count"} & project_logging.keys():
+            raise ValueError("Project [logging] may not override file, max_bytes or backup_count.")
         if "skills" in overrides:
             project_skills = overrides["skills"]
             if not isinstance(project_skills, dict) or set(project_skills) - {"enabled", "disabled", "config", "context_files", "context_collections", "tools", "disabled_tools", "script_execution"}:

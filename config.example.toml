@@ -4,7 +4,6 @@
 # separate in the machine-wide admin_config.toml. In particular, [network] is
 # not valid here and cannot override administrator allowlists.
 
-dump_llm_context = false # legacy; requires admin logging.allow_debug_trace
 
 # Optional IANA timezone for the current time in the system prompt.
 # Without it, the local system timezone is used.
@@ -12,6 +11,15 @@ dump_llm_context = false # legacy; requires admin logging.allow_debug_trace
 # timezone = "Europe/Berlin"
 # evidence_enabled = true  # false also disables sub-runs
 # sub_runs_enabled = true  # false disables delegation only
+
+# Optional structured output modes for managed phases (default: "tool").
+# "prompted": schema in prompt; "native": provider JSON Schema response format.
+# [agent.planning]
+# output_mode = "prompted"
+# [agent.knowledge]
+# output_mode = "tool"
+# [agent.sub_run]
+# output_mode = "native"
 
 # Optional native external A2A delegation, authorized by admin policy:
 # [[a2a_agents]]
@@ -30,8 +38,9 @@ backup_count = 3
 [model]
 provider = "ollama"
 model = "qwen3.5:9b"
-base_url = "http://localhost:11434"
+base_url = "http://localhost:11434/v1"
 timeout = 120
+# Optional session guard; configure the actual context window in Ollama.
 # context_length = 24576
 
 # OpenAI-compatible model endpoint:
@@ -50,7 +59,7 @@ timeout = 120
 # An explicitly false value also disables legacy VISION_* environment settings.
 [vision]
 enabled = false
-# model = "specialized-vision-model" # used for image extraction, visual validation and os__analyze_image
+# model = "specialized-vision-model" # used for image extraction, visual validation and analyze_image
 # timeout = 300
 # provider = "openai"
 # base_url = "https://llm.example.org/v1"
@@ -116,21 +125,25 @@ enabled = false
 # are intentionally restricted to administratively controlled stdio profiles.
 
 # -----------------------------------------------------------------------------
-# Optional OKF knowledge repository
-# -----------------------------------------------------------------------------
-# repository is a user-selected read-only knowledge root. It may intentionally
-# be outside the project workspace and is currently not restricted by an
-# admin-side OKF root allowlist. In managed deployments, use only centrally
-# reviewed/configured knowledge repositories whose contents may be sent to the
-# configured LLM. A normal folder is not exposed as generic Markdown: a
-# readable index.md must exist directly in the configured root. No recursive
-# OKF discovery is performed below that root.
-# [okf]
-# repository = "C:/dev/knowledge/okf/bundle"
-# max_tool_calls = 200
-# max_read_bytes = 2560000
-# compress_min_chars = 20000
-# required = true
+# Named Knowledge MCP sources (explicit opt-in).
+# [knowledge]
+# mcp_servers = ["docs"] # optionally include "os" with an independent workspace grant
+# max_tool_calls = 25
+# max_context_chars = 100000
+#
+# [[mcp_servers]]
+# name = "docs"
+# builtin = "okf" # or "chromadb" / "lancedb" with corresponding config
+# main_enabled = false
+# [mcp_servers.config]
+# repository = "C:/knowledge/okf"
+#
+# See docs/knowledge/named-knowledge-mcps.md for vector settings and external MCPs.
+#
+# Standalone SQLite indexing: see docs/knowledge/knowledge-vector.md.
+
+# Optional ChromaDB support: pip install 'shuewe-cli-agent[rag]'
+# Optional LanceDB support: pip install 'shuewe-cli-agent[lance]'
 
 # Optional labeling of explicit model output files (default: none).
 # [output]

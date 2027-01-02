@@ -18,7 +18,7 @@ def test_flag_aliases(flag):
 def test_regenerate_only_schema_invalid(tmp_path, monkeypatch):
     (tmp_path / "prompt.md").write_text("test", encoding="utf-8")
     (tmp_path / "config.toml").write_text(
-        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434"\n',
+        '[model]\nprovider = "ollama"\nmodel = "test"\nbase_url = "http://localhost:11434/v1"\n',
         encoding="utf-8",
     )
     (tmp_path / "schema.json").write_text(json.dumps({

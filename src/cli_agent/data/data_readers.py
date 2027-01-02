@@ -234,6 +234,36 @@ class DataReadMixin:
             raise DataOperationError("JSON contains too many tables (maximum 20).")
         return found
 
+    def _registered_artifact_text(self, path: str) -> str | None:
+        if self.artifact_reader is None:
+            return None
+        from cli_agent.security.mcp_result_artifacts import ArtifactError
+        try:
+            raw = self.artifact_reader.read(path)
+            if raw is None:
+                return None
+            if len(raw) > MAX_DATA_FILE_BYTES:
+                raise DataOperationError("Data artifact exceeds the file size limit.")
+            return raw.decode("utf-8")
+        except (ArtifactError, UnicodeError) as exc:
+            raise DataOperationError("Session artifact is unavailable or invalid.") from exc
+
+    def _read_text_records(self, data: str, data_format: str, *, table_index: int,
+                           records_path: str | None) -> tuple[list[str], list[Record]]:
+        if data_format == "markdown":
+            if records_path is not None:
+                raise DataOperationError("records_path is allowed only for JSON.")
+            return self._read_markdown_text(data, table_index=table_index)
+        if table_index != 0:
+            raise DataOperationError("table_index is allowed only for Markdown data.")
+        if data_format == "json":
+            return self._read_json_array(data, records_path=records_path)
+        if records_path is not None:
+            raise DataOperationError("records_path is allowed only for JSON.")
+        if data_format in {"csv", "tsv"}:
+            return self._read_delimited_text(data, delimiter="," if data_format == "csv" else "\t")
+        return self._read_json_lines_text(data)
+
     def _read_records(
         self,
         path: str | None = None,
@@ -267,38 +297,25 @@ class DataReadMixin:
                     "Unsupported inline data format. Allowed formats: "
                     "csv, tsv, json, jsonl, ndjson and markdown."
                 )
-            if normalized_format == "markdown":
-                if records_path is not None:
-                    raise DataOperationError("records_path is allowed only for JSON.")
-                return self._read_markdown_text(
-                    data,
-                    table_index=table_index,
-                )
-            if table_index != 0:
-                raise DataOperationError(
-                    "table_index is allowed only for Markdown data."
-                )
-            if normalized_format in {"csv", "tsv"}:
-                if records_path is not None:
-                    raise DataOperationError("records_path is allowed only for JSON.")
-                return self._read_delimited_text(
-                    data,
-                    delimiter="," if normalized_format == "csv" else "\t",
-                )
-            if normalized_format == "json":
-                return self._read_json_array(data, records_path=records_path)
-            if records_path is not None:
-                raise DataOperationError("records_path is allowed only for JSON.")
-            return self._read_json_lines_text(data)
+            return self._read_text_records(
+                data, normalized_format, table_index=table_index, records_path=records_path,
+            )
 
         if data_format is not None:
             raise DataOperationError(
                 "data_format may only be used together with data."
             )
+        artifact = self._registered_artifact_text(path)
+        if artifact is not None:
+            suffix = self._validate_suffix(Path(path))
+            fmt = "markdown" if suffix in {".md", ".markdown"} else suffix[1:]
+            return self._read_text_records(
+                artifact, fmt, table_index=table_index, records_path=records_path,
+            )
         if self.workspace is None:
             raise DataOperationError(
-                "File access is not enabled for Data MCP. "
-                "Use inline data or start cli-agent with "
+                "File access denied: only registered session artifacts may be read without workspace access. "
+                "For regular workspace files start cli-agent with "
                 "--with-os-read or --with-os-write."
             )
 
@@ -479,22 +496,91 @@ class DataReadMixin:
             rows.append(record)
         return columns, rows
 
-    @classmethod
-    def _read_json_array(
-        cls, data: str, *, records_path: str | None = None
-    ) -> tuple[list[str], list[Record]]:
-        try:
-            raw = json.loads(data, parse_float=Decimal, parse_constant=_reject_json_constant)
-        except json.JSONDecodeError as exc:
-            raise DataOperationError(
-                f"Invalid JSON: {exc.msg}"
-            ) from exc
+    @staticmethod
+    def _parse_json_for_records(data: str) -> Any:
+        raw = json.loads(data, parse_float=Decimal, parse_constant=_reject_json_constant)
         if isinstance(raw, dict) and raw.get("scalar_encoding") == SCALAR_ENCODING:
             # Generated artifacts encode genuine Decimal values explicitly;
             # their untagged JSON numbers originate from binary float64 and
             # must round-trip as floats, including subnormal values.
             raw = json.loads(data, parse_constant=_reject_json_constant)
-        selected = cls._resolve_json_pointer(raw, records_path)
+        return raw
+
+    @classmethod
+    def _read_json_array(
+        cls, data: str, *, records_path: str | None = None
+    ) -> tuple[list[str], list[Record]]:
+        try:
+            raw = cls._parse_json_for_records(data)
+        except json.JSONDecodeError as exc:
+            raise DataOperationError(f"Invalid JSON: {exc.msg}") from exc
+
+        # An explicit pointer (including the empty pointer for the root) is
+        # authoritative. Never substitute another table for an invalid pointer.
+        if records_path is not None:
+            try:
+                return cls._normalize_selected_json_records(
+                    raw, cls._resolve_json_pointer(raw, records_path), records_path,
+                )
+            except DataOperationError as exc:
+                candidates, complete = cls._discover_json_record_sets(raw, max_candidates=8)
+                raise DataOperationError(
+                    f"{exc} {cls._record_path_hint(candidates, complete)}"
+                ) from exc
+
+        root_error = None
+        if isinstance(raw, list):
+            if len(raw) > MAX_DATA_ROWS:
+                return cls._normalize_json_records(raw)
+            try:
+                return cls._normalize_json_records(raw)
+            except DataOperationError as exc:
+                root_error = exc
+
+        candidates, complete = cls._discover_json_record_sets(raw, max_candidates=8)
+        if len(candidates) > 1:
+            raise DataOperationError(
+                "Multiple JSON record arrays found; specify records_path. "
+                + cls._record_path_hint(candidates, complete)
+            )
+        if not complete:
+            raise DataOperationError(
+                "JSON record discovery is incomplete; specify records_path. "
+                + cls._record_path_hint(candidates, complete)
+            )
+        if not candidates:
+            if root_error is not None:
+                raise root_error
+            raise DataOperationError(
+                "No recognizable JSON record array found; specify records_path or use inspect_json(path)."
+            )
+        pointer = candidates[0]["records_path"]
+        return cls._normalize_selected_json_records(raw, cls._resolve_json_pointer(raw, pointer), pointer)
+
+    @staticmethod
+    def _record_path_hint(candidates: list[dict[str, Any]], complete: bool) -> str:
+        """Bound error hints to JSON-escaped pointers, never row contents."""
+        pointers = []
+        for candidate in candidates:
+            encoded = json.dumps(candidate["records_path"], ensure_ascii=True)
+            if len(encoded) <= 256:
+                pointers.append(encoded)
+            else:
+                complete = False  # Never suggest a truncated (invalid) pointer.
+        if len(pointers) == 1 and complete:
+            return (
+                f"Available records_path candidates: [{pointers[0]}]. "
+                "Retry with this pointer or omit records_path for automatic selection."
+            )
+        hint = "Available records_path candidates: [" + ", ".join(pointers) + "]."
+        if not complete:
+            hint += " Candidate list is incomplete."
+        return hint + " Use inspect_json(path) to discover record arrays if needed."
+
+    @classmethod
+    def _normalize_selected_json_records(
+        cls, raw: Any, selected: Any, records_path: str,
+    ) -> tuple[list[str], list[Record]]:
         if isinstance(raw, dict) and raw.get("scalar_encoding") == SCALAR_ENCODING and isinstance(selected, list):
             restored = []
             for row in selected:
@@ -560,38 +646,60 @@ class DataReadMixin:
 
     def inspect_json(self, path: str) -> str:
         """Discover JSON record arrays without returning their values."""
-        if self.workspace is None:
-            raise DataOperationError("File access is not enabled.")
-        file_path = self.workspace.resolve_readable_file(path, direct=True)
-        if file_path.suffix.casefold() != ".json":
-            raise DataOperationError("inspect_json requires a .json file.")
-        if file_path.stat().st_size > MAX_DATA_FILE_BYTES:
-            raise DataOperationError("JSON file exceeds the size limit.")
+        artifact = self._registered_artifact_text(path)
+        if artifact is not None:
+            if Path(path).suffix.casefold() != ".json":
+                raise DataOperationError("inspect_json requires a .json file.")
+        else:
+            if self.workspace is None:
+                raise DataOperationError("File access denied: only registered session artifacts may be read without workspace access.")
+            file_path = self.workspace.resolve_readable_file(path, direct=True)
+            if file_path.suffix.casefold() != ".json":
+                raise DataOperationError("inspect_json requires a .json file.")
+            if file_path.stat().st_size > MAX_DATA_FILE_BYTES:
+                raise DataOperationError("JSON file exceeds the size limit.")
         try:
-            raw = json.loads(file_path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+            text = artifact if artifact is not None else file_path.read_text(encoding="utf-8")
+            raw = self._parse_json_for_records(text)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise DataOperationError("Could not parse JSON file.") from exc
+        discovered, complete = self._discover_json_record_sets(raw)
+        return json.dumps({"source": path, "record_sets": discovered, "complete": complete}, ensure_ascii=False)
+
+    @classmethod
+    def _discover_json_record_sets(
+        cls, raw: Any, *, max_candidates: int = 50,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Find readable tables, reporting when bounded discovery is incomplete."""
         discovered: list[dict[str, Any]] = []
         inspected = 0
         complete = True
 
-        def visit(value: Any, pointer: str, depth: int) -> None:
+        def visit(value: Any, pointer: str, depth: int, declared_table: bool = False) -> None:
             nonlocal inspected, complete
-            if depth > 16 or inspected >= 10_000 or len(discovered) >= 50:
+            if depth > 16 or inspected >= 10_000 or len(discovered) >= max_candidates:
                 complete = False
                 return
             inspected += 1
             if isinstance(value, list):
-                if value and all(isinstance(row, dict) for row in value):
-                    # Only describe arrays that the regular tabular reader accepts.
+                # Empty nested arrays are ambiguous unless a schema is
+                # explicitly declared next to /rows. An empty root array is
+                # also accepted by the ordinary reader.
+                if (value and all(isinstance(row, dict) for row in value)) or (
+                    not value and (pointer == "" or declared_table)
+                ):
                     try:
-                        columns, _ = self._normalize_json_records(value)
+                        columns, _ = cls._normalize_selected_json_records(raw, value, pointer)
                     except DataOperationError:
                         pass
                     else:
                         discovered.append({"records_path": pointer, "row_count": len(value), "columns": columns[:100], "columns_complete": len(columns) <= 100})
                         return
                 if len(value) > 20:
+                    # Scalar-only arrays (e.g. wide table column schemas)
+                    # cannot hide nested candidates, so no traversal is needed.
+                    if all(not isinstance(item, (dict, list)) for item in value):
+                        return
                     complete = False
                 for index, item in enumerate(value[:20]):
                     visit(item, f"{pointer}/{index}", depth + 1)
@@ -600,10 +708,10 @@ class DataReadMixin:
                     complete = False
                 for key, item in list(value.items())[:100]:
                     escaped = key.replace("~", "~0").replace("/", "~1")
-                    visit(item, f"{pointer}/{escaped}", depth + 1)
+                    visit(item, f"{pointer}/{escaped}", depth + 1, key == "rows" and "columns" in value)
 
         visit(raw, "", 0)
-        return json.dumps({"source": path, "record_sets": discovered, "complete": complete}, ensure_ascii=False)
+        return discovered, complete
 
     @classmethod
     def _read_json_lines_text(

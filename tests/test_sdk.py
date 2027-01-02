@@ -19,6 +19,18 @@ def test_sdk_defaults_ignore_system_admin_config(monkeypatch):
     assert agent._config.model.model == "test"
 
 
+def test_sdk_model_retry_config_accepts_dataclass_roundtrip_and_explicit_policy():
+    from dataclasses import asdict
+    from cli_agent.models.model import ModelRetryPolicy
+    from cli_agent.settings.config import ModelConfig
+
+    policy = ModelRetryPolicy(max_attempts=3)
+    agent = AgentBuilder().with_project_config(**asdict(ModelConfig(retry=policy))).build()
+    assert agent._config.model.retry == policy
+    agent = AgentBuilder().with_project_config(model="test", retry=policy).build()
+    assert agent._config.model.retry == policy
+
+
 def test_sdk_python_admin_policy_does_not_read_system(monkeypatch):
     def unexpected():
         raise AssertionError("SDK must not read system admin policy")
@@ -167,9 +179,9 @@ def test_sdk_builtin_mcp_uses_configless_mode_and_effective_pdf_limit(tmp_path):
     assert os_args[os_args.index("--max-pdf-pages") + 1] == "217"
 
 
-def test_sdk_okf_flag_on_runtime_and_effective_config(tmp_path):
+def test_sdk_named_knowledge_flag_on_runtime_and_effective_config(tmp_path):
     from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, prepare_agent
-    from cli_agent.settings.config import AppConfig, OkfConfig
+    from cli_agent.settings.config import AppConfig, KnowledgeConfig
     from dataclasses import replace
     captured = {}
     class FakeAgent:
@@ -183,15 +195,13 @@ def test_sdk_okf_flag_on_runtime_and_effective_config(tmp_path):
         create_model_client=lambda *_args, **_kwargs: object(),
         agent_type=FakeAgent,
     )
-    repo = tmp_path / "knowledge"
-    repo.mkdir()
-    config = replace(AppConfig(), okf=OkfConfig(repository=str(repo)))
+    config = replace(AppConfig(), knowledge=KnowledgeConfig(("os",)))
     prepare_agent(
         OneShotRunOptions(workspace=tmp_path, prompt="test"),
         dependencies=deps, project_config=config, admin_config=AdminConfig(),
     )
     assert captured["sdk_configless"] is True
-    assert captured["okf"] == config.okf
+    assert captured["knowledge_config"] == config.knowledge
 
 
 def test_sdk_project_file_remains_protected_in_both_builtin_servers(tmp_path):
@@ -935,99 +945,26 @@ def test_sdk_synchronous_event_callback_does_not_block_loop_and_preserves_order(
     assert all(tid != event_loop_thread[0] for _, tid in seen)
 
 
-def test_sdk_in_memory_okf_relative_path_resolves_from_workspace(tmp_path):
-    from cli_agent.platform.execution import (
-        ExecutionDependencies, OneShotRunOptions, prepare_agent,
-    )
-    from cli_agent.settings.config import AppConfig, OkfConfig
+def test_sdk_legacy_okf_configuration_rejected(tmp_path):
+    from cli_agent.settings.config import OkfConfig
+    with pytest.raises(ValueError, match="migrate to named"):
+        AgentBuilder().with_project_config(workspace=tmp_path, okf=OkfConfig(repository="knowledge"))
+
+
+def test_sdk_default_project_config_retains_path_for_named_knowledge(monkeypatch, tmp_path):
+    from cli_agent.settings.config import AppConfig, KnowledgeConfig
     from dataclasses import replace
-    from cli_agent.runtime.agent import CliAgent
-
-    repo = tmp_path / "knowledge"
-    repo.mkdir()
-    captured = {}
-    class FakeAgent:
-        def __init__(self, workspace, _client, _servers, **kwargs):
-            captured["workspace"] = workspace
-            captured.update(kwargs)
-
-    deps = ExecutionDependencies(
-        load_config=lambda _: (_ for _ in ()).throw(AssertionError("unexpected config load")),
-        load_admin_config=lambda: (_ for _ in ()).throw(AssertionError("unexpected admin load")),
-        configure_logging=lambda *_: None,
-        create_model_client=lambda *_a, **_k: object(),
-        agent_type=FakeAgent,
-    )
-    project = replace(AppConfig(), okf=OkfConfig(repository="knowledge"))
-    prepared = prepare_agent(
-        OneShotRunOptions(workspace=tmp_path, prompt="test"),
-        dependencies=deps, project_config=project, admin_config=AdminConfig(),
-    )
-    assert prepared.config.okf.repository == str(repo)
-    # Check the actual runtime's normalizer, not just the SDK config.
-    runtime = CliAgent(tmp_path, object(), (), okf=prepared.config.okf,
-                       config_file=captured["config_file"])
-    assert runtime._okf_options.repository == repo.resolve()
-
-    project_file = tmp_path / "config" / "project.toml"
-    project_file.parent.mkdir()
-    prepared_with_file = prepare_agent(
-        OneShotRunOptions(workspace=tmp_path, prompt="test", config_file=project_file),
-        dependencies=deps, project_config=project, admin_config=AdminConfig(),
-    )
-    assert prepared_with_file.config.okf.repository == "knowledge"
-    with_file_runtime = CliAgent(tmp_path, object(), (), okf=prepared_with_file.config.okf,
-                                 config_file=captured["config_file"])
-    assert with_file_runtime._okf_options.repository == (project_file.parent / "knowledge").resolve()
-
-
-def test_sdk_default_project_config_retains_path_for_relative_okf(monkeypatch, tmp_path):
-    from cli_agent.settings.config import AppConfig, OkfConfig
-    from dataclasses import replace
-    from cli_agent.platform.execution import (
-        ExecutionDependencies, OneShotRunOptions, prepare_agent,
-    )
-    from cli_agent.runtime.agent import CliAgent
-
-    configuration_directory = tmp_path / "settings"
-    configuration_directory.mkdir()
-    default_file = configuration_directory / "config.toml"
-    default_file.write_text("[okf]\nrepository = 'knowledge'\n")
-    repository = configuration_directory / "knowledge"
-    repository.mkdir()
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-
+    default_file = tmp_path / "config.toml"
+    default_file.write_text('[knowledge]\nmcp_servers = ["os"]\n')
     monkeypatch.setattr("cli_agent.sdk.builder.default_config_file", lambda: default_file)
     monkeypatch.setattr(
         "cli_agent.sdk.builder.load_config",
-        lambda path=None: replace(AppConfig(), okf=OkfConfig(repository="knowledge")),
+        lambda path=None: replace(AppConfig(), knowledge=KnowledgeConfig(("os",))),
     )
     loaded = AgentBuilder().with_project_config().build()
     assert loaded._config_path == default_file
-
-    configless = AgentBuilder().with_project_config(workspace=workspace, okf=OkfConfig(repository="knowledge")).build()
+    configless = AgentBuilder().with_project_config(workspace=tmp_path, knowledge=KnowledgeConfig(("os",))).build()
     assert configless._config_path is None
-
-    captured = {}
-    class FakeAgent:
-        def __init__(self, _workspace, _model_client, _servers, **kwargs):
-            captured.update(kwargs)
-
-    deps = ExecutionDependencies(
-        configure_logging=lambda *_: None,
-        create_model_client=lambda *_a, **_k: object(),
-        agent_type=FakeAgent,
-    )
-    prepared = prepare_agent(
-        OneShotRunOptions(workspace=workspace, prompt="test", config_file=loaded._config_path),
-        dependencies=deps,
-        project_config=loaded._config,
-        admin_config=AdminConfig(),
-    )
-    runtime = CliAgent(workspace, object(), (), okf=prepared.config.okf,
-                       config_file=captured["config_file"])
-    assert runtime._okf_options.repository == repository.resolve()
 
 
 def test_sdk_inline_system_prompt_precedence_and_snapshot(tmp_path):
@@ -1328,6 +1265,23 @@ def test_sdk_planning_project_options_reach_runtime(tmp_path):
         AgentBuilder().with_project_config(planning_enabled="true")
 
 
+@pytest.mark.parametrize("with_roles", [False, True])
+def test_sdk_agent_override_preserves_role_exclusions(tmp_path, with_roles):
+    # The builder validates asdict(config.agent), which preserves tuples.
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[agent.main]\nexclude_mcp = ["energy", "climate"]\n'
+        '[agent.sub_run]\nexclude_mcp = ["os"]\n'
+        if with_roles else "[agent]\n",
+        encoding="utf-8",
+    )
+    built = AgentBuilder().with_project_config(
+        path=path, workspace=tmp_path, planning_enabled=True,
+    ).build()
+    assert built._config.agent.planning_enabled is True
+    assert built._config.agent.main.exclude_mcp == (("energy", "climate") if with_roles else ())
+    assert built._config.agent.sub_run.exclude_mcp == (("os",) if with_roles else ())
+
 @pytest.mark.parametrize("override,expected", [(None, 10), (0, 0), (3, 3)])
 def test_sdk_additional_knowledge_limit_uses_config_unless_overridden(tmp_path, override, expected):
     from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, prepare_agent
@@ -1367,3 +1321,57 @@ def test_sdk_telemetry_admin_override_is_explicit_and_boolean():
         AgentBuilder().with_admin_config(telemetry_enabled=1)
     with pytest.raises(TypeError):
         AgentBuilder().with_project_config(telemetry_enabled=True)
+
+
+def test_sdk_trusted_mcp_dataclasses_round_trip_through_strict_admin_schema():
+    from cli_agent.settings.admin_config import TrustedMcpServer, TrustedMcpToolApproval
+
+    approval = TrustedMcpToolApproval(name="search", contract_sha256="sha256:" + "a" * 64)
+    servers = (
+        TrustedMcpServer(
+            name="local", transport="stdio", command="{python}",
+            args=("probe.py",), env=(("PROBE_MODE", "safe"),),
+            required_workspace_access="read", trust_instructions=True,
+            auto_approve_tools=(approval,),
+        ),
+        TrustedMcpServer(
+            name="remote", transport="streamable_http", url="https://mcp.example.com/mcp",
+            headers=(("X-Example", "value"),), bearer_token_env="MCP_TEST_TOKEN",
+            auto_approve_tools=(approval,),
+        ),
+    )
+    policy = AgentBuilder().with_admin_config(
+        mcp_allowed_hosts=["mcp.example.com"], trusted_servers=servers,
+    ).build()._policy
+    assert policy.mcp.trusted_servers == servers
+
+
+@pytest.mark.parametrize(("transport", "unexpected"), [
+    ("stdio", {"url": "https://mcp.example.com/mcp"}),
+    ("stdio", {"headers": (("X-Example", "value"),)}),
+    ("stdio", {"bearer_token_env": "MCP_TEST_TOKEN"}),
+    ("streamable_http", {"command": "{python}"}),
+    ("streamable_http", {"args": ("probe.py",)}),
+    ("streamable_http", {"env": (("PROBE_MODE", "safe"),)}),
+])
+def test_sdk_trusted_mcp_rejects_nondefault_other_transport_fields(transport, unexpected):
+    from cli_agent.settings.admin_config import TrustedMcpServer
+
+    definition = (
+        {"command": "{python}"} if transport == "stdio"
+        else {"url": "https://mcp.example.com/mcp"}
+    )
+    server = TrustedMcpServer(name="probe", transport=transport, **definition, **unexpected)
+    with pytest.raises(ValueError, match="Invalid trusted_servers"):
+        AgentBuilder().with_admin_config(trusted_servers=(server,))
+
+
+def test_sdk_phase_output_mode_overrides():
+    agent = AgentBuilder().with_project_config(
+        planning_output_mode="prompted", knowledge_output_mode="native", sub_run_output_mode="prompted",
+    ).build()
+    assert agent._config.agent.planning.output_mode == "prompted"
+    assert agent._config.agent.knowledge.output_mode == "native"
+    assert agent._config.agent.sub_run.output_mode == "prompted"
+    with pytest.raises(ValueError, match="output_mode"):
+        AgentBuilder().with_project_config(planning_output_mode="text")

@@ -65,6 +65,24 @@ class BrowserAgent:
                  "messages": [{"role": "assistant", "content": "{}"}],
                  "processing_result": {"status": "supported"}}]
 
+    def working_tools_snapshot(self):
+        return [{"type": "function", "function": {"name": "agent__activate_skill",
+                "description": "Activate a skill", "parameters": {"type": "object"}}}]
+
+    def current_tools_snapshot(self):
+        return self.working_tools_snapshot() + [
+            {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+            for name, enabled in self.enabled_tools.items() if enabled
+        ]
+
+    def working_tool_discovery_snapshot(self):
+        return {"direct": ["agent__activate_skill"], "activated": [],
+                "deferred": [{"name": "os__read_file", "description": "Read"}]}
+
+    def current_tool_discovery_snapshot(self, definitions):
+        return {"direct": [t["function"]["name"] for t in definitions],
+                "activated": [], "deferred": []}
+
     def tool_states_snapshot(self):
         return [{"name": k, "enabled": v} for k, v in self.enabled_tools.items()]
 
@@ -159,6 +177,11 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
         uri = f"/sessions/{session.id}"
         working = (await client.get(uri + "/working-context", headers=headers)).json()
         assert working["messages"][0]["content"] == "hello"
+        assert working["working_tools"] == agents[0].working_tools_snapshot()
+        assert working["current_tools"] == agents[0].current_tools_snapshot()
+        assert working["working_tool_discovery"] == agents[0].working_tool_discovery_snapshot()
+        assert working["current_tool_discovery"] == agents[0].current_tool_discovery_snapshot(working["current_tools"])
+        assert {tool["name"] for tool in working["tools"]} == {"os__read_file"}
         assert working["knowledge_runs"][0]["status"] == "failed"
         assert working["knowledge_runs"][0]["messages"][0]["content"] == "knowledge input"
         assert working["cleanup_runs"][0]["id"] == "cleanup-1"
@@ -173,6 +196,15 @@ async def test_embedded_ui_auth_routes_and_state_lifecycle():
             headers={**headers, "Origin": ui["origin"]})).status_code == 200
         assert agents[0].context_enabled == {"file:0": False, "web:0": False}
         assert agents[0].enabled_tools["os__read_file"] is False
+        updated = (await client.get(uri + "/working-context", headers=headers)).json()
+        assert updated["working_tools"] == working["working_tools"]
+        assert updated["current_tools"] == working["working_tools"]
+        assert updated["tools"] == [{"name": "os__read_file", "enabled": False}]
+        # A visible but non-toggleable built-in must not acquire a new control
+        # endpoint merely because it appears in the diagnostic response.
+        assert (await client.patch(uri + "/context",
+            json={"tools": {"agent__activate_skill": False}},
+            headers={**headers, "Origin": ui["origin"]})).status_code == 400
         assert (await client.post(uri + "/reset", json={},
             headers={**headers, "Origin": "http://evil.example"})).status_code == 403
         assert (await client.post(uri + "/reset", json={},
@@ -304,7 +336,7 @@ def test_browser_rendering_failures_fall_back_to_plain_text():
 def test_local_exit_and_quit_are_not_sent_to_agent():
     from cli_agent.interfaces.web_ui_api import API_APP_JS
 
-    dispatch = API_APP_JS.split("async function dispatchAction(msg)", 1)[1]
+    dispatch = API_APP_JS.split('if (msg.type === "message") {', 1)[1]
     assert '["exit", "quit"].includes(msg.content.trim().toLowerCase())' in dispatch
     assert dispatch.index('await deleteUnusedSession(sessionId);') < dispatch.index(
         'api("/ag-ui", "POST", input)'
@@ -724,7 +756,10 @@ class Element {
   append(...children) { this.children.push(...children); }
   appendChild(child) { this.append(child); }
 }
-const document = {createElement: tag => new Element(tag)};
+const document = {
+  documentElement: {lang: "de"},
+  createElement: tag => new Element(tag)
+};
 const chat = new Element("chat");
 let activeToolGroup = null;
 let runId = "run-1";
@@ -756,11 +791,17 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 (async () => {
+  setToolDisplaySettings({
+    os__write_file: false, "external__search": "Dokumente recherchieren",
+    "external__other": {"de": "Weiteres Werkzeug", "en": "Other tool"}
+  });
   const unsafeName = '<img src=x onerror=alert(1)>';
   await watchRun("run-1", stream([
     {type: "TOOL_CALL_START", toolCallId: "a", toolCallName: unsafeName},
     {type: "TOOL_CALL_START", toolCallId: "a", toolCallName: unsafeName},
     {type: "TOOL_CALL_START", toolCallId: "b", toolCallName: "os__write_file"},
+    {type: "TOOL_CALL_START", toolCallId: "internal", toolCallName: "final_result"},
+    {type: "TOOL_CALL_RESULT", toolCallId: "internal", content: "success"},
     {type: "TOOL_CALL_ARGS", toolCallId: "b", delta: "private-arguments"},
     {type: "TOOL_CALL_END", toolCallId: "a"},
     {type: "TOOL_CALL_RESULT", toolCallId: "a", content: "success"},
@@ -771,8 +812,11 @@ function assert(condition, message) {
   assert(chat.children.length === 1, "expected one collapsible group");
   assert(chat.children[0].tag === "details" && chat.children[0].open,
     "tool calls are not expandable");
-  assert(activeToolGroup.calls.size === 2, "duplicate call counted twice");
-  assert(activeToolGroup.summary.textContent === "Tool-Aufrufe (2)", "wrong count");
+  assert(activeToolGroup.calls.size === 3, "duplicate call counted twice or hidden call lost");
+  assert(activeToolGroup.summary.textContent === "Tool-Aufrufe (1)", "hidden call counted");
+  assert(activeToolGroup.rows.get("b").hidden, "configured hidden tool visible");
+  assert(activeToolGroup.rows.get("internal").hidden, "internal output tool visible");
+  assert(activeToolGroup.calls.get("b").dataset.toolName === "os__write_file", "canonical name lost");
   assert(activeToolGroup.list.children[0].children[0].textContent === unsafeName,
     "tool names must be inserted as textContent");
   assert(activeToolGroup.calls.get("a").textContent === "Erfolgreich", "missing success");
@@ -797,6 +841,8 @@ function assert(condition, message) {
     {type: "RUN_FINISHED"}
   ]));
   assert(chat.children.length === 2, "new turn reused previous group");
+  assert(activeToolGroup.rows.get("c").children[0].textContent === "Dokumente recherchieren", "configured label missing");
+  assert(activeToolGroup.rows.get("d").children[0].textContent === "Weiteres Werkzeug", "locale label missing");
   assert(activeToolGroup.calls.get("c").textContent === "Fehler", "missing error");
   assert(activeToolGroup.calls.get("d").textContent === "Beendet", "unknown status leaked");
   assert(!JSON.stringify(chat).includes("private-tool-output"), "tool result leaked into UI");
@@ -847,7 +893,9 @@ class Element {
   remove() {}
   scrollIntoView() {}
 }
-const document = {createElement: tag => new Element(tag), body: new Element("body")};
+const document = {createElement: tag => new Element(tag), body: new Element("body"),
+  documentElement: {lang: "de"}
+};
 const chat = new Element("chat");
 let activeToolGroup = null;
 let runId = "run-1";
@@ -880,6 +928,7 @@ function stream(events) {
   })}};
 }
 (async () => {
+  setToolDisplaySettings({agent__publish_artifact: false});
   const url = "/threads/~dGhyZWFk/artifacts/" + "a".repeat(32);
   const documentPart = {
     type: "document", source: {type: "url", value: url, mimeType: "text/csv"},
@@ -896,6 +945,8 @@ function stream(events) {
   await watchRun("run-1", stream(events));
   const row = activeToolGroup.list.children[0];
   assert(row.children.length === 3, "missing or duplicate download button");
+  assert(!row.hidden && !activeToolGroup.details.hidden, "hidden tool suppressed a valid download");
+  assert(activeToolGroup.summary.textContent === "Tool-Aufrufe (1)", "visible download not counted");
   const button = row.children[2];
   assert(button.textContent === "Herunterladen: report.csv", "wrong filename");
   assert(activeToolGroup.calls.get("publish").dataset.state === "success", "wrong status");
@@ -916,6 +967,7 @@ function stream(events) {
     {type: "RUN_FINISHED"}
   ]));
   assert(activeToolGroup.list.children[0].children.length === 2, "unsafe download exposed");
+  assert(activeToolGroup.details.hidden, "empty hidden-only tool group visible");
   assert(activeToolGroup.calls.get("unsafe").dataset.state === "finished", "unsafe result status");
   console.log("ok");
 })().catch(error => {console.error(error); process.exitCode = 1;});
@@ -991,6 +1043,7 @@ let sessionId = "session-1";
 let aguiMessages = [];
 let runId = null;
 let busy = true;
+let pausedInterruptId = null;
 let attempts = 0;
 let closed = 0;
 const buttons = [{disabled: false}, {disabled: false}];
@@ -1347,5 +1400,504 @@ async def test_ui_system_prompt_override_is_project_opt_in_and_session_local(ena
             third = await service.create()
             assert third.agent.base_system_prompt == "Project default"
             assert third.system_prompt_snapshot()["overridden"] is False
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_browser_index_renders_only_once(monkeypatch):
+    from cli_agent.interfaces import web_ui
+    calls = []
+    original = web_ui.render_index_html
+    def counted(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(web_ui, 'render_index_html', counted)
+    service = AgentApiService(BrowserAgent)
+    session = await service.create()
+    ui = {'token': 'browser-secret', 'session_id': session.id, 'registry': BrowserSessionRegistry(service, session.id), 'origin': 'http://127.0.0.1:9191', 'info': {}}
+    try:
+        app = create_app(service, ui=ui)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:9191') as client:
+            first = await client.get('/')
+            second = await client.get('/')
+            assert first.status_code == second.status_code == 200
+            assert first.text == second.text
+        assert len(calls) == 1
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ui_evidence_crud_live_reads_busy_write_guard_and_lease(tmp_path):
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    from cli_agent.interfaces.session_persistence import SessionPersistence
+
+    def factory(session):
+        agent = BrowserAgent(session)
+        agent.history = []
+        agent._evidence_state = ProductEvidenceSession()
+        return agent
+
+    service = AgentApiService(factory, session_storage=SessionPersistence(tmp_path))
+    first = await service.create()
+    second = await service.create()
+    state = first.agent._evidence_state
+    state.register_result("private", tool_name="sensor", content="RAW-PRIVATE-RESULT")
+    state.add_evidence({"id": "validated", "type": "observation", "statement": "Original",
+                        "source_refs": ["S1"]})
+    state.evidences["validated"]["validation_status"] = "supported"
+    registry = BrowserSessionRegistry(service, first.id)
+    registry.register(second.id)
+    ui = {"token": "browser-secret", "origin": "http://127.0.0.1:9191",
+          "registry": registry, "session_id": first.id, "info": {}}
+    headers = {**browser_headers(), "Origin": ui["origin"], "X-Cli-Agent-Lease": registry.claim(first.id)}
+    other = {**headers, "X-Cli-Agent-Lease": registry.claim(second.id)}
+    url = f"/ui/sessions/{first.id}/evidences"
+    edit = {"id": "validated", "type": "calculation", "statement": "<script>corrected</script>", "source_refs": ["S1"]}
+    new = {"id": "human", "type": "hypothesis", "statement": "User premise", "source_refs": []}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service, ui=ui)),
+                                     base_url=ui["origin"]) as client:
+            assert (await client.get(url, headers=other)).status_code == 403
+            assert (await client.get(url, headers={"Authorization": "Bearer " + service.token})).status_code == 403
+            assert (await client.patch(url, headers=other, json=edit)).status_code == 403
+            data = (await client.get(url, headers=headers)).json()
+            assert data["editable"] and data["evidences"][0]["validation_status"] == "supported"
+            assert "RAW-PRIVATE-RESULT" not in str(data)
+            assert (await client.get(url + "?source_ref=S1", headers=other)).status_code == 403
+            assert (await client.get(url + "?source_ref=S1", headers={"Authorization": "Bearer " + service.token})).status_code == 403
+            source = await client.get(url + "?source_ref=S1", headers=headers)
+            assert source.status_code == 200 and source.headers["cache-control"] == "no-store"
+            assert source.json()["content"] == "RAW-PRIVATE-RESULT"
+            assert source.json()["available"] is True
+            assert (await client.get(url + "?source_ref=S999", headers=headers)).status_code == 404
+            assert (await client.get(url + "?source_ref=S1&offset=-1", headers=headers)).status_code == 400
+            assert (await client.get(url + "?offset=1", headers=headers)).status_code == 400
+            # A committed finding appears even while a run is in progress.
+            first._busy = True
+            try:
+                state.add_evidence({"id": "live", "type": "observation", "statement": "Live",
+                                    "source_refs": ["S1"]})
+                live = (await client.get(url, headers=headers)).json()
+                assert not live["editable"]
+                assert {e["id"] for e in live["evidences"]} == {"validated", "live"}
+                first.agent._coordinator_evidence_state = state
+                child = ProductEvidenceSession()
+                first.agent._evidence_state = child
+                page_text = "😀" * 65_536 + "child-only"
+                child.register_result("child", tool_name="sensor", content=page_text)
+                child.register_result("missing", tool_name="sensor")
+                child.add_evidence({"id": "child-only", "type": "observation", "statement": "Child", "source_refs": ["S1", "S2"]})
+                first.agent._sub_runs = [{"id": "sub-private", "status": "running", "evidence_state": child}]
+                try:
+                    delegated = (await client.get(url, headers=headers)).json()
+                    assert delegated == {**live, "sub_runs": ["sub-private"]}
+                    child_url = url + "?run_id=sub-private"
+                    local = (await client.get(child_url, headers=headers)).json()
+                    assert not local["editable"] and [e["id"] for e in local["evidences"]] == ["child-only"]
+                    assert "child-only" not in str(delegated)
+                    assert "😀" not in str(local)
+                    page = (await client.get(child_url + "&source_ref=S1", headers=headers)).json()
+                    assert page["content"] == page_text[:65_536] and page["next_offset"] == 65_536
+                    tail = (await client.get(child_url + "&source_ref=S1&offset=65536", headers=headers)).json()
+                    assert tail["content"] == "child-only" and tail["next_offset"] is None and tail["previous_offset"] == 0
+                    assert not (await client.get(child_url + "&source_ref=S2", headers=headers)).json()["available"]
+                    assert (await client.get(url + "?run_id=sub-unknown&source_ref=S1", headers=headers)).status_code == 404
+                    assert (await client.get(url + "?source_ref=S1", headers=headers)).json()["content"] == "RAW-PRIVATE-RESULT"
+                    assert (await client.get(child_url + "&source_ref=S1", headers=other)).status_code == 403
+                    assert (await client.patch(child_url, headers=headers, json=edit)).status_code == 400
+                finally:
+                    first.agent._evidence_state = state
+                    del first.agent._coordinator_evidence_state
+                for method, body in (("POST", new), ("PATCH", edit), ("DELETE", {"evidence_ids": ["live"]})):
+                    assert (await client.request(method, url, headers=headers, json=body)).status_code == 409
+            finally:
+                first._busy = False
+            first.agent._sub_runs[0]["status"] = "completed"
+            finished = (await client.get(url + "?run_id=sub-private", headers=headers)).json()
+            assert not finished["editable"] and finished["evidences"][0]["id"] == "child-only"
+            assert (await client.patch(url + "?run_id=sub-private", headers=headers, json=new)).status_code == 400
+            state.sync_evidence_sources()
+            original_ref = state.evidence_source_refs["validated"]
+            original_snapshot = (await client.get(url + "?source_ref=" + original_ref, headers=headers)).json()["content"]
+            assert "Original" in original_snapshot
+            # A pending approval/frontend response is not a manual-pause write window.
+            first._pending_interrupt = {"id": "approval"}
+            try:
+                assert not (await client.get(url, headers=headers)).json()["editable"]
+                assert (await client.patch(url, headers=headers, json=edit)).status_code == 409
+            finally:
+                first._pending_interrupt = None
+            assert (await client.patch(url, headers=headers, json={**edit, "validation_status": "supported"})).status_code == 400
+            assert (await client.patch(url, headers=headers, json={**edit, "source_refs": ["S99"]})).status_code == 400
+            assert state.evidences["validated"]["validation_status"] == "supported"
+            response = await client.patch(url, headers=headers, json=edit)
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            assert state.evidences["validated"]["validation_status"] == "user_provided"
+            assert state.evidences["validated"]["statement"] == edit["statement"]
+            assert (await client.get(url + "?source_ref=" + original_ref, headers=headers)).json()["content"] == original_snapshot
+            assert (await client.post(url, headers=headers, json=new)).status_code == 200
+            assert (await client.post(url, headers=headers, json=new)).status_code == 400
+            assert not second.agent._evidence_state.evidences
+            # The existing persistence layer retains the user marker and source.
+            saved = service.session_storage.save(first, "Manual")
+            restored = service.session_storage.load(saved["id"])["evidence"]
+            assert restored.evidences["human"]["validation_status"] == "user_provided"
+            assert restored.evidences["human"]["tool_calls"][0]["call_id"] in restored.source_payloads
+            assert (await client.request("DELETE", url, headers=headers, json={"evidence_ids": ["validated"]})).status_code == 200
+            assert "validated" not in state.evidences
+            first.agent._evidence_state = None
+            assert not (await client.get(url, headers=headers)).json()["enabled"]
+            assert (await client.post(url, headers=headers, json=new)).status_code == 409
+    finally:
+        await service.shutdown()
+
+
+def test_evidence_browser_live_read_and_edit_controls():
+    import shutil
+    import subprocess
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    view = API_APP_JS.split("  function initializeEvidenceDialog() {", 1)[1].split(
+        "  initializeEvidenceDialog();", 1)[0]
+    script = r'''
+const assert = require("node:assert/strict");
+class Element {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.events = {}; this.hidden = true;
+    this.value = ""; this.textContent = ""; this.open = false; this.dataset = {};
+    this.classList = {contains: () => false};
+  }
+  addEventListener(type, cb) { this.events[type] = cb; }
+  append(...children) { this.children.push(...children); }
+  replaceChildren() { this.children = []; }
+  querySelectorAll(selector) { return this.children.flatMap(x =>
+    [ ...(selector === "button[data-evidence-mutation]" && x.dataset.evidenceMutation ? [x] : []), ...x.querySelectorAll(selector) ]); }
+  querySelector(selector) { return element(selector); }
+  focus() {}
+  scrollIntoView() {}
+  set innerHTML(_) { throw Error("unsafe rendering"); }
+}
+const elements = new Map();
+function element(selector) {
+  if (!elements.has(selector)) elements.set(selector, new Element(selector));
+  return elements.get(selector);
+}
+const document = {querySelector: element, createElement: tag => new Element(tag)};
+const contextPanelEvidences = new Element("panel");
+const contextTabEvidences = {hidden: false};
+const contextRunSelect = {value: "main", options: [{value: "main"}, {value: "sub-1"}]};
+const workingContextDialog = new Element("dialog");
+let refreshEvidencePanel = () => {};
+let refreshes = 0;
+function requestWorkingContext() { refreshes++; }
+let callback;
+const window = {setInterval: cb => (callback = cb, 13), clearInterval: id => {
+  assert.equal(id, 13); callback = null;
+}, addEventListener() {}, confirm: () => true};
+const t = key => key;
+let busy = true;
+let pausedInterruptId = null;
+let sessionId = "owner";
+const calls = [];
+const record = {id: "finding", type: "observation", statement: "<img onerror=alert(1)>",
+  validation_status: "supported", sources: [{ref: "S1", type: "read", label: ""}]};
+let snapshot = {enabled: true, editable: false, evidences: [record], sources: record.sources, sub_runs: ["sub-1"]};
+const content = "<script>alert(1)</script>";
+async function api(path, method = "GET", body) {
+  assert.ok(path.startsWith("/ui/sessions/owner/evidences"));
+  calls.push({path, method, body});
+  if (path.includes("source_ref=")) return {json: async () => ({ref: "S1", type: "read", available: true,
+    content, offset: 0, total_chars: content.length, previous_offset: null, next_offset: null})};
+  if (path.includes("run_id=sub-1")) return {json: async () => ({...snapshot, editable: false, evidences: [{...record, id: "child"}]})};
+  return {json: async () => snapshot};
+}
+''' + "function initializeEvidenceDialog() {" + view + r'''
+initializeEvidenceDialog();
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  workingContextDialog.open = true;
+  refreshEvidencePanel();
+  await tick();
+  const list = element("#evidence-list");
+  assert.equal(list.children[0].children[2].textContent, record.statement);
+  assert.equal(element("#evidence-add").disabled, true);
+  assert.ok(list.querySelectorAll("button[data-evidence-mutation]").every(x => x.disabled));
+  list.children[0].children[3].children[0].events.click();
+  await tick();
+  assert.equal(element("#evidence-source-content").textContent, content);
+  assert.ok(calls.at(-1).path.includes("run_id=main&source_ref=S1"));
+  snapshot = {...snapshot, evidences: [record, {...record, id: "live"}]};
+  callback(); await tick();
+  assert.equal(list.children.length, 2);
+  pausedInterruptId = "pause-id"; snapshot = {...snapshot, editable: true};
+  callback(); await tick();
+  assert.equal(element("#evidence-add").disabled, false);
+  list.querySelectorAll("button[data-evidence-mutation]")[0].events.click();
+  assert.equal(element("#evidence-id").disabled, true);
+  assert.equal(element("#evidence-refs").value, "S1");
+  element("#evidence-statement").value = "Corrected";
+  element("#evidence-editor").events.submit({preventDefault() {}});
+  await tick();
+  assert.deepEqual(calls.at(-1), {path: "/ui/sessions/owner/evidences", method: "PATCH", body: {id: "finding", type: "observation", statement: "Corrected", source_refs: ["S1"]}});
+  assert.equal(element("#evidence-editor").hidden, true);
+  contextRunSelect.value = "sub-1";
+  refreshEvidencePanel(); await tick();
+  assert.equal(list.children[0].children[0].textContent, "child");
+  assert.equal(element("#evidence-add").hidden, true);
+  assert.equal(list.querySelectorAll("button[data-evidence-mutation]").length, 0);
+  list.children[0].children[3].children[0].events.click(); await tick();
+  assert.ok(calls.at(-1).path.includes("run_id=sub-1&source_ref=S1"));
+  contextRunSelect.value = "planning";
+  refreshEvidencePanel(); await tick();
+  assert.equal(list.children.length, 0);
+  assert.equal(element("#evidence-source-detail").hidden, true);
+  assert.equal(element("#evidence-status").textContent, "evidence.noRunState");
+  workingContextDialog.open = false;
+  workingContextDialog.events.close();
+  assert.equal(callback, null);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+'''
+    result = subprocess.run([node, "-"], input=script, text=True, encoding="utf-8",
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
+def test_tool_display_actual_i18n_defaults_force_show_and_language_switch():
+    import json
+    import shutil
+    import subprocess
+    from cli_agent.interfaces.web_ui_api import API_APP_JS
+    from cli_agent.interfaces.web_ui_locales import get_locale
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    view = API_APP_JS.split("  function toolGroup() {", 1)[1].split(
+        "  function setBusy(value) {", 1
+    )[0]
+    context_tools = API_APP_JS.split("  function appendToolDefinition(container, definition) {", 1)[1].split(
+        "  function renderContexts(contexts, okf) {", 1
+    )[0]
+    selection = API_APP_JS.split("  function renderSelectedWorkingMessages() {", 1)[1].split(
+        '  contextRunSelect.addEventListener("change",', 1
+    )[0]
+    catalogs = json.dumps({lang: get_locale(lang) for lang in ("en", "de")}, ensure_ascii=False)
+    script = "const catalogs = " + catalogs + ";\n" + r'''
+const assert = require("node:assert/strict");
+class Element {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.dataset = {}; this.hidden = false;
+  }
+  append(...children) { this.children.push(...children); }
+  appendChild(child) { this.append(child); }
+  replaceChildren() { this.children = []; }
+  querySelectorAll(selector) {
+    return this.children.flatMap(child => [
+      ...(selector === "." + child.className ? [child] : []),
+      ...child.querySelectorAll(selector)
+    ]);
+  }
+  set innerHTML(_) { throw Error("unsafe tool name"); }
+}
+const document = {
+  documentElement: {lang: "de"},
+  createElement: tag => new Element(tag)
+};
+const chat = new Element("chat");
+const workingToolsList = new Element("tools");
+const runToolsList = new Element("run-tools");
+const contextRunSelect = {value: "main"};
+const workingMessagesJson = {textContent: ""};
+const contextRestoredNote = {hidden: false};
+const cleanupProcessingResult = {classList: {toggle() {}}, textContent: ""};
+let currentContextPayload;
+const sent = [];
+const socket = {send: value => sent.push(JSON.parse(value))};
+function stateToggleButton(name, enabled, callback) {
+  const button = new Element("button");
+  button.click = callback;
+  return button;
+}
+let activeToolGroup = null;
+const t = (key, values = {}) =>
+  (catalogs[document.documentElement.lang][key] || catalogs.en[key] || key)
+    .replace(/\{(\w+)\}/g, (match, name) => values[name] ?? match);
+''' + '  function toolGroup() {' + view + "  function appendToolDefinition(container, definition) {" + context_tools + "  function renderSelectedWorkingMessages() {" + selection + r'''
+setToolDisplaySettings({
+  final_result: true, external__search: {de: "Recherche", en: "Research"},
+  external__fixed: "<img onerror=alert(1)>",
+  os__write_file: false, data__calculate: {en: "Custom English"}
+});
+function started(name, id = name) {
+  toolStarted({toolCallId: id, toolCallName: name});
+  return activeToolGroup.rows.get(id);
+}
+function label(name) {
+  return activeToolGroup.rows.get(name).children[0].textContent;
+}
+const hidden = started("os__write_file");
+assert.equal(hidden.hidden, true);
+assert.equal(activeToolGroup.details.hidden, true);
+started("os__read_file");
+assert.equal(activeToolGroup.details.hidden, false);
+assert.equal(label("os__read_file"), "Datei lesen");
+assert.equal(activeToolGroup.calls.get("os__read_file").dataset.toolName, "os__read_file");
+assert.equal(activeToolGroup.rows.get("os__read_file").children[0].title, "os__read_file");
+assert.equal(started("final_result").hidden, false);
+assert.equal(label("final_result"), "Ergebnis übermitteln");
+started("external__search");
+assert.equal(label("external__search"), "Recherche");
+started("external__fixed");
+assert.equal(label("external__fixed"), "<img onerror=alert(1)>");
+started("external__unknown");
+assert.equal(label("external__unknown"), "external__unknown");
+started("constructor");
+assert.equal(label("constructor"), "constructor");
+started("a2a__specialist__ask");
+assert.equal(label("a2a__specialist__ask"), "Agent specialist befragen");
+started("skill__my_skill__search");
+assert.equal(label("skill__my_skill__search"), "Skill my_skill: search");
+started("data__calculate");
+assert.equal(label("data__calculate"), "Berechnen"); // missing locale uses catalog
+document.documentElement.lang = "en";
+refreshToolNames(activeToolGroup.details);
+assert.equal(label("os__read_file"), "Read file");
+assert.equal(label("external__search"), "Research");
+assert.equal(label("external__fixed"), "<img onerror=alert(1)>");
+assert.equal(label("external__unknown"), "external__unknown");
+assert.equal(label("data__calculate"), "Custom English");
+assert.equal(label("final_result"), "Submit result");
+assert.equal(label("a2a__specialist__ask"), "Ask agent specialist");
+assert.equal(hidden.hidden, true);
+assert.equal(activeToolGroup.visibleCount, 9);
+// The diagnostic list neither relabels nor hides the same two tools.
+renderTools([
+  {name: "os__write_file", description: "Original write schema description", enabled: true},
+  {name: "external__search", description: "Original search description", enabled: true}
+]);
+assert.equal(workingToolsList.children.length, 2);
+assert.equal(workingToolsList.children[0].children[0].textContent, "os__write_file");
+assert.equal(workingToolsList.children[1].children[0].textContent, "external__search");
+assert.equal(workingToolsList.children[1].children[1].textContent, "Original search description");
+workingToolsList.children[0].children[2].click();
+assert.deepEqual(sent[0], {type: "tool_toggle", name: "os__write_file", enabled: false});
+// Actual definitions from each phase are displayed without presentation filters.
+const rawTool = name => ({type: "function", function: {name, description: "Unchanged",
+  parameters: {type: "object", properties: {query: {type: "string"}}}}});
+const main = rawTool("os__write_file"); // explicitly hidden in the chat above
+const skill = rawTool("agent__activate_skill");
+const evidence = rawTool("agent__add_evidence");
+currentContextPayload = {messages: [{role: "system", content: "main"}], working_tools: [main, skill],
+  planning_run: {id: "planning", status: "completed", messages: [], tools: [skill]},
+  sub_runs: [{id: "sub-1", messages: [], tools: [evidence]}],
+  knowledge_runs: [{id: "knowledge-1", messages: [], tools: [rawTool("okf__knowledge_read")]}],
+  evidence_validation_runs: [{id: "validation-1", messages: []}],
+  cleanup_runs: [{id: "cleanup-1", messages: []}]};
+for (const [run, expected] of [["main", [main, skill]], ["planning", [skill]],
+  ["sub-1", [evidence]], ["knowledge-1", currentContextPayload.knowledge_runs[0].tools]]) {
+  contextRunSelect.value = run;
+  renderSelectedWorkingMessages();
+  assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent),
+    expected.map(tool => tool.function.name));
+  for (const [index, row] of runToolsList.children.entries()) {
+    assert.deepEqual(JSON.parse(row.children[1].children[0].children[1].textContent), expected[index]);
+    assert.equal(row.children.length, 2); // historical tools are read-only
+  }
+}
+for (const run of ["validation-1", "cleanup-1"]) {
+  contextRunSelect.value = run;
+  renderSelectedWorkingMessages();
+  assert.equal(runToolsList.children[0].textContent, t("context.noTools"));
+}
+contextRunSelect.value = "main";
+currentContextPayload.restored_preview = true;
+renderSelectedWorkingMessages();
+assert.equal(runToolsList.children[0].textContent, t("context.noModelRequest"));
+// Current catalog: built-ins shown without a toggle; disabled MCP tool retained.
+renderTools(currentToolRows([{name: main.function.name, enabled: false}], [skill]));
+assert.deepEqual(workingToolsList.children.map(row => row.children[0].textContent),
+  [skill.function.name, main.function.name]);
+assert.equal(workingToolsList.children[0].children[2].textContent, t("context.toolReadOnly"));
+assert.equal(workingToolsList.children[1].children[1].children[0].textContent, t("context.notOffered"));
+workingToolsList.children[1].children[2].click();
+assert.deepEqual(sent[1], {type: "tool_toggle", name: main.function.name, enabled: true});
+// Visibility badges are separate from enable/disable state and exact schemas.
+const discovery = {direct: [skill.function.name], activated: [main.function.name],
+  deferred: [{name: "external__lookup", description: "<img onerror=alert(1)>"}]};
+currentContextPayload.restored_preview = false;
+currentContextPayload.working_tool_discovery = discovery;
+currentContextPayload.sub_runs[0].tool_discovery = {direct: [], activated: [evidence.function.name],
+  deferred: [{name: "worker__lookup", description: "Worker only"}]};
+contextRunSelect.value = "main";
+renderSelectedWorkingMessages();
+assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent),
+  [main.function.name, skill.function.name, "external__lookup"]);
+assert.equal(runToolsList.children[0].children[1].children[0].textContent, t("context.toolActivated"));
+assert.equal(runToolsList.children[1].children[1].children[0].textContent, t("context.toolDirect"));
+assert.equal(runToolsList.children[2].children[1].children[0].textContent, t("context.toolDeferred"));
+assert.equal(runToolsList.children[2].children[1].textContent, "<img onerror=alert(1)>");
+assert.equal(runToolsList.children[2].children[1].children.length, 1); // no schema
+assert.deepEqual(JSON.parse(runToolsList.children[0].children[1].children[1].children[1].textContent), main);
+contextRunSelect.value = "sub-1";
+renderSelectedWorkingMessages();
+assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent),
+  [evidence.function.name, "worker__lookup"]);
+contextRunSelect.value = "planning";
+renderSelectedWorkingMessages();
+assert.deepEqual(runToolsList.children.map(row => row.children[0].textContent), [skill.function.name]);
+renderTools(currentToolRows([{name: main.function.name, enabled: true}], [main, skill],
+  {direct: [skill.function.name], activated: [], deferred: [{name: main.function.name, description: "Write"}]}));
+assert.equal(workingToolsList.children[0].children[1].children[0].textContent, t("context.toolDeferred"));
+workingToolsList.children[0].children[2].click();
+assert.deepEqual(sent[2], {type: "tool_toggle", name: main.function.name, enabled: false});
+document.documentElement.lang = "de";
+contextRunSelect.value = "main";
+renderSelectedWorkingMessages();
+assert.equal(runToolsList.children[2].children[1].children[0].textContent, "Deferred (nur Katalog)");
+console.log("ok");
+'''
+    # Both complete locale catalogs and the extracted UI code can exceed
+    # Windows' CreateProcess command-line limit. Stream the test via stdin.
+    result = subprocess.run([node, "--input-type=commonjs", "-"], input=script,
+                            text=True, encoding="utf-8", capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+@pytest.mark.asyncio
+async def test_tool_display_metadata_is_only_in_authenticated_browser_bootstrap():
+    from cli_agent.settings.config import UiConfig
+
+    service = AgentApiService(BrowserAgent)
+    session = await service.create()
+    settings = {
+        "os__write_file": False,
+        "external__search": {"de": '<img src=x onerror="alert(1)">', "en": "O'Reilly"},
+    }
+    origin = "http://127.0.0.1:9191"
+    ui = {"token": "browser-secret", "origin": origin,
+          "registry": BrowserSessionRegistry(service, session.id),
+          "session_id": session.id, "info": {},
+          "ui_config": UiConfig(tools=settings),
+          "ui_template": '{% extends "cli_agent/index.html" %}'}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(service, ui=ui)),
+            base_url=origin,
+        ) as client:
+            page = await client.get("/")
+            assert page.status_code == 200
+            assert "external__search" not in page.text
+            assert "O'Reilly" not in page.text
+            assert (await client.post("/ui/bootstrap", json={})).status_code == 401
+            headers = {**browser_headers(), "Origin": origin}
+            bootstrap = await client.post("/ui/bootstrap", json={}, headers=headers)
+            assert bootstrap.status_code == 200
+            assert bootstrap.json()["tool_display"] == settings
     finally:
         await service.shutdown()

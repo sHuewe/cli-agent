@@ -160,7 +160,7 @@ def test_inspection_rejects_built_in_mcp_tools_before_starting_agent(tmp_path) -
         asyncio.run(
             cli_module._inspect_mcp_tool(
                 server=server,
-                tool_name="read_file",
+                tool_name="os__read_text_file",
                 workspace=tmp_path,
                 config_file=tmp_path / "config.toml",
                 admin_config=AdminConfig(),
@@ -214,6 +214,78 @@ def test_inspection_reports_missing_tool_and_available_names(tmp_path, monkeypat
         )
 
 
+@pytest.mark.parametrize("command", ["inspect-tool", "trust-tool"])
+@pytest.mark.parametrize("source", ["user_only", "project_only", "project_override"])
+@pytest.mark.parametrize("explicit_workspace", [False, True])
+def test_run_admin_uses_effective_mcp_configuration(
+    tmp_path, monkeypatch, capsys, command, source, explicit_workspace
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config_file = tmp_path / "config.toml"
+    user_url = "http://localhost:9001/mcp"
+    project_url = "http://localhost:9002/mcp"
+
+    def server_config(url: str) -> str:
+        return (
+            '[[mcp_servers]]\n'
+            'name = "fachsoftware"\n'
+            'transport = "streamable_http"\n'
+            f'url = "{url}"\n'
+        )
+
+    config_file.write_text(
+        server_config(user_url) if source != "project_only" else "",
+        encoding="utf-8",
+    )
+    if source != "user_only":
+        project_file = workspace / ".cli-agent" / "project.toml"
+        project_file.parent.mkdir()
+        project_file.write_text(server_config(project_url), encoding="utf-8")
+
+    expected_url = user_url if source == "user_only" else project_url
+    admin_policy = AdminConfig()
+    monkeypatch.setattr(cli_module, "load_admin_config", lambda: admin_policy)
+
+    async def fake_inspect(**kwargs):
+        server = kwargs["server"]
+        assert server.name == "fachsoftware"
+        assert server.url == expected_url
+        assert kwargs["workspace"] == workspace.resolve()
+        assert kwargs["config_file"] == config_file
+        assert kwargs["admin_config"] is admin_policy
+        assert kwargs["tool_name"] == "search"
+        return McpToolInspection(
+            server_name=server.name,
+            transport=server.transport,
+            tool_name="search",
+            description="Search records",
+            input_schema={"type": "object"},
+            contract_sha256="test-contract",
+            trusted_server_found=False,
+            existing_contract_sha256=None,
+        )
+
+    monkeypatch.setattr(cli_module, "_inspect_mcp_tool", fake_inspect)
+    argv = [command, "fachsoftware", "search", "--config", str(config_file)]
+    if explicit_workspace:
+        monkeypatch.chdir(tmp_path)
+        argv += ["--workspace", str(workspace)]
+    else:
+        monkeypatch.chdir(workspace)
+
+    asyncio.run(cli_module.run_admin(cli_module.build_admin_parser().parse_args(argv)))
+
+    output = capsys.readouterr().out
+    assert "Contract: test-contract" in output
+    if command == "trust-tool":
+        assert f'url = "{expected_url}"' in output
+        assert 'contract_sha256 = "test-contract"' in output
+        assert "admin configuration was NOT modified" in output
+    else:
+        assert "[[mcp.trusted_servers.auto_approve_tools]]" not in output
+
+
 def test_run_admin_inspect_prints_contract_without_policy_fragment(tmp_path, monkeypatch, capsys) -> None:
     server = McpServerConfig(name="fachsoftware", command="ignored")
     config = AppConfig(mcp_servers=(server,))
@@ -227,7 +299,7 @@ def test_run_admin_inspect_prints_contract_without_policy_fragment(tmp_path, mon
         trusted_server_found=False,
         existing_contract_sha256=None,
     )
-    monkeypatch.setattr(cli_module, "load_config", lambda _path: config)
+    monkeypatch.setattr(cli_module, "load_config", lambda _path, *, workspace=None: config)
     monkeypatch.setattr(cli_module, "load_admin_config", lambda: AdminConfig())
 
     async def fake_inspect(**_kwargs):
@@ -256,7 +328,7 @@ def test_run_admin_inspect_prints_contract_without_policy_fragment(tmp_path, mon
 
 
 def test_run_admin_rejects_missing_workspace_before_inspection(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(cli_module, "load_config", lambda _path: AppConfig())
+    monkeypatch.setattr(cli_module, "load_config", lambda _path, *, workspace=None: AppConfig())
     monkeypatch.setattr(cli_module, "load_admin_config", lambda: AdminConfig())
     missing = tmp_path / "missing"
 
@@ -276,7 +348,7 @@ def test_run_admin_rejects_missing_workspace_before_inspection(tmp_path, monkeyp
 
 
 def test_run_admin_rejects_unknown_server(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(cli_module, "load_config", lambda _path: AppConfig())
+    monkeypatch.setattr(cli_module, "load_config", lambda _path, *, workspace=None: AppConfig())
     monkeypatch.setattr(cli_module, "load_admin_config", lambda: AdminConfig())
 
     with pytest.raises(ValueError, match="nicht definiert"):
@@ -309,7 +381,7 @@ def test_run_admin_update_requires_trusted_server_and_existing_pin(
     message,
 ) -> None:
     server = McpServerConfig(name="fachsoftware", command="ignored")
-    monkeypatch.setattr(cli_module, "load_config", lambda _path: AppConfig(mcp_servers=(server,)))
+    monkeypatch.setattr(cli_module, "load_config", lambda _path, *, workspace=None: AppConfig(mcp_servers=(server,)))
     monkeypatch.setattr(cli_module, "load_admin_config", lambda: AdminConfig())
 
     async def fake_inspect(**_kwargs):
@@ -343,7 +415,7 @@ def test_run_admin_update_requires_trusted_server_and_existing_pin(
 
 def test_run_admin_update_warns_when_contract_changed(tmp_path, monkeypatch, capsys) -> None:
     server = McpServerConfig(name="fachsoftware", command="ignored")
-    monkeypatch.setattr(cli_module, "load_config", lambda _path: AppConfig(mcp_servers=(server,)))
+    monkeypatch.setattr(cli_module, "load_config", lambda _path, *, workspace=None: AppConfig(mcp_servers=(server,)))
     monkeypatch.setattr(cli_module, "load_admin_config", lambda: AdminConfig())
 
     async def fake_inspect(**_kwargs):
@@ -382,7 +454,7 @@ def test_run_admin_update_warns_when_contract_changed(tmp_path, monkeypatch, cap
 
 def test_run_admin_reports_unchanged_contract(tmp_path, monkeypatch, capsys) -> None:
     server = McpServerConfig(name="fachsoftware", command="ignored")
-    monkeypatch.setattr(cli_module, "load_config", lambda _path: AppConfig(mcp_servers=(server,)))
+    monkeypatch.setattr(cli_module, "load_config", lambda _path, *, workspace=None: AppConfig(mcp_servers=(server,)))
     monkeypatch.setattr(cli_module, "load_admin_config", lambda: AdminConfig())
 
     async def fake_inspect(**_kwargs):

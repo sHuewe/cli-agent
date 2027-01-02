@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import closing
-import sqlite3
-from pathlib import Path
+import json
 
 import pytest
 
 from cli_agent.settings.config import VectorKnowledgeConfig, load_config
 from cli_agent.context.knowledge_vector import (
-    SQLiteKnowledgeStore, VectorKnowledgeSession, _chunks, build_index,
+    SQLiteKnowledgeStore, _chunks, build_index,
 )
 from cli_agent.security.network_policy import NetworkConfig
 
@@ -93,28 +91,19 @@ async def test_embedding_provider_contracts(monkeypatch, provider):
     from cli_agent.context.knowledge_vector import EmbeddingProvider
 
     seen = []
-    class Response:
-        def raise_for_status(self):
-            pass
+    real_client = httpx.AsyncClient
 
-        def json(self):
-            if provider == "ollama":
-                return {"embeddings": [[1.0, 2.0], [3.0, 4.0]]}
-            return {"data": [
+    def respond(request):
+        seen.append((str(request.url), json.loads(request.content)))
+        assert request.headers["accept-encoding"] == "identity"
+        if provider == "ollama":
+            value = {"embeddings": [[1.0, 2.0], [3.0, 4.0]]}
+        else:
+            value = {"data": [
                 {"index": 1, "embedding": [3.0, 4.0]},
                 {"index": 0, "embedding": [1.0, 2.0]},
             ]}
-
-    class Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def post(self, url, **kwargs):
-            seen.append((url, kwargs["json"]))
-            return Response()
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(value).encode()))
 
     def secure_client(**kwargs):
         import ssl
@@ -125,7 +114,7 @@ async def test_embedding_provider_contracts(monkeypatch, provider):
         assert context.check_hostname
         assert kwargs["trust_env"] is False
         assert kwargs["follow_redirects"] is False
-        return Client()
+        return real_client(transport=httpx.MockTransport(respond), **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", secure_client)
     config = VectorKnowledgeConfig(
@@ -144,19 +133,12 @@ async def test_embedding_provider_contracts(monkeypatch, provider):
 async def test_embedding_rejects_invalid_vectors(monkeypatch):
     import httpx
     from cli_agent.context.knowledge_vector import EmbeddingProvider
-    class Response:
-        def raise_for_status(self):
-            pass
-        def json(self):
-            return {"embeddings": [[float("nan")]]}
-    class Client:
-        async def __aenter__(self):
-            return self
-        async def __aexit__(self, *args):
-            pass
-        async def post(self, *args, **kwargs):
-            return Response()
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, stream=httpx.ByteStream(b'{"embeddings":[[NaN]]}'),
+        )), **kwargs,
+    ))
     provider = EmbeddingProvider(VectorKnowledgeConfig(), NetworkConfig())
     with pytest.raises(ValueError):
         await provider.embed(["input"])
@@ -275,19 +257,13 @@ def test_readonly_sqlite_uri_handles_query_and_fragment_in_filename(tmp_path):
 async def test_openai_embedding_rejects_bad_indices(monkeypatch, indices):
     import httpx
     from cli_agent.context.knowledge_vector import EmbeddingProvider
-    class Response:
-        def raise_for_status(self):
-            pass
-        def json(self):
-            return {"data": [{"index": ix, "embedding": [1.0, 0.0]} for ix in indices]}
-    class Client:
-        async def __aenter__(self):
-            return self
-        async def __aexit__(self, *args):
-            return False
-        async def post(self, *args, **kwargs):
-            return Response()
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    real_client = httpx.AsyncClient
+    payload = json.dumps({"data": [{"index": ix, "embedding": [1.0, 0.0]} for ix in indices]})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, stream=httpx.ByteStream(payload.encode()),
+        )), **kwargs,
+    ))
     provider = EmbeddingProvider(
         VectorKnowledgeConfig(provider="openai", model="embed", base_url="http://localhost:11434/v1"),
         NetworkConfig(),
@@ -331,12 +307,11 @@ async def test_okf_only_vector_index_rejects_raw_and_builds_reachable_concepts(t
         return [[1.0, 0.0] for _ in texts]
     monkeypatch.setattr(EmbeddingProvider, "embed", embed)
     assert await build_index(config, root=root, path=db, network=NetworkConfig()) == 1
-    session = VectorKnowledgeSession(config, root=root, path=db, network=NetworkConfig())
+    store = SQLiteKnowledgeStore(db)
     try:
-        entries = (await session.search("service"))["entries"]
-        assert [x["path"] for x in entries] == ["service.md"]
+        assert [x["path"] for x in store.search([1.0, 0.0], limit=5)] == ["service.md"]
     finally:
-        session.close()
+        store.close()
     stats = await update_index(config, root=root, path=db, network=NetworkConfig())
     assert (stats.added, stats.changed, stats.unchanged, stats.removed) == (0, 0, 1, 0)
     with pytest.raises(ValueError, match="OKF"):
@@ -388,7 +363,5 @@ async def test_okf_read_limit_is_bound_to_index_metadata(tmp_path, monkeypatch):
         return [[1.0, 0.0] for _ in texts]
     monkeypatch.setattr(EmbeddingProvider, "embed", embed)
     await build_index(config, root=root, path=index, network=NetworkConfig(), okf_max_read_bytes=512)
-    with pytest.raises(ValueError, match="neu indexieren"):
-        VectorKnowledgeSession(config, root=root, path=index, network=NetworkConfig(), okf_max_read_bytes=2048)
     with pytest.raises(ValueError, match="neu indexieren"):
         await update_index(config, root=root, path=index, network=NetworkConfig(), okf_max_read_bytes=2048)

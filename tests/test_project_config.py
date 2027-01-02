@@ -219,12 +219,12 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     import asyncio
     import json
     from cli_agent.runtime.agent import CliAgent
-    from cli_agent.models.ollama import OllamaClient
+    from cli_agent.native.provider import NativeOllamaClient
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     agent = CliAgent(
-        tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"),
+        tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (), system_prompt="You are a project analyst.",
     )
     prompt = agent._build_system_prompt()
@@ -240,7 +240,7 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
             "evidence_ids": [], "confidence": "low", "uncertainties": [],
         })
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     asyncio.run(execute_sub_run(agent, {
         "task": "Inspect only one small time-series dataset and report its coverage.",
         "skills": [],
@@ -248,7 +248,9 @@ def test_main_and_sub_run_inherit_project_prompt_without_removing_internal_rules
     assert len(seen) == 1
     assert "You are a project analyst." in seen[0]
     assert "You are a local CLI assistant." not in seen[0]
-    assert "Sub-runs have NO local plan." in seen[0]
+    assert "Sub-runs have no local plan;" in seen[0]
+    assert "Evidence is independent of planning" in seen[0]
+    assert "do not change the coordinator plan or delegate further." in seen[0]
 
 
 def test_os_mcp_subprocess_reads_effective_project_pdf_limit(tmp_path: Path, monkeypatch):
@@ -725,3 +727,213 @@ def test_system_prompt_override_defaults_off_and_project_enables(tmp_path):
     _project(tmp_path, '[ui]\nallow_system_prompt_override = "true"\n')
     with pytest.raises(ValueError, match="allow_system_prompt_override muss true oder false sein"):
         load_config(global_config, workspace=tmp_path)
+
+
+def test_private_project_read_rejects_identity_change(tmp_path, monkeypatch):
+    from cli_agent.settings import project_config
+
+    folder = tmp_path / ".cli-agent"
+    folder.mkdir()
+    target = folder / "prompt.txt"
+    target.write_text("original", encoding="utf-8")
+    replacement = folder / "replacement.txt"
+    replacement.write_text("different", encoding="utf-8")
+    real_read = project_config.read_bounded_regular_file
+
+    def swapped(root, relative, **kwargs):
+        assert root == tmp_path.resolve()
+        assert relative == ".cli-agent/prompt.txt"
+        replacement.replace(target)
+        return real_read(root, relative, **kwargs)
+
+    monkeypatch.setattr(project_config, "read_bounded_regular_file", swapped)
+    with pytest.raises(ValueError, match="replaced"):
+        project_config.read_project_system_prompt(tmp_path, "prompt.txt")
+
+
+def test_private_project_read_rejects_swapped_parent_symlink(tmp_path, monkeypatch):
+    from cli_agent.settings import project_config
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    folder = workspace / ".cli-agent"
+    folder.mkdir()
+    (folder / "prompt.txt").write_text("ordinary", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "prompt.txt").write_text("outside-only", encoding="utf-8")
+    probe = workspace / "probe"
+    try:
+        probe.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks are unavailable")
+    probe.unlink()
+    real_read = project_config.read_bounded_regular_file
+
+    def swapped(root, relative, **kwargs):
+        folder.rename(workspace / "original")
+        folder.symlink_to(outside, target_is_directory=True)
+        return real_read(root, relative, **kwargs)
+
+    monkeypatch.setattr(project_config, "read_bounded_regular_file", swapped)
+    with pytest.raises((OSError, ValueError)):
+        project_config.read_project_system_prompt(workspace, "prompt.txt")
+
+
+def test_project_tool_display_settings_override_user_and_merge_locales(tmp_path):
+    user = tmp_path / "global.toml"
+    user.write_text(
+        '[ui.tools]\n'
+        'agent__add_evidence = false\n'
+        'os__read_file = "User reads"\n'
+        'data__calculate = "User calculation"\n'
+        'external__other = "Always inherited"\n'
+        'final_result = true\n'
+        '[ui.tools.external__search]\nde = "Suche"\nen = "Search"\n',
+        encoding="utf-8",
+    )
+    _project(tmp_path,
+        '[ui.tools]\n'
+        'agent__add_evidence = true\n'
+        'os__read_file = "Project reads"\n'
+        'data__calculate = false\n'
+        'final_result = false\n'
+        '[ui.tools.external__search]\nde = "Recherche"\n'
+        '[ui.tools.external__new]\nen = "New tool"\n',
+    )
+    config = load_config(user, workspace=tmp_path)
+    assert config.ui.tools == {
+        "agent__add_evidence": True,
+        "os__read_file": "Project reads",
+        "data__calculate": False,
+        "external__other": "Always inherited",
+        "final_result": False,
+        "external__search": {"de": "Recherche", "en": "Search"},
+        "external__new": {"en": "New tool"},
+    }
+    assert load_config(user).ui.tools["agent__add_evidence"] is False
+    assert "vector__knowledge_search" not in config.ui.tools  # shipped default, not a config option
+
+
+@pytest.mark.parametrize("definition", [
+    '[ui]\ntools = false',
+    '[ui.tools]\n"" = true',
+    '[ui.tools]\n" name " = true',
+    '[ui.tools]\nread = 1',
+    '[ui.tools]\nread = ""',
+    '[ui.tools]\nread = " padded "',
+    '[ui.tools]\nread = "unsafe\\nlabel"',
+    '[ui.tools]\nread = [' + '"x"' + ']',
+    '[ui.tools]\nread = {}',
+    '[ui.tools.read]\nunknown = "Label"',
+    '[ui.tools.read]\nde = false',
+    '[ui.tools.read]\nen = ""',
+    '[ui.tools]\nread = "' + "x" * 121 + '"',
+])
+@pytest.mark.parametrize("project", [True, False])
+def test_invalid_tool_display_settings_rejected(tmp_path, definition, project):
+    user = tmp_path / "global.toml"
+    user.write_text("" if project else definition, encoding="utf-8")
+    if project:
+        _project(tmp_path, definition)
+    with pytest.raises(ValueError, match=r"ui\.tools"):
+        load_config(user, workspace=tmp_path)
+
+
+def test_role_settings_are_optional_and_resolve_private_prompt_files(tmp_path):
+    from cli_agent.settings.project_config import agent_role_options
+
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("", encoding="utf-8")
+    assert agent_role_options(tmp_path, load_config(config_file).agent) == {}
+    folder = _project(tmp_path, """
+[agent]
+system_prompt = "common.md"
+[agent.main]
+system_prompt = "main.md"
+exclude_mcp = ["energy", "climate"]
+[agent.sub_run]
+system_prompt = "worker.md"
+exclude_mcp = ["data"]
+tool_description = "Read energy history."
+""")
+    for filename, body in (("common.md", "common"), ("main.md", "coordinator"),
+                           ("worker.md", "worker")):
+        (folder / filename).write_text(body, encoding="utf-8")
+    config = load_config(config_file, workspace=tmp_path)
+    assert config.agent.system_prompt == "common.md"
+    assert agent_role_options(tmp_path, config.agent) == {
+        "main_system_prompt": "coordinator",
+        "sub_run_system_prompt": "worker",
+        "main_exclude_mcp": ("energy", "climate"),
+        "sub_run_exclude_mcp": ("data",),
+        "sub_run_tool_description": "Read energy history.",
+    }
+
+
+@pytest.mark.parametrize("section,definition", [
+    ("main", 'exclude_mcp = "os"'),
+    ("sub_run", 'exclude_mcp = ["os", "os"]'),
+    ("main", 'exclude_mcp = [42]'),
+    ("sub_run", 'exclude_mcp = [" "]'),
+    ("main", 'tool_description = "Not valid in Main"'),
+    ("sub_run", 'tool_description = ""'),
+    ("sub_run", 'unknown = true'),
+])
+def test_role_options_reject_malformed_configuration(tmp_path, section, definition):
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("", encoding="utf-8")
+    _project(tmp_path, f"[agent.{section}]\n{definition}\n")
+    with pytest.raises(ValueError, match=f"agent.{section}"):
+        load_config(config_file, workspace=tmp_path)
+
+
+@pytest.mark.parametrize("role", ["main", "sub_run"])
+def test_role_prompt_cannot_escape_private_project_directory(tmp_path, role):
+    from cli_agent.settings.project_config import agent_role_options
+
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("", encoding="utf-8")
+    _project(tmp_path, f'[agent.{role}]\nsystem_prompt = "../secret.md"\n')
+    config = load_config(config_file, workspace=tmp_path)
+    with pytest.raises(ValueError, match="filename directly inside"):
+        agent_role_options(tmp_path, config.agent)
+
+
+def test_phase_output_modes_are_independent_and_merge(tmp_path):
+    from cli_agent.settings.project_config import agent_role_options
+
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("""
+[agent.planning]
+output_mode = "native"
+[agent.knowledge]
+output_mode = "prompted"
+[agent.sub_run]
+output_mode = "native"
+""", encoding="utf-8")
+    _project(tmp_path, """
+[agent.planning]
+output_mode = "prompted"
+[agent.sub_run]
+output_mode = "tool"
+tool_description = "Read energy data"
+""")
+    config = load_config(config_file, workspace=tmp_path)
+    assert config.agent.planning.output_mode == "prompted"
+    assert config.agent.knowledge.output_mode == "prompted"
+    assert config.agent.sub_run.output_mode == "tool"
+    assert agent_role_options(tmp_path, config.agent) == {
+        "planning_output_mode": "prompted",
+        "knowledge_output_mode": "prompted",
+        "sub_run_tool_description": "Read energy data",
+    }
+
+
+@pytest.mark.parametrize("section", ["planning", "knowledge", "sub_run"])
+@pytest.mark.parametrize("value", ['"json"', "42", "true", '["tool"]'])
+def test_invalid_phase_output_modes_are_rejected(tmp_path, section, value):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[agent.{section}]\noutput_mode = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="output_mode"):
+        load_config(path)

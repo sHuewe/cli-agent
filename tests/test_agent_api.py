@@ -134,8 +134,9 @@ async def test_session_limit_and_shutdown():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("telemetry_granted", [False, True])
 @pytest.mark.parametrize("audit_enabled", [False, True])
+@pytest.mark.parametrize("evidence_validation_enabled", [False, True])
 async def test_factory_configuration_uses_server_owned_capabilities(
-    tmp_path, monkeypatch, telemetry_granted, audit_enabled, capsys,
+    tmp_path, monkeypatch, telemetry_granted, audit_enabled, evidence_validation_enabled, capsys,
 ):
     from cli_agent.settings import admin_config
     from cli_agent.interfaces import agent_api
@@ -158,12 +159,12 @@ async def test_factory_configuration_uses_server_owned_capabilities(
         telemetry: object = config.TelemetryConfig()
         agent: object = config.AgentConfig()
         mcp_servers: tuple = ()
-        dump_llm_context: bool = False
         okf: object = None
         knowledge_vector: object = None
 
-    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(), dump_llm_context=True,
-                             telemetry=config.TelemetryConfig(enabled=True))
+    fake_config = FakeConfig(model=FakeModel(), logging=SimpleNamespace(),
+                             telemetry=config.TelemetryConfig(enabled=True),
+                             agent=config.AgentConfig(evidence_validation_enabled=evidence_validation_enabled))
     fake_admin = SimpleNamespace(
         network=object(), model_credentials=(), web=SimpleNamespace(providers=()),
         mcp=object(), telemetry_enabled=telemetry_granted,
@@ -223,8 +224,8 @@ async def test_factory_configuration_uses_server_owned_capabilities(
     assert captured[0][0][0] == tmp_path.resolve()
     assert captured[0][0][1] == "model-client"
     assert captured[0][1]["workspace_access"] == "read"
-    assert captured[0][1]["dump_llm_context"] is False
-    assert fake_config.dump_llm_context is True  # API must not mutate CLI configuration
+    assert captured[0][1]["evidence_validation_enabled"] is evidence_validation_enabled
+    assert "dump_llm_context" not in captured[0][1]
     assert session.agent.telemetry_config.enabled is telemetry_granted
     assert telemetry_started == [session.agent.telemetry_config]
     assert fake_config.telemetry.enabled is True
@@ -359,7 +360,8 @@ async def test_replay_capacity_adapts_to_knowledge_and_custom_limits():
     agent = session.agent
     assert session._replay_capacity() >= MAX_EVENTS_PER_RUN
     agent.max_tool_calls = 2500
-    agent._okf_options = SimpleNamespace(max_tool_calls=1000)
+    agent._knowledge_config = SimpleNamespace(max_tool_calls=1000)
+    agent.max_additional_knowledge_calls = 2
     capacity = session._replay_capacity()
     assert capacity >= (2500 + 3 * 1000) * REPLAY_EVENTS_PER_TOOL
     run = session.submit("custom")
@@ -478,6 +480,7 @@ async def test_agui_http_validation_bounded_json_and_proprietary_routes_removed(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("internal_tool", [
+    "agent__create_plan",
     "agent__update_plan",
     "agent__add_evidence",
     "agent__update_evidence",
@@ -505,9 +508,10 @@ async def test_agui_rejects_frontend_tools_shadowing_internal_tools(internal_too
             )
             assert response.status_code == 400
             assert "MCP-colliding tool name" in response.text
-            assert len(agents) == 1
-            assert agents[0].history == []
-            assert not next(iter(service.sessions.values()))._busy
+            # Product-reserved tool names are rejected during preflight,
+            # before starting a session or MCP worker.
+            assert agents == []
+            assert not service.sessions
     finally:
         await service.shutdown()
 
@@ -739,3 +743,33 @@ async def test_browser_artifact_download_uses_decoded_thread_id_for_lease():
             )).status_code == 403
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_real_published_artifact_is_revoked_on_in_place_change(tmp_path):
+    from dataclasses import asdict
+    from cli_agent.interfaces.agent_api import _artifact_thread_token
+    from cli_agent.platform.artifact_publication import register_artifact
+    from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
+
+    service, _ = make_test_service()
+    store = McpResultArtifacts(tmp_path, ())
+    try:
+        async with await client_for(service) as client:
+            sid = (await client.post("/sessions", headers=headers(service))).json()["session_id"]
+            session = service.sessions[sid]
+            session.agent._result_artifacts = store
+            relative = store.save_export("original", "csv")
+            artifact_id, descriptor = register_artifact(store, relative, "export.csv")
+            session.published_artifacts[artifact_id] = asdict(descriptor)
+            url = f"/threads/{_artifact_thread_token(sid)}/artifacts/{artifact_id}"
+            assert (await client.get(url, headers=headers(service))).content == b"original"
+            path = tmp_path / relative
+            path.write_bytes(b"modified")
+            response = await client.get(url, headers=headers(service))
+            assert response.status_code == 404
+            assert b"modified" not in response.content
+    finally:
+        store.cleanup()
+        await service.shutdown()
+    assert path.read_bytes() == b"modified"

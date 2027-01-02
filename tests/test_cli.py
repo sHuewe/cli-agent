@@ -312,7 +312,7 @@ def test_run_sanitizes_dynamic_startup_status_values(
         model=ModelConfig(
             provider="ollama",
             model="model\x1b[2J\u202eevil",
-            base_url="http://localhost:11434",
+            base_url="http://localhost:11434/v1",
         ),
         mcp_servers=(
             McpServerConfig(

@@ -78,7 +78,7 @@ def test_browser_scripts_have_valid_javascript_syntax():
         assert result.returncode == 0, result.stderr
 
 
-def test_i18n_language_detection_switch_and_persistence_with_node():
+def test_i18n_language_detection_switch_and_persistence_with_node(tmp_path):
     import json
     import shutil
     import subprocess
@@ -146,7 +146,7 @@ const sandbox = {
   navigator: {languages: ["fr-FR", "de-DE", "en-US"]},
   CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } }
 };
-vm.runInNewContext(fs.readFileSync(0, "utf8"), sandbox);
+vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), sandbox);
 (async () => {
   await window.cliAgentI18n.ready;
   assert.equal(document.documentElement.lang, "fr");
@@ -173,12 +173,21 @@ vm.runInNewContext(fs.readFileSync(0, "utf8"), sandbox);
   console.log("ok");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    result = subprocess.run(
-        [node, "-e", script], input=API_I18N_JS, text=True,
-        encoding="utf-8", capture_output=True, timeout=20, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ok"
+    # Avoid Windows command-line length limits and subprocess pipe reader
+    # hangs (observed on Python 3.14) by passing the scripts and output as files.
+    script_path = tmp_path / "i18n-test.cjs"
+    script_path.write_text(script, encoding="utf-8")
+    source_path = tmp_path / "i18n.js"
+    source_path.write_text(API_I18N_JS, encoding="utf-8")
+    stdout_path = tmp_path / "node.stdout"
+    stderr_path = tmp_path / "node.stderr"
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        result = subprocess.run(
+            [node, str(script_path), str(source_path)],
+            stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=20, check=False,
+        )
+    assert result.returncode == 0, stderr_path.read_text(encoding="utf-8")
+    assert stdout_path.read_text(encoding="utf-8").strip() == "ok"
 
 
 def test_connection_status_survives_language_changes():
@@ -331,6 +340,10 @@ let pendingCommand = null;
 const prompt = {disabled: false, focus() {}};
 const send = {disabled: false, hidden: false};
 const stopRun = {disabled: false, hidden: true};
+const pausedActions = {hidden: true};
+const resumeRun = {}, endRun = {};
+let pausedInterruptId = null, pauseRequestPending = false, pauseSubmitting = false;
+const t = key => key;
 const showWorkingContext = {disabled: false};
 const resetHistory = {disabled: false};
 let editSystemPrompt = null;
@@ -355,7 +368,23 @@ setBusy(true);
 assert.equal(send.hidden, true);
 assert.equal(stopRun.hidden, false);
 assert.equal(stopRun.disabled, false);
-
+pauseRequestPending = true;
+setBusy(true);
+assert.equal(stopRun.disabled, true);
+assert.equal(stopRun.textContent, "composer.pausing");
+pausedInterruptId = "interrupt";
+runId = null;
+setBusy(true);
+assert.equal(send.hidden, true);
+assert.equal(stopRun.hidden, true);
+assert.equal(pausedActions.hidden, false);
+assert.equal(resumeRun.disabled, false);
+assert.equal(endRun.disabled, false);
+pauseSubmitting = true;
+setBusy(true);
+assert.equal(resumeRun.disabled, true);
+assert.equal(endRun.disabled, true);
+pauseSubmitting = false;
 runId = null;
 setBusy(false);
 assert.equal(send.hidden, false);

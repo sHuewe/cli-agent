@@ -339,7 +339,7 @@ def test_flow_position_override_with_admin_minimum(tmp_path):
 
 
 def test_documented_admin_output_policy_is_valid(tmp_path):
-    doc = Path(__file__).resolve().parents[1] / "docs" / "output-labels.md"
+    doc = Path(__file__).resolve().parents[1] / "docs" / "security" / "output-labels.md"
     example = doc.read_text(encoding="utf-8").split("Administrator TOML:", 1)[1]
     toml = example.split("```toml", 1)[1].split("```", 1)[0]
     admin = tmp_path / "admin.toml"

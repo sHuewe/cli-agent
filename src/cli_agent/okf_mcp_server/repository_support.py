@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import os
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -12,6 +13,7 @@ from yaml.constructor import ConstructorError
 from yaml.events import AliasEvent
 
 from .workspace import WorkspacePathError, WorkspaceRoot
+from cli_agent.security.local_sources import resolve_local_source
 
 FRONTMATTER_PATTERN = re.compile(
     r"\A---[ \t]*\r?\n(?P<yaml>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)",
@@ -145,7 +147,7 @@ class RepositoryMetadataMixin:
             if parsed.scheme or parsed.netloc:
                 continue
             decoded_path = unquote(parsed.path)
-            if not decoded_path:
+            if not decoded_path or decoded_path.startswith("\\") or PureWindowsPath(decoded_path).drive:
                 continue
 
             if decoded_path.startswith("/"):
@@ -153,9 +155,9 @@ class RepositoryMetadataMixin:
             else:
                 candidate = source_path.parent / decoded_path
             try:
-                resolved = candidate.resolve(strict=False)
+                resolved = resolve_local_source(candidate) if os.name == "nt" else candidate.resolve(strict=False)
                 relative = self.workspace.relative(resolved)
-            except (OSError, RuntimeError, WorkspacePathError):
+            except (OSError, RuntimeError, ValueError, WorkspacePathError):
                 continue
 
             if resolved.is_dir():

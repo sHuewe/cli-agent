@@ -17,13 +17,13 @@ from cli_agent.models.image_input import (
     ImageAttachment, MAX_IMAGE_BYTES, normalize_images, user_message, validate_history_images,
     redact_image_messages,
 )
-from cli_agent.models.openai_client import OpenAIClient
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import native_messages
+from pydantic_ai.messages import BinaryContent
 from cli_agent.platform import os_mcp_server, vision_analysis
 from cli_agent.platform.os_operations import Workspace
 from cli_agent.runtime.agent import CliAgent
 from cli_agent.settings.config import load_config, vision_agent_options, McpServerConfig
-from cli_agent.state.evidence_state import EvidenceState
+from cli_agent.state.product_evidence import ProductEvidenceSession
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"example-image"
 JPEG = b"\xff\xd8\xffexample"
@@ -77,14 +77,10 @@ def test_image_validation_and_provider_conversion():
     message = user_message("What?", attached)
     validate_history_images([message], enabled=True)
     original = copy.deepcopy(message)
-    openai = OpenAIClient._convert_messages([message])[0]
-    assert openai["content"][0] == {"type": "text", "text": "What?"}
-    assert openai["content"][1]["image_url"]["url"] == "data:image/png;base64," + attached[0]["data"]
-    assert openai["content"][2]["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    assert "images" not in openai
-    ollama = OllamaClient._convert_messages([message])[0]
-    assert ollama["content"] == "What?"
-    assert ollama["images"] == [part["data"] for part in attached]
+    native = native_messages([message])[0].parts[0].content
+    assert native[0] == "What?"
+    assert isinstance(native[1], BinaryContent) and native[1].data == PNG and native[1].media_type == "image/png"
+    assert isinstance(native[2], BinaryContent) and native[2].data == JPEG and native[2].media_type == "image/jpeg"
     assert message == original
     assert redact_image_messages(message)["images"][0]["data"] == "[image payload omitted]"
     with pytest.raises(ValueError, match="disabled"):
@@ -284,7 +280,7 @@ def test_snapshot_round_trip_images(tmp_path, at_history_limit):
         *({"type": "image", "source": {"type": "data", "mimeType": part["mime_type"],
                                        "value": part["data"]}} for part in parts),
     ]}
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     if at_history_limit:
         # A normal persisted source also needs room outside the image budget.
         state.tool_results["call-1"] = {"source_ref": "S1"}
@@ -309,8 +305,8 @@ async def test_shared_model_tool_and_disabled_registration(tmp_path, monkeypatch
     config = McpServerConfig(name="os")
     workspace = Workspace.from_directory(tmp_path, config)
     model = Model()
-    vision = vision_analysis.VisionConfig("fake", "http://localhost:9000", None, client=model)
-    result = await vision_analysis.analyze_image_with_model(
+    vision = vision_analysis.VisionConfig(model)
+    result = await vision_analysis.analyze_image(
         workspace, "picture.png", "Question", vision, context="context"
     )
     assert result == "answer"
@@ -332,7 +328,7 @@ async def test_shared_model_tool_and_disabled_registration(tmp_path, monkeypatch
 
 
 def test_evidence_image_identity_distinguishes_same_text():
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     first = state.user_message_for_model("Describe", images=normalize_images([image()]))
     second = state.user_message_for_model("Describe", images=normalize_images([ImageAttachment("image/jpeg", JPEG)]))
     assert first["content"] != second["content"]
@@ -366,9 +362,8 @@ async def test_sdk_native_attachment_forwarding(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_validation_receives_cited_image_not_description_alone():
-    from cli_agent.state.evidence_validation import validate_operation
-    from cli_agent.state.evidence_tools import EvidenceInputError
-    state = EvidenceState()
+    from evidence_test_support import invoke_evidence
+    state = ProductEvidenceSession()
     input_message = state.user_message_for_model("Describe", current=True, images=normalize_images([image()]))
     requests = []
 
@@ -381,28 +376,34 @@ async def test_validation_receives_cited_image_not_description_alone():
                             _last_working_messages=[input_message])
     args = {"id": "finding", "type": "observation", "statement": "Image finding",
             "source_refs": [state.current_user_source_ref]}
-    assert await validate_operation(agent, state, "add_evidence", args)
+    assert (await invoke_evidence(agent, state, "add_evidence", args))["validation_status"] == "supported"
     assert requests[0][1]["images"] == normalize_images([image()])
     assert json.loads(requests[0][1]["content"])["sources"][0]["attached_image_positions"] == [1]
     agent._last_working_messages = []
-    with pytest.raises(EvidenceInputError, match="image unavailable"):
-        await validate_operation(agent, state, "add_evidence", args)
+    result = await invoke_evidence(agent, state, "update_evidence",
+                                   {"id": args["id"], "statement": "New image finding"})
+    assert result["status"] == "error"
+    assert "image unavailable" in result["reason"]
 
 
 @pytest.mark.asyncio
-async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
+async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch, provider):
     """Actual built-in subprocess and an in-process OpenAI-compatible test endpoint."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from cli_agent.sdk import AgentBuilder
 
     requests = []
+    authorizations = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
         def do_POST(self):
+            authorizations.append(self.headers.get("Authorization"))
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "vision answer"},
+            body = json.dumps({"id": "chatcmpl-vision", "object": "chat.completion", "created": 1700000000,
+                               "model": "vision", "choices": [{"index": 0, "message": {"role": "assistant", "content": "vision answer"},
                                              "finish_reason": "stop"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -415,6 +416,7 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
     thread.start()
     (tmp_path / "picture.png").write_bytes(PNG)
     monkeypatch.setenv("VISION_MODEL", "legacy")
+    monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
     try:
         for enabled in (False, True):
             async def approve(*_args):
@@ -422,7 +424,9 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
             builder = AgentBuilder().with_project_config(
                 workspace=tmp_path, workspace_access="read", provider="openai", model="main",
                 base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
-                vision={"enabled": enabled, "model": "specialized"},
+                vision={"enabled": enabled, "model": "specialized", "provider": provider,
+                        "base_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+                        "api_key_env": "SDK_VISION_TEST_KEY"},
             ).with_approval_callback(approve)
             async with builder.build() as agent:
                 tools = {tool.name: tool for tool in await agent.list_tools()}
@@ -431,6 +435,7 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
                     assert tools["os__analyze_image"].approval_required
                     result = await agent.mcp.call_tool("os__analyze_image", path="picture.png", question="Question")
                     assert not result.is_error
+        assert authorizations == ["Bearer fake-test-key"]
         assert len(requests) == 1
         assert requests[0]["model"] == "specialized"
         assert requests[0]["messages"][0]["content"][-1]["image_url"]["url"].startswith("data:image/png;base64,")
@@ -441,8 +446,9 @@ async def test_live_stdio_vision_tool_is_opt_in(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
 @pytest.mark.parametrize("policy_source", ["python", "file"])
-async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypatch, policy_source):
+async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypatch, policy_source, provider):
     """The actual OS subprocess must not fall back to the machine admin file."""
     from cli_agent.sdk import AgentBuilder
     from cli_agent.settings.admin_config import ModelCredentialRule
@@ -450,20 +456,20 @@ async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypat
     monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
     builder = AgentBuilder().with_project_config(
         workspace=tmp_path, workspace_access="read", vision={
-            "enabled": True, "provider": "openai", "model": "vision",
+            "enabled": True, "provider": provider, "model": "vision",
             "base_url": "https://vision.example.invalid/v1", "api_key_env": "SDK_VISION_TEST_KEY",
         },
     )
     if policy_source == "python":
         builder.with_admin_config(
             model_allowed_hosts=["localhost", "vision.example.invalid"],
-            model_credentials=[ModelCredentialRule("openai", "vision.example.invalid", ("SDK_VISION_TEST_KEY",))],
+            model_credentials=[ModelCredentialRule(provider, "vision.example.invalid", ("SDK_VISION_TEST_KEY",))],
         )
     else:
         path = tmp_path / "admin-policy.toml"
         path.write_text(
             '[network]\nmodel_allowed_hosts=["localhost", "vision.example.invalid"]\n'
-            '[[model.credentials]]\nprovider="openai"\nhost="vision.example.invalid"\n'
+            f'[[model.credentials]]\nprovider="{provider}"\nhost="vision.example.invalid"\n'
             'allowed_api_key_envs=["SDK_VISION_TEST_KEY"]\n', encoding="utf-8",
         )
         builder.with_admin_config(path=path)
@@ -472,21 +478,22 @@ async def test_sdk_vision_uses_effective_remote_admin_policy(tmp_path, monkeypat
         assert "os__analyze_image" in {tool.name for tool in await agent.list_tools()}
 
 
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
 @pytest.mark.parametrize("allowed_hosts,allowed_credentials,error", [
-    (["localhost"], ["SDK_VISION_TEST_KEY"], ValueError),
+    (["localhost"], ["CLI_AGENT_VISION_API_KEY"], ValueError),
     (["vision.example.invalid"], ["OTHER_KEY"], PermissionError),
 ])
 def test_subprocess_vision_policy_still_checks_host_and_credential(
-    monkeypatch, allowed_hosts, allowed_credentials, error,
+    monkeypatch, allowed_hosts, allowed_credentials, error, provider,
 ):
-    monkeypatch.setenv("SDK_VISION_TEST_KEY", "fake-test-key")
+    monkeypatch.setenv("CLI_AGENT_VISION_API_KEY", "fake-test-key")
     monkeypatch.setenv("CLI_AGENT_VISION_CONFIG", json.dumps({
         "model_config": {
-            "provider": "openai", "model": "vision",
-            "base_url": "https://vision.example.invalid/v1", "api_key_env": "SDK_VISION_TEST_KEY",
+            "provider": provider, "model": "vision",
+            "base_url": "https://vision.example.invalid/v1", "api_key_env": "CLI_AGENT_VISION_API_KEY",
         },
         "model_allowed_hosts": allowed_hosts,
-        "model_credentials": [{"provider": "openai", "host": "vision.example.invalid",
+        "model_credentials": [{"provider": provider, "host": "vision.example.invalid",
                                "allowed_api_key_envs": allowed_credentials}],
         "tls_trust": [],
     }))
@@ -535,8 +542,7 @@ async def test_image_extraction_precedes_planning_and_uses_vision_override(tmp_p
 @pytest.mark.asyncio
 async def test_reextraction_and_visual_validation_only_use_cited_image(tmp_path):
     from cli_agent.runtime.image_extraction import image_reference, REQUEST_IMAGE_EXTRACTION
-    from cli_agent.state.evidence_validation import validate_operation
-    from cli_agent.state.evidence_tools import EvidenceInputError
+    from evidence_test_support import invoke_evidence
 
     model = Model()
     async with CliAgent(tmp_path, model, (), vision_enabled=True,
@@ -559,10 +565,12 @@ async def test_reextraction_and_visual_validation_only_use_cited_image(tmp_path)
             return {"content": json.dumps({"status": "supported", "reason": "checked image"})}
 
         model.chat = validate_chat
-        assert await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        assert (await invoke_evidence(agent, agent._evidence_state, "add_evidence", args))["validation_status"] == "supported"
         del agent._image_context.images[ref]
-        with pytest.raises(EvidenceInputError, match="image unavailable"):
-            await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        result = await invoke_evidence(agent, agent._evidence_state, "update_evidence",
+                                       {"id": args["id"], "statement": "New image finding"})
+        assert result["status"] == "error"
+        assert "image unavailable" in result["reason"]
         assert (await session.call_tool(name, {"image_ref": ref, "question": "Read again"})).isError
 
 
@@ -586,7 +594,7 @@ def test_image_archive_evicts_originals_but_preserves_text_sources():
 async def test_configured_vision_inherits_parent_retry_policy(tmp_path, monkeypatch, vision_override):
     from cli_agent.models.model import ModelRequestError, ModelRetryPolicy, RetryingModelClient, TokenUsage
     from cli_agent.runtime.image_extraction import REQUEST_IMAGE_EXTRACTION, image_reference
-    from cli_agent.state.evidence_validation import validate_operation
+    from evidence_test_support import invoke_evidence
 
     cfg = tmp_path / "config.toml"
     cfg.write_text('[model]\nmodel="main"\n[vision]\nenabled=true\n'
@@ -628,7 +636,7 @@ async def test_configured_vision_inherits_parent_retry_policy(tmp_path, monkeypa
         assert attempts == {"extraction": 4, "validation": 0}
         args = {"id": "finding", "type": "observation", "statement": "ERROR 42 is visible.",
                 "source_refs": [result.structuredContent["source_ref"]]}
-        assert await validate_operation(agent, agent._evidence_state, "add_evidence", args)
+        assert (await invoke_evidence(agent, agent._evidence_state, "add_evidence", args))["validation_status"] == "supported"
         assert attempts == {"extraction": 4, "validation": 2}
         assert len(agent._evidence_validation_runs) == 1
         assert parent.usage_history == [usage, usage, usage]

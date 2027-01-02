@@ -6,7 +6,9 @@ source of authoritative document content.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import math
 import os
 import sqlite3
@@ -14,7 +16,6 @@ import struct
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -22,7 +23,8 @@ import httpx
 
 from cli_agent.context.vector_index_lock import vector_index_lock
 from cli_agent.settings.config import VectorKnowledgeConfig
-from cli_agent.security.filesystem_security import regular_file_has_multiple_links
+from cli_agent.security.filesystem_security import regular_file_has_multiple_links, path_entry_is_symlink_or_reparse
+from cli_agent.security.local_sources import resolve_local_source
 from cli_agent.models.model_factory import _validate_api_key_env
 from cli_agent.settings.config import ModelConfig
 from cli_agent.security.network_policy import NetworkConfig, validate_http_url
@@ -33,6 +35,10 @@ MAX_SEARCH_QUERY = 2000
 MAX_SEARCH_RESULTS = 20
 MAX_STALE_CANDIDATES = 100
 MAX_BATCH = 32
+# 32 vectors of up to 8192 values: ample space for ordinary JSON float
+# representations and provider metadata, but never an unbounded body.
+MAX_EMBEDDING_RESPONSE_BYTES = 16 * 1024 * 1024
+EMBEDDING_TIMEOUT_SECONDS = 90
 
 
 def source_root(config: VectorKnowledgeConfig, *, okf_root: Path | None, config_file: Path | None) -> Path:
@@ -40,14 +46,13 @@ def source_root(config: VectorKnowledgeConfig, *, okf_root: Path | None, config_
         raise ValueError("Only OKF-based vector search is supported.")
     if okf_root is None:
         raise ValueError("knowledge.vector.mode='okf' requires [okf].repository.")
-    return okf_root.resolve()
+    return resolve_local_source(okf_root)
 
 
 def db_path(config: VectorKnowledgeConfig, *, config_file: Path | None) -> Path:
-    path = Path(config.database).expanduser()
-    if not path.is_absolute():
-        path = (config_file.parent if config_file else Path.cwd()) / path
-    return path.resolve()
+    return resolve_local_source(
+        config.database, base=config_file.parent if config_file else Path.cwd(),
+    )
 
 
 def _source_file(root: Path, relative: str) -> Path:
@@ -61,9 +66,9 @@ def _source_file(root: Path, relative: str) -> Path:
     current = root
     for part in pure.parts:
         current = current / part
-        if current.is_symlink():
+        if path_entry_is_symlink_or_reparse(current):
             raise ValueError("Symbolic links cannot be Knowledge sources.")
-    resolved = candidate.resolve()
+    resolved = resolve_local_source(candidate)
     if not resolved.is_relative_to(root) or not resolved.is_file():
         raise ValueError("Knowledge path is outside the configured source.")
     if regular_file_has_multiple_links(resolved):
@@ -152,7 +157,7 @@ def _file_paths(root: Path, *, max_files: int) -> list[str]:
     ):
         dirnames[:] = [
             name for name in dirnames
-            if not name.startswith(".") and not (Path(directory) / name).is_symlink()
+            if not name.startswith(".") and not path_entry_is_symlink_or_reparse(Path(directory) / name)
         ]
         for filename in filenames:
             if filename.startswith(".") or Path(filename).suffix.lower() not in {".md", ".txt"}:
@@ -247,13 +252,40 @@ class EmbeddingProvider:
         else:
             url = self.base_url + "/embeddings"
             payload = {"model": config.model, "input": texts}
-        async with httpx.AsyncClient(
-            timeout=90, follow_redirects=False, trust_env=False,
-            verify=create_tls_context(url, self.tls_trust),
-        ) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+        headers["Accept-Encoding"] = "identity"
+        headers["Accept"] = "application/json"
+        # The outer deadline also bounds responses that trickle data within
+        # HTTPX's per-operation timeouts. Never buffer an unsuccessful body.
+        async with asyncio.timeout(EMBEDDING_TIMEOUT_SECONDS):
+            async with httpx.AsyncClient(
+                timeout=EMBEDDING_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False,
+                verify=create_tls_context(url, self.tls_trust),
+            ) as client:
+                async with client.stream("POST", url, json=payload, headers=headers) as response:
+                    response.raise_for_status()
+                    if response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise RuntimeError("Compressed embedding responses are not supported.")
+                    declared = response.headers.get("content-length")
+                    if declared is not None:
+                        try:
+                            length = int(declared)
+                        except ValueError:
+                            raise RuntimeError("Invalid embedding response length.") from None
+                        if length < 0:
+                            raise RuntimeError("Invalid embedding response length.")
+                        if length > MAX_EMBEDDING_RESPONSE_BYTES:
+                            raise RuntimeError("Embedding response exceeds the byte limit.")
+                    body = bytearray()
+                    async for chunk in response.aiter_raw():
+                        if len(body) + len(chunk) > MAX_EMBEDDING_RESPONSE_BYTES:
+                            raise RuntimeError("Embedding response exceeds the byte limit.")
+                        body.extend(chunk)
+                    try:
+                        data = json.loads(body)
+                    except (ValueError, RecursionError):
+                        raise RuntimeError("Embedding response is not valid JSON.") from None
+        if not isinstance(data, dict):
+            raise RuntimeError("Embedding response must be a JSON object.")
         if config.provider == "ollama":
             vectors = data.get("embeddings")
         else:
@@ -722,65 +754,3 @@ async def _update_index_unlocked(
     finally:
         # Closing twice is harmless for sqlite3, and also handles no-op/error.
         old.close()
-
-
-class VectorKnowledgeSession:
-    """Read-only tool adapter used exclusively inside the Knowledge phase."""
-
-    def __init__(self, config: VectorKnowledgeConfig, *, root: Path, path: Path, network: NetworkConfig,
-                 credential_rules: tuple[Any, ...] = (), okf_max_read_bytes: int = MAX_SOURCE_BYTES) -> None:
-        if config.mode != "okf":
-            raise ValueError("Only OKF-based vector search is supported.")
-        self.config = config
-        self.root = root
-        self.okf_max_read_bytes = okf_max_read_bytes
-        self.embedder = EmbeddingProvider(config, network, credential_rules)
-        self.store = SQLiteKnowledgeStore(path)
-        try:
-            self.dimension = self.store.check(
-                root=root, mode=config.mode, provider=config.provider,
-                model=config.model, endpoint=self.embedder.endpoint_identity,
-                max_read_bytes=okf_max_read_bytes,
-            )
-        except Exception:
-            self.store.close()
-            raise
-
-    def close(self) -> None:
-        self.store.close()
-
-    async def search(self, query: str) -> dict[str, Any]:
-        if not isinstance(query, str) or not query.strip() or len(query) > MAX_SEARCH_QUERY:
-            raise ValueError("Knowledge search query is empty or too long.")
-        vector = (await self.embedder.embed([query]))[0]
-        if len(vector) != self.dimension:
-            raise ValueError("Embedding model does not match the index dimension.")
-        # Bound expensive source re-reads even if a large part of the index is
-        # stale. Searching all stored vectors is the current SQLite backend's
-        # expected cost; validating all source files is not.
-        candidate_limit = min(
-            MAX_STALE_CANDIDATES, max(10, self.config.search_limit * 5)
-        )
-        candidates = self.store.search(vector, limit=candidate_limit)
-        # Hide stale/deleted documents and confirm the selected root again.
-        hits = []
-        for item in candidates:
-            try:
-                current = _read_source(self.root, item["path"], mode=self.config.mode, max_read_bytes=self.okf_max_read_bytes)
-            except (OSError, ValueError):
-                continue
-            if hashlib.sha256(current.encode("utf-8")).hexdigest() == self.store.source_sha(item["path"]):
-                hits.append(item)
-                if len(hits) >= self.config.search_limit:
-                    break
-        return {"query": query, "entries": hits}
-
-    async def call_tool(self, name: str, arguments: dict[str, Any]):
-        try:
-            if name == "knowledge_search":
-                data = await self.search(arguments["query"])
-            else:
-                raise ValueError("Unsupported Knowledge tool.")
-            return SimpleNamespace(structuredContent=data, content=[], isError=False)
-        except (ValueError, OSError, KeyError) as exc:
-            return SimpleNamespace(structuredContent={"error": str(exc)}, content=[], isError=True)

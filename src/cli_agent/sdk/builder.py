@@ -3,7 +3,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pydantic_ai import Agent as NativeAgent
+    from cli_agent.sdk.phases import (PlanningDependencies, PlanningOutput, KnowledgeDependencies, KnowledgeOutput, MainDependencies, ImageExtractionDependencies, EvidenceValidationDependencies, EvidenceValidationOutput, SubAgentDependencies, SubAgentOutput)
 
 from cli_agent.settings.admin_config import (
     AdminConfig, McpPolicy, WebPolicy, load_admin_config,
@@ -11,10 +15,9 @@ from cli_agent.settings.admin_config import (
     ModelCredentialRule, TrustedMcpServer, WebProviderConfig,
 )
 from cli_agent.settings.config import (
-    AppConfig, ModelConfig, McpServerConfig, load_config, default_config_file,
-    _model_config, _mcp_server_config, _agent_config, _vision_config,
+    AppConfig, ModelConfig, McpServerConfig, KnowledgeConfig, load_config, default_config_file,
+    _model_config, _model_retry_config, _mcp_server_config, _agent_config, _vision_config,
 )
-from cli_agent.security.network_policy import NetworkConfig, LOCAL_HOSTS
 from cli_agent.settings.a2a_config import A2AAgentConfig, A2ACredential, validate_a2a_credentials
 
 
@@ -95,17 +98,26 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
         if urlsplit(provider.base_url).hostname not in result.network.web_allowed_hosts:
             raise ValueError("Web-Provider-Host muss in web_allowed_hosts enthalten sein.")
     for index, server in enumerate(result.mcp.trusted_servers):
-        definition = asdict(server)
-        definition["auto_approve_tools"] = [
-            asdict(approval) for approval in server.auto_approve_tools
-        ]
-        if server.bearer_token_env is not None:
-            definition["from_env"] = {
-                "authentication": {"bearer": server.bearer_token_env}
-            }
-        definition["args"] = list(server.args)
-        definition["env"] = dict(server.env)
-        definition["headers"] = dict(server.headers)
+        # Revalidate against the actual admin policy schema, not the
+        # internal dataclass representation. Transport-specific fields and
+        # the bearer environment name have different serialized forms.
+        definition = {
+            "name": server.name,
+            "transport": server.transport,
+            "auto_approve_tools": [asdict(approval) for approval in server.auto_approve_tools],
+            "trust_instructions": server.trust_instructions,
+            "required_workspace_access": server.required_workspace_access,
+        }
+        if server.transport == "stdio":
+            definition.update(command=server.command, args=list(server.args), env=dict(server.env))
+        elif server.transport == "streamable_http":
+            definition.update(url=server.url, headers=dict(server.headers))
+            if server.bearer_token_env is not None:
+                definition["from_env"] = {
+                    "authentication": {"bearer": server.bearer_token_env}
+                }
+        # The equality check also rejects non-default fields belonging to
+        # the other transport, rather than silently dropping them.
         if _trusted_server(definition, index) != server:
             raise ValueError("Invalid trusted_servers configuration.")
     return result
@@ -113,15 +125,18 @@ def _admin_overrides(policy: AdminConfig, overrides: dict[str, Any]) -> AdminCon
 
 _PROJECT_OPTIONS = {
     "model", "provider", "base_url", "api_key_env", "timeout", "headers",
-    "context_length", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector",
-    "logging", "dump_llm_context", "max_pdf_pages", "a2a_agents",
+    "context_length", "retry", "vision", "timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls", "mcp_servers", "okf", "knowledge_vector", "knowledge",
+    "logging", "max_pdf_pages", "a2a_agents",
+    "planning_output_mode", "knowledge_output_mode", "sub_run_output_mode",
+    "main_tool_deferring", "main_always_visible_tools",
+    "sub_run_tool_deferring", "sub_run_always_visible_tools",
 }
 _RUN_OPTIONS = {
     "workspace", "workspace_access", "with_data", "with_mcp",
     "tool_allowlist", "max_tool_calls", "max_additional_knowledge_calls",
     "response_format", "context_files", "excluded_paths",
     "mutation_protected_paths", "retry_policy", "approval_callback",
-    "user_message_callback", "add_web_context", "dump_file_prefix",
+    "user_message_callback", "add_web_context", "trace_step",
 }
 
 
@@ -141,6 +156,7 @@ class AgentBuilder:
         self._run_options: dict[str, Any] = {}
         self._event_callback = None
         self._python_tools = []
+        self._phase_agents: dict[str, Any] = {}
         self._knowledge_trace_include_content: bool | None = None
         self._system_prompt_override: str | None = None
         self._tool_trace_include_arguments = False
@@ -173,14 +189,29 @@ class AgentBuilder:
                   else (load_config() if not overrides else AppConfig()))
         model_fields = set(ModelConfig.__dataclass_fields__)
         model_opts = {k: overrides[k] for k in model_fields if k in overrides}
+        if "retry" in model_opts:
+            model_opts["retry"] = _model_retry_config(model_opts["retry"])
         if model_opts:
             config = replace(config, model=replace(config.model, **model_opts))
         agent_opts = {key: overrides[key] for key in ("timezone", "system_prompt", "evidence_enabled", "sub_runs_enabled", "evidence_validation_enabled", "mcp_tool_timeout", "planning_enabled", "max_planning_tool_calls")
                       if key in overrides}
         if agent_opts:
             config = replace(config, agent=replace(config.agent, **agent_opts))
-        for key in ("mcp_servers", "okf", "knowledge_vector", "logging",
-                    "dump_llm_context", "max_pdf_pages", "a2a_agents"):
+        phase_opts = {
+            phase: replace(getattr(config.agent, phase), output_mode=overrides[f"{phase}_output_mode"])
+            for phase in ("planning", "knowledge", "sub_run")
+            if f"{phase}_output_mode" in overrides
+        }
+        for role in ("main", "sub_run"):
+            role_opts = {key: overrides[f"{role}_{key}"]
+                         for key in ("tool_deferring", "always_visible_tools")
+                         if f"{role}_{key}" in overrides}
+            if role_opts:
+                phase_opts[role] = replace(phase_opts.get(role, getattr(config.agent, role)), **role_opts)
+        if phase_opts:
+            config = replace(config, agent=replace(config.agent, **phase_opts))
+        for key in ("mcp_servers", "okf", "knowledge_vector", "knowledge", "logging",
+                    "max_pdf_pages", "a2a_agents"):
             if key in overrides:
                 value = overrides[key]
                 if key == "mcp_servers":
@@ -189,6 +220,8 @@ class AgentBuilder:
                     ):
                         raise TypeError("mcp_servers requires McpServerConfig objects.")
                     value = tuple(value)
+                if key == "knowledge" and value is not None and not isinstance(value, KnowledgeConfig):
+                    raise TypeError("knowledge requires a KnowledgeConfig object.")
                 if key == "a2a_agents":
                     if not isinstance(value, (tuple, list)) or not all(isinstance(a, A2AAgentConfig) for a in value):
                         raise TypeError("Project a2a_agents requires A2AAgentConfig objects.")
@@ -201,18 +234,23 @@ class AgentBuilder:
                 raise ValueError("Invalid model configuration.")
         if "vision" in overrides:
             config = replace(config, vision=_vision_config(overrides["vision"], config.model))
-        if agent_opts:
+        if agent_opts or phase_opts:
             _agent_config(asdict(config.agent))
         if "mcp_servers" in overrides:
             for server in config.mcp_servers:
                 if server.built_in:
-                    raise ValueError("Built-in MCPs must not be provided as project servers.")
+                    definition = {"name": server.name, "builtin": server.builtin_kind,
+                                  "main_enabled": server.main_enabled, "config": server.config}
+                    if server.builtin_kind is None or _mcp_server_config(definition) != server:
+                        raise ValueError("Invalid built-in Knowledge MCP configuration.")
+                    continue
                 definition = (
-                    {"name": server.name}
+                    {"name": server.name, "main_enabled": server.main_enabled}
                     if server.transport == "stdio"
                     else {
                         "name": server.name,
                         "transport": server.transport,
+                        "main_enabled": server.main_enabled,
                         "url": server.url,
                         "headers": server.headers,
                         "config": server.config,
@@ -222,6 +260,12 @@ class AgentBuilder:
                 )
                 if _mcp_server_config(definition) != server:
                     raise ValueError("Invalid MCP project configuration.")
+        from cli_agent.settings.config import knowledge_agent_options
+        knowledge_agent_options(config)
+        if config.knowledge is not None:
+            unknown = set(config.knowledge.mcp_servers) - {s.name for s in config.mcp_servers} - {"os", "data"}
+            if unknown:
+                raise ValueError(f"Unknown Knowledge MCP servers: {sorted(unknown)}")
         self._project = config
         # Explicit file-backed prompts take precedence over an earlier inline
         # SDK prompt. A config without one leaves the inline prompt untouched.
@@ -321,6 +365,36 @@ class AgentBuilder:
         self._knowledge_trace_include_content = include_content
         return self
 
+    def _with_phase_agent(self, phase: str, agent: Any) -> AgentBuilder:
+        from cli_agent.native.phase_agents import check_replacement
+        check_replacement(phase, agent)
+        self._phase_agents[phase] = agent
+        return self
+
+    def with_planning_agent(self, agent: NativeAgent[PlanningDependencies, PlanningOutput]) -> AgentBuilder:
+        """Use a trusted native planning agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("planning", agent)
+
+    def with_knowledge_agent(self, agent: NativeAgent[KnowledgeDependencies, KnowledgeOutput]) -> AgentBuilder:
+        """Use a trusted native knowledge agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("knowledge", agent)
+
+    def with_main_agent(self, agent: NativeAgent[MainDependencies, str]) -> AgentBuilder:
+        """Use a trusted native main agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("main", agent)
+
+    def with_image_extraction_agent(self, agent: NativeAgent[ImageExtractionDependencies, str]) -> AgentBuilder:
+        """Use a trusted native image_extraction agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("image_extraction", agent)
+
+    def with_evidence_validation_agent(self, agent: NativeAgent[EvidenceValidationDependencies, EvidenceValidationOutput]) -> AgentBuilder:
+        """Use a trusted native evidence_validation agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("evidence_validation", agent)
+
+    def with_sub_agent(self, agent: NativeAgent[SubAgentDependencies, SubAgentOutput]) -> AgentBuilder:
+        """Use a trusted native sub agent for SDK runs (not an admin policy sandbox)."""
+        return self._with_phase_agent("sub", agent)
+
     def build_deepeval_target(
         self, *, include_knowledge_content: bool = True,
     ) -> "DeepEvalTarget":
@@ -339,6 +413,7 @@ class AgentBuilder:
         snapshot = copy(self)
         snapshot._run_options = dict(self._run_options)
         snapshot._python_tools = list(self._python_tools)
+        snapshot._phase_agents = dict(self._phase_agents)
         snapshot.with_knowledge_trace(include_content=include_knowledge_content)
         return DeepEvalTarget(snapshot.build)
 
@@ -356,4 +431,5 @@ class AgentBuilder:
             system_prompt_override=self._system_prompt_override,
             tool_trace_include_arguments=self._tool_trace_include_arguments,
             tool_trace_redact_keys=self._tool_trace_redact_keys,
+            phase_agents=dict(self._phase_agents),
         )

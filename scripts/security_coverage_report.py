@@ -7,11 +7,13 @@ from pathlib import Path
 
 
 SECURITY_MODULES = (
-    "security/", "sandbox/", "settings/admin_config.py",
+    "security/", "sandbox/", "native/", "settings/admin_config.py",
     "settings/project_config.py", "settings/sandbox_config.py",
     "platform/execution.py", "platform/telemetry.py",
     "platform/logging_setup.py", "platform/workspace_io.py",
-    "runtime/agent_mcp.py", "runtime/agent_tool_calls.py",
+    "platform/workspace_atomic_write.py", "platform/os_operations.py",
+    "runtime/agent_mcp.py", "runtime/mcp_catalog.py", "runtime/agent_tools.py", "runtime/agent_prompt.py", "runtime/agent_tool_calls.py", "runtime/product_phase.py",
+    "runtime/generic_knowledge.py", "runtime/tool_result_delivery.py",
     "runtime/sandbox_tools.py", "runtime/skills.py",
     "interfaces/agent_api.py", "interfaces/api_routes.py",
     "interfaces/browser_routes.py", "interfaces/session_persistence.py",

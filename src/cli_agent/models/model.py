@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import dataclass
 import logging
 from typing import Any, Protocol
@@ -78,6 +79,10 @@ class RetryingModelClient:
         client: ModelClient,
         policy: ModelRetryPolicy,
     ) -> None:
+        # An explicit Flow/SDK policy replaces the configured model policy.
+        # Never multiply the request budget by nesting retry wrappers.
+        while isinstance(client, RetryingModelClient):
+            client = client._client
         self._client = client
         self._policy = policy
         self.model = client.model
@@ -100,6 +105,11 @@ class RetryingModelClient:
     def usage_history(self) -> list[TokenUsage | None]:
         return self._client.usage_history
 
+    @usage_history.setter
+    def usage_history(self, history: list[TokenUsage | None]) -> None:
+        # Vision shares the parent usage log, even when its client is wrapped.
+        self._client.usage_history = history
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -108,18 +118,32 @@ class RetryingModelClient:
         think: bool | None = None,
         response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        if think is not None:
+            kwargs["think"] = think
+        if response_schema is not None:
+            kwargs["response_schema"] = response_schema
+        return await self._request(self._client.chat, messages, tools, **kwargs)
+
+    @property
+    def supports_native_requests(self) -> bool:
+        return callable(getattr(self._client, "request_native", None)) and getattr(
+            self._client, "supports_native_requests", True)
+
+    async def request_native(self, messages, model_settings, params):
+        """Apply the same request-only retry policy to a guarded native client."""
+        if not self.supports_native_requests:
+            raise TypeError("Wrapped model client does not support native requests.")
+        return await self._request(self._client.request_native, messages, model_settings, params)
+
+    async def _request(self, request, *args, **kwargs):
         delay = min(
             self._policy.initial_delay_seconds,
             self._policy.max_delay_seconds,
         )
         for attempt in range(1, self._policy.max_attempts + 1):
             try:
-                kwargs: dict[str, Any] = {}
-                if think is not None:
-                    kwargs["think"] = think
-                if response_schema is not None:
-                    kwargs["response_schema"] = response_schema
-                return await self._client.chat(messages, tools, **kwargs)
+                return await request(*args, **kwargs)
             except ModelRequestError as exc:
                 if not exc.retryable or attempt >= self._policy.max_attempts:
                     raise
@@ -140,6 +164,24 @@ class RetryingModelClient:
         raise AssertionError("unreachable")
 
 
+def isolated_model_client(client: Any) -> Any:
+    """Copy per-run diagnostics while retaining provider, retry policy and usage history."""
+    if isinstance(client, RetryingModelClient):
+        isolated = copy.copy(client)
+        isolated._client = isolated_model_client(client._client)
+        return isolated
+    isolated = copy.copy(client)
+    if "_context_limit_reached" in vars(isolated):
+        isolated._context_limit_reached = False
+    if "last_usage" in vars(isolated):
+        isolated.last_usage = None
+    if "last_finish_reason" in vars(isolated):
+        isolated.last_finish_reason = None
+    # Keep usage_history shared for aggregate usage reporting; do not share
+    # the mutable last-response diagnostics or context-limit latch.
+    return isolated
+
+
 @dataclass(frozen=True)
 class TokenUsage:
     """Normalized token usage for one model request."""
@@ -147,6 +189,26 @@ class TokenUsage:
     input_tokens: int
     output_tokens: int
     total_tokens: int
+
+
+async def request_with_phase_usage(agent: Any, phase: str, client: Any, send):
+    """Attribute only the usage of this logical request, not nested agent runs.
+
+    The provider's history remains the SDK's authoritative usage log. Missing
+    reports (including failed requests without usage) stay unavailable; never
+    reuse last_usage, which may describe an earlier request.
+    """
+    recorder = getattr(agent, "_record_phase_usage", None)
+    if not callable(recorder):
+        return await send()
+    history = getattr(client, "usage_history", None)
+    start = len(history) if isinstance(history, list) else None
+    try:
+        return await send()
+    finally:
+        current = getattr(client, "usage_history", None)
+        usages = current[start:] if start is not None and current is history else []
+        recorder(phase, usages or [None])
 
 
 def log_model_call_diagnostics(client: Any, *, phase: str) -> None:

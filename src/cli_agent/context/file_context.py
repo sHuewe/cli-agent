@@ -2,14 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import os
-import hashlib
 import json
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
+from cli_agent.security.filesystem_security import (
+    FileReadLimitExceeded, exact_path_prefix, hash_bounded_regular_file,
+    path_entry_is_symlink_or_reparse,
+    read_bounded_regular_file, regular_file_has_multiple_links,
+    validate_portable_relative_path,
+)
 from cli_agent.platform.local_commands import classify_local_command
 from cli_agent.platform.os_operations import Workspace
 from cli_agent.context.web_context_agent import WebContextCliAgent
@@ -53,6 +57,7 @@ class PromptFile:
 class OutputTarget:
     path: Path
     allow_initial_overwrite: bool
+    workspace: Path = field(repr=False)
     _written: bool = field(default=False, init=False, repr=False)
     _label: tuple[str, str, str, str, str] | None = field(default=None, init=False, repr=False)
     _sidecar: OutputTarget | None = field(default=None, init=False, repr=False)
@@ -77,9 +82,11 @@ class OutputTarget:
             if (os.path.normcase(str(companion.resolve())) == os.path.normcase(str(protected.resolve()))
                     or (companion.exists() and protected.exists() and companion.samefile(protected))):
                 raise ValueError("AI output metadata conflicts with a protected input.")
-        self._sidecar = prepare_ai_sidecar(workspace, self.path, overwrite=self.allow_initial_overwrite or self._written)
+        if workspace.expanduser().resolve().parts != self.workspace.parts:
+            raise ValueError("AI metadata workspace differs from the prepared output workspace.")
+        self._sidecar = prepare_ai_sidecar(self.workspace, self.path, overwrite=self.allow_initial_overwrite or self._written)
         self._label = (mode, model, provider, response_format, position)
-        self._label_workspace = workspace
+        self._label_workspace = self.workspace
 
     @property
     def label_protected_paths(self) -> tuple[Path, ...]:
@@ -87,6 +94,7 @@ class OutputTarget:
 
     def write_text(self, text: str) -> None:
         if self._label is not None:
+            _validate_write_target(self.workspace, self.path)
             from cli_agent.settings.output_labels import metadata, render_output
             mode, model, provider, response_format, position = self._label
             if self._label_workspace is None:
@@ -105,8 +113,9 @@ class OutputTarget:
         self._write_text(text)
 
     def _write_text(self, text: str) -> None:
+        _validate_write_target(self.workspace, self.path)
         if self.allow_initial_overwrite or self._written:
-            _atomic_replace_text(self.path, text)
+            _atomic_replace_text(self.workspace, self.path, text)
         else:
             try:
                 with self.path.open("x", encoding="utf-8", newline="\n") as handle:
@@ -362,6 +371,7 @@ def _prepare_llm_input_file(
     purpose: str,
     max_input_bytes: int | None = None,
 ) -> tuple[str, Path, str, int]:
+    workspace = workspace.expanduser().resolve()
     resolved = _resolve_workspace_path(
         workspace,
         path,
@@ -382,24 +392,19 @@ def _prepare_llm_input_file(
         read_limit = min(read_limit, max_input_bytes)
 
     try:
-        with resolved.open("rb") as handle:
-            raw = handle.read(read_limit + 1)
-        if len(raw) > read_limit:
-            if (
-                max_input_bytes is not None
-                and read_limit < MAX_LLM_INPUT_FILE_BYTES
-            ):
-                raise ValueError(
-                    "The selected context files together exceed the "
-                    f"safety limit of {MAX_LLM_CONTEXT_TOTAL_BYTES} Bytes."
-                )
-            raise ValueError(
-                f"{purpose} exceeds the generous safety limit of "
-                f"{MAX_LLM_INPUT_FILE_BYTES} Bytes: {resolved}"
-            )
-        # Match Path.read_text()/text-mode universal-newline semantics on all
-        # platforms even though the bounded read itself is performed in binary mode.
+        raw = _read_verified_file(workspace, resolved, max_bytes=read_limit)
+        # Match text-mode universal-newline semantics on all platforms.
         content = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    except FileReadLimitExceeded as exc:
+        if max_input_bytes is not None and read_limit < MAX_LLM_INPUT_FILE_BYTES:
+            raise ValueError(
+                "The selected context files together exceed the "
+                f"safety limit of {MAX_LLM_CONTEXT_TOTAL_BYTES} Bytes."
+            ) from exc
+        raise ValueError(
+            f"{purpose} exceeds the generous safety limit of "
+            f"{MAX_LLM_INPUT_FILE_BYTES} Bytes: {resolved}"
+        ) from exc
     except UnicodeDecodeError as exc:
         raise ValueError(
             f"{purpose} ist nicht als UTF-8-Text lesbar: {resolved}"
@@ -420,6 +425,7 @@ def prepare_output_target(
     overwrite: bool,
     allow_missing_parent: bool = False,
 ) -> OutputTarget:
+    workspace = workspace.expanduser().resolve()
     lexical = _lexical_workspace_candidate(workspace, path)
     if path_entry_is_symlink_or_reparse(lexical):
         raise ValueError(
@@ -450,7 +456,7 @@ def prepare_output_target(
                 "Nutze --overwrite-output, wenn sie ersetzt werden darf."
             )
 
-    return OutputTarget(path=resolved, allow_initial_overwrite=overwrite and exists)
+    return OutputTarget(path=resolved, allow_initial_overwrite=overwrite and exists, workspace=workspace)
 
 
 def matching_ai_sidecar(workspace: Path, output: Path) -> Path | None:
@@ -464,26 +470,19 @@ def matching_ai_sidecar(workspace: Path, output: Path) -> Path | None:
         primary = prepare_output_target(workspace, output, overwrite=True)
         if not primary.path.is_file():
             return None
-        if target.path.stat().st_size > 16_384 or primary.path.stat().st_size > MAX_LLM_INPUT_FILE_BYTES:
-            return None
-        with target.path.open("rb") as stream:
-            raw = stream.read(16_385)
-        if len(raw) > 16_384:
-            return None
+        raw = _read_verified_file(target.workspace, target.path, max_bytes=16_384)
         record = json.loads(raw)
         if (not isinstance(record, dict) or record.get("schema") != SCHEMA
                 or record.get("schema_version") != 1 or record.get("ai_generated") is not True
                 or record.get("generator") != "cli-agent"):
             return None
-        digest = hashlib.sha256()
-        total = 0
-        with primary.path.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                total += len(block)
-                if total > MAX_LLM_INPUT_FILE_BYTES:
-                    return None
-                digest.update(block)
-        return target.path if digest.hexdigest() == record.get("content_sha256") else None
+        status = primary.path.stat()
+        digest = hash_bounded_regular_file(
+            primary.workspace, primary.path.relative_to(primary.workspace).as_posix(),
+            max_bytes=MAX_LLM_INPUT_FILE_BYTES,
+            expected_identity=(status.st_dev, status.st_ino),
+        )
+        return target.path if digest == record.get("content_sha256") else None
     except (OSError, ValueError, UnicodeError):
         return None
 
@@ -505,6 +504,7 @@ def read_existing_output_text(
     *,
     max_bytes: int,
 ) -> str:
+    workspace = workspace.expanduser().resolve()
     resolved = _resolve_workspace_path(
         workspace,
         path,
@@ -518,14 +518,12 @@ def read_existing_output_text(
         )
     _validate_existing_output_file(resolved)
     try:
-        with resolved.open("rb") as handle:
-            raw = handle.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError(
-                f"Output file exceeds the read limit of {max_bytes} Bytes: "
-                f"{resolved}"
-            )
+        raw = _read_verified_file(workspace, resolved, max_bytes=max_bytes)
         return raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    except FileReadLimitExceeded as exc:
+        raise ValueError(
+            f"Output file exceeds the read limit of {max_bytes} Bytes: {resolved}"
+        ) from exc
     except UnicodeDecodeError as exc:
         raise ValueError(
             f"Output-Datei ist nicht als UTF-8-Text lesbar: {resolved}"
@@ -546,10 +544,18 @@ def _lexical_workspace_candidate(workspace: Path, path: Path) -> Path:
 
     native = Path(raw)
     windows = PureWindowsPath(str(raw))
-    if windows.drive and not native.is_absolute():
+    if windows.anchor and not native.is_absolute():
         raise ValueError(
             f"Path uses an unsupported absolute Windows drive: {path}"
         )
+    if native.is_absolute():
+        # Keep explicit absolute user selections, but validate their original
+        # workspace suffix before Windows can normalize aliases/ADS/devices.
+        parts = native.parts[len(workspace.parts):] if exact_path_prefix(native, workspace) else native.parts[1:]
+        if parts:
+            validate_portable_relative_path("/".join(parts))
+    else:
+        validate_portable_relative_path(str(raw))
     return native if native.is_absolute() else workspace / native
 
 
@@ -567,10 +573,10 @@ def _resolve_workspace_path(
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"{purpose} could not be resolved: {path}: {exc}") from exc
 
-    try:
-        resolved.relative_to(workspace)
-    except ValueError as exc:
-        raise ValueError(f"{purpose} muss innerhalb des Workspace liegen: {path}") from exc
+    if not exact_path_prefix(resolved, workspace):
+        raise ValueError(f"{purpose} muss innerhalb des Workspace liegen: {path}")
+    if resolved.parts != workspace.parts:
+        validate_portable_relative_path(resolved.relative_to(workspace).as_posix())
     return resolved
 
 
@@ -605,7 +611,35 @@ def _validate_existing_output_file(path: Path) -> None:
     _reject_hardlinked_file(path, purpose="Output-Datei")
 
 
-def _atomic_replace_text(path: Path, text: str) -> None:
+def _read_verified_file(workspace: Path, path: Path, *, max_bytes: int) -> bytes:
+    status = path.stat()
+    return read_bounded_regular_file(
+        workspace, path.relative_to(workspace).as_posix(),
+        max_bytes=max_bytes, expected_identity=(status.st_dev, status.st_ino),
+    )
+
+
+def _validate_write_target(workspace: Path, path: Path) -> None:
+    """Recheck the prepared canonical target immediately before writing."""
+    try:
+        if workspace.resolve(strict=True).parts != workspace.parts:
+            raise ValueError("Output workspace was redirected.")
+        resolved = _resolve_workspace_path(
+            workspace, path, must_exist=False, purpose="Output-Datei",
+        )
+        if resolved.parts != path.parts or path_entry_is_symlink_or_reparse(path):
+            raise ValueError("Output path was redirected through a symlink or reparse point.")
+        if Workspace._is_sensitive_file(resolved, workspace=workspace):
+            raise ValueError("Output path is protected as a secret/credential or internal workspace path.")
+        if not path.parent.is_dir():
+            raise ValueError("Output parent directory no longer exists.")
+        if path.exists():
+            _validate_existing_output_file(path)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RuntimeError(f"Output-Datei konnte nicht sicher geschrieben werden: {path}: {exc}") from exc
+
+
+def _atomic_replace_text(workspace: Path, path: Path, text: str) -> None:
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -622,17 +656,7 @@ def _atomic_replace_text(path: Path, text: str) -> None:
             os.fsync(handle.fileno())
             temporary_path = Path(handle.name)
 
-        if path_entry_is_symlink_or_reparse(path):
-            raise RuntimeError(
-                f"Output-Datei wurde zwischenzeitlich durch einen Symlink oder "
-                f"Reparse Point ersetzt: {path}"
-            )
-        if path.exists():
-            try:
-                _validate_existing_output_file(path)
-            except ValueError as exc:
-                raise RuntimeError(str(exc)) from exc
-
+        _validate_write_target(workspace, path)
         os.replace(temporary_path, path)
         temporary_path = None
     except OSError as exc:

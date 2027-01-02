@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -211,12 +210,9 @@ def test_builtin_names_cannot_be_selected(name: str) -> None:
         _select(names=(name,), admin=_policy(_stdio(name)))
 
 
-def test_okf_name_is_reserved_when_knowledge_server_is_configured() -> None:
-    from cli_agent.settings.config import OkfConfig
-
-    config = AppConfig(okf=OkfConfig(repository=Path("/knowledge")))
-    with pytest.raises(ValueError, match="is reserved for a"):
-        _select(config, names=("okf",), admin=_policy(_stdio("okf")))
+def test_okf_name_can_select_admin_defined_mcp() -> None:
+    config = _select(names=("okf",), admin=_policy(_stdio("okf")))
+    assert any(server.name == "okf" for server in config.mcp_servers)
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t"])

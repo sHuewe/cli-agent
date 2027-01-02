@@ -10,12 +10,12 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from cli_agent.runtime.skills import SKILL_TOOL_NAMES
-from cli_agent.runtime.sandbox_tools import SANDBOX_TOOL_NAMES
-from cli_agent.settings.skill_bindings import is_skill_binding_name
+from cli_agent.security.tool_names import is_reserved_internal_tool_name
 
 MAX_FRONTEND_TOOLS = 32
 MAX_TOOL_DEFINITION_BYTES = 64 * 1024
+MAX_TOOL_DEFINITION_NODES = 4096
+MAX_TOOL_DEFINITION_DEPTH = 48
 MAX_FRONTEND_RESULTS_BYTES = 256 * 1024
 FRONTEND_FAILURE_META_KEY = "io.github.shuewe.cli-agent/frontend_tool_failed"
 
@@ -36,7 +36,22 @@ class FrontendToolHandoff(Exception):
         self.assistant = assistant
 
 
-def normalize_frontend_tools(
+def _check_definition_structure(item: dict[str, Any]) -> None:
+    remaining = MAX_TOOL_DEFINITION_NODES
+    stack = [(item, 0)]
+    while stack:
+        value, depth = stack.pop()
+        remaining -= 1
+        if remaining < 0 or depth > MAX_TOOL_DEFINITION_DEPTH:
+            raise ValueError("Frontend tool definition exceeds the structure limit.")
+        if isinstance(value, (dict, list)):
+            children = value.values() if isinstance(value, dict) else value
+            if len(children) > remaining - len(stack):
+                raise ValueError("Frontend tool definition exceeds the structure limit.")
+            stack.extend((child, depth + 1) for child in children)
+
+
+def _normalize_frontend_tools(
     offered: list[dict[str, Any]], *, server_names: set[str]
 ) -> dict[str, dict[str, Any]]:
     """Validate and format the application's tools for the model.
@@ -54,7 +69,7 @@ def normalize_frontend_tools(
             or not all(c.isalnum() or c in "_-" for c in name)
         ):
             raise ValueError("Invalid frontend tool name.")
-        if name in normalized or name in server_names or name in SKILL_TOOL_NAMES | SANDBOX_TOOL_NAMES or is_skill_binding_name(name) or name.startswith("a2a__"):
+        if name in normalized or name in server_names or is_reserved_internal_tool_name(name):
             raise ValueError("Duplicate or MCP-colliding tool name.")
         description = item["description"]
         if len(description) > 4096:
@@ -62,16 +77,12 @@ def normalize_frontend_tools(
         schema = item.get("parameters", {"type": "object", "properties": {}})
         if not isinstance(schema, dict):
             raise ValueError("Frontend tool parameters must be a JSON schema object.")
-        from jsonschema import Draft202012Validator
+        _check_definition_structure(item)
         try:
-            Draft202012Validator.check_schema(schema)
-        except Exception as exc:
-            raise ValueError("Invalid frontend tool parameter schema.") from exc
-        try:
-            encoded = json.dumps(item, ensure_ascii=False, allow_nan=False)
-        except (TypeError, ValueError) as exc:
+            encoded = json.dumps(item, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
             raise ValueError("Invalid frontend tool definition.") from exc
-        if len(encoded.encode("utf-8")) > MAX_TOOL_DEFINITION_BYTES:
+        if len(encoded) > MAX_TOOL_DEFINITION_BYTES:
             raise ValueError("Frontend tool definition is too large.")
         normalized[name] = {
             "type": "function",
@@ -81,6 +92,36 @@ def normalize_frontend_tools(
                 "parameters": schema,
             },
         }
+    return normalized
+
+
+def _schemas(normalized: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    return [tool["function"]["parameters"] for tool in normalized.values()]
+
+
+def normalize_frontend_tools(
+    offered: list[dict[str, Any]], *, server_names: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Synchronous helper for trusted host callers; schema checks are isolated."""
+    from cli_agent.security.mcp_schema_guard import check_draft202012_schemas
+    normalized = _normalize_frontend_tools(offered, server_names=server_names)
+    try:
+        check_draft202012_schemas(_schemas(normalized))
+    except RuntimeError as exc:
+        raise ValueError("Invalid or over-budget frontend tool parameter schema.") from exc
+    return normalized
+
+
+async def normalize_frontend_tools_async(
+    offered: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Validate before taking or mutating a session, without blocking its loop."""
+    from cli_agent.security.mcp_schema_guard import check_draft202012_schemas_async
+    normalized = _normalize_frontend_tools(offered, server_names=set())
+    try:
+        await check_draft202012_schemas_async(_schemas(normalized))
+    except RuntimeError as exc:
+        raise ValueError("Invalid or over-budget frontend tool parameter schema.") from exc
     return normalized
 
 

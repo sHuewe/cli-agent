@@ -125,7 +125,7 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             async with checked_json(request, max_bytes=MAX_IMAGE_REQUEST_BYTES if getattr(service, "vision_enabled", False) else MAX_JSON_BYTES) as body:
                 # Application-specific control envelope on the existing AG-UI
                 # URL. Normal RunAgentInput POSTs remain strictly AG-UI 1.0.
-                if body.get("action") == "cancel":
+                if body.get("action") in ("cancel", "pause"):
                     if (
                         set(body) != {"action", "threadId", "runId"}
                         or not all(
@@ -134,8 +134,9 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                             for key in ("threadId", "runId")
                         )
                     ):
-                        return error(400, "Invalid cancel request.")
+                        return error(400, "Invalid cancel request." if body.get("action") == "cancel" else "Invalid pause request.")
                     thread_id, run_id = body["threadId"], body["runId"]
+                    action = body["action"]
                     browser_cancel = (
                         ui is not None
                         and request.headers.get("x-cli-agent-browser") == "1"
@@ -154,16 +155,29 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                     if target is None:
                         return error(404, "AG-UI thread not found.")
                     try:
-                        target.cancel_run(thread_id=thread_id, run_id=run_id)
+                        if action == "pause":
+                            target.request_pause(thread_id=thread_id, run_id=run_id)
+                        else:
+                            target.cancel_run(thread_id=thread_id, run_id=run_id)
                     except RuntimeError as exc:
                         return error(409, str(exc))
-                    return JSONResponse({"status": "cancelling"}, status_code=202)
+                    return JSONResponse({"status": "pausing" if action == "pause" else "cancelling"}, status_code=202)
                 incoming = parse_run_input(body)
         except ValueError as exc:
             return error(400, str(exc))
         accept = request.headers.get("accept", "")
         if "text/event-stream" not in accept and "*/*" not in accept:
             return error(406, "Accept: text/event-stream erforderlich.")
+
+        from cli_agent.interfaces.ag_ui_frontend_tools import (
+            normalize_frontend_tools_async, checked_frontend_results, history_for_model,
+        )
+        # Bounded async validation before session lookup/lease checks. No new
+        # suspension point between the live lease/name checks and submission.
+        try:
+            frontend_tools = await normalize_frontend_tools_async(incoming.tools)
+        except ValueError as exc:
+            return error(400, str(exc))
 
         browser = (
             ui is not None and request.headers.get("x-cli-agent-browser") == "1"
@@ -197,27 +211,16 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         ) >= MAX_CONCURRENT_BROWSER_RUNS:
             return error(429, "At most four concurrent Web UI runs are allowed.")
 
-        from cli_agent.interfaces.ag_ui_frontend_tools import (
-            normalize_frontend_tools, checked_frontend_results,
-            history_for_model,
-        )
-        from cli_agent.state.evidence_tools import PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME
-        from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME
-        # Internal agent tools are not routed MCP tools and are deliberately
-        # omitted from tool_states_snapshot(). Frontend clients must never
-        # shadow them, even before any external tool has been enabled.
-        reserved_names = {"agent__request_image_extraction", "agent__start_sub_run", PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, "agent__remove_evidence", PUBLISH_TOOL_NAME}
-        reserved_names.update(getattr(session.agent, "_tool_routes", {}))
+        # normalize_frontend_tools independently reserves product namespaces.
+        # Also retain all discovered MCP identities, including disconnected ones.
+        reserved_names = set(getattr(session.agent, "_tool_routes", {}))
+        reserved_names.update(getattr(session.agent, "_tool_identities", {}))
         if hasattr(session.agent, "tool_states_snapshot"):
             reserved_names.update(
                 item["name"] for item in session.agent.tool_states_snapshot()
             )
-        try:
-            frontend_tools = normalize_frontend_tools(
-                incoming.tools, server_names=reserved_names
-            )
-        except ValueError as exc:
-            return error(400, str(exc))
+        if reserved_names.intersection(frontend_tools):
+            return error(400, "Duplicate or MCP-colliding tool name.")
 
         # Only user/assistant and correlated tool messages enter the model's
         # history. System/developer messages cannot modify local policy.
@@ -240,6 +243,8 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
         else:
             if session._busy or session._pending_interrupt is not None:
                 return error(409, "Thread is busy or awaiting resume.")
+            if incoming.run_id in session._agui_seen_run_ids:
+                return error(409, "runId wurde bereits verwendet.")
             pending = session._pending_frontend
             frontend_results = None
             if pending:
@@ -270,8 +275,21 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
                         "New or modified user messages are not allowed during "
                         "frontend tool resume.",
                     )
-            elif not incoming.prompt.strip() and not incoming.images:
-                return error(400, "Eine Benutzer-Nachricht ist erforderlich.")
+            else:
+                # A frontend continuation is a one-time checkpoint, not a
+                # new request. Without a pending checkpoint a tool result
+                # after the last user message cannot start another agent run
+                # on that old prompt. Historical tool results *before* a new
+                # user message are still valid conversation history.
+                last_user = max(
+                    (i for i, message in enumerate(incoming.messages)
+                     if message.get("role") == "user"), default=-1,
+                )
+                if any(message.get("role") == "tool"
+                       for message in incoming.messages[last_user + 1:]):
+                    return error(409, "No pending frontend tool continuation.")
+                if not incoming.prompt.strip() and not incoming.images:
+                    return error(400, "Eine Benutzer-Nachricht ist erforderlich.")
             if incoming.prompt.strip().casefold() in {"exit", "quit"} and browser and not pending and not incoming.images:
                 return error(400, "Local shutdown commands are not part of an AG-UI run.")
             if not pending and history and history[-1] == user_message(incoming.prompt, normalize_images(incoming.images)):
@@ -490,19 +508,21 @@ def build_api_handlers(service: Any, ui: dict[str, Any] | None, error: Any, chec
             if callable(preview):
                 messages = preview()
                 restored_preview = True
+        current_tools = agent.current_tools_snapshot() if not session._busy and callable(
+            getattr(agent, "current_tools_snapshot", None)) else None
+        current_discovery = getattr(agent, "current_tool_discovery_snapshot", None)
         from cli_agent.models.image_input import redact_image_messages
+        from cli_agent.runtime.context_diagnostics import phase_context_snapshot
         return JSONResponse(redact_image_messages({
-            "messages": messages,
+            **phase_context_snapshot(agent, messages=messages),
             "restored_preview": restored_preview,
             **skill_status_snapshot(agent),
-            "sub_runs": agent.sub_run_snapshots() if callable(getattr(agent, "sub_run_snapshots", None)) else [],
-            "planning_run": agent.planning_run_snapshot() if callable(
-                getattr(agent, "planning_run_snapshot", None)) else None,
-            "knowledge_runs": agent.knowledge_run_snapshots() if callable(
-                getattr(agent, "knowledge_run_snapshots", None)) else [],
-            "cleanup_runs": agent.cleanup_run_snapshots() if callable(getattr(agent, "cleanup_run_snapshots", None)) else [],
-            "evidence_validation_runs": agent.evidence_validation_run_snapshots() if callable(
-                getattr(agent, "evidence_validation_run_snapshots", None)) else [],
+            # Keep the runtime toggle API separate from model diagnostics. In
+            # a sub-run the coordinator temporarily owns the child's skills
+            # and evidence state, so only preview the catalog while idle.
+            "current_tools": current_tools,
+            "current_tool_discovery": current_discovery(current_tools) if current_tools is not None
+                and callable(current_discovery) else None,
             "tools": agent.tool_states_snapshot(),
             "contexts": agent.context_states_snapshot(),
             "okf": agent.okf_status_snapshot(),

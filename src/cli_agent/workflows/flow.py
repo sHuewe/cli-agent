@@ -57,7 +57,11 @@ from cli_agent.runtime.skills import SkillManager, validate_skill_resources
 from cli_agent.workflows.flow_json_relations import (
     project_fields, join_by_alias, validate_partition, validate_allowed_values,
 )
-from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse, regular_file_has_multiple_links
+from cli_agent.security.filesystem_security import (
+    path_entry_is_symlink_or_reparse, regular_file_has_multiple_links,
+    validate_portable_relative_path, exact_path_prefix,
+)
+from cli_agent.security.local_sources import resolve_local_source, validate_windows_local_spelling
 from cli_agent.platform.logging_setup import configure_logging
 from cli_agent.models.model import ModelRetryPolicy
 from cli_agent.platform.telemetry import (
@@ -250,38 +254,39 @@ def _workspace_path(
     purpose: str,
     must_exist: bool,
 ) -> Path:
+    # Reject ambiguous Windows spellings before joining can erase an anchor.
+    if os.name == "nt":
+        validate_windows_local_spelling(str(value))
     raw = Path(value).expanduser()
     _reject_parent_reference(raw, purpose=purpose)
+    if os.name == "nt":
+        validate_windows_local_spelling(str(raw))
     windows = PureWindowsPath(str(raw))
     if windows.anchor and not raw.is_absolute():
-        raise ValueError(
-            f"{purpose} uses an unsupported Windows drive."
-        )
+        raise ValueError(f"{purpose} uses an unsupported Windows drive.")
 
     lexical = raw if raw.is_absolute() else workspace / raw
+    # Do not probe a rejected absolute target (including UNC paths) or use
+    # WindowsPath's case-insensitive equality for case-sensitive NTFS roots.
+    if not exact_path_prefix(lexical, workspace):
+        raise ValueError(f"{purpose} must be inside the fixed workspace: {value}")
     try:
-        if path_entry_is_symlink_or_reparse(lexical):
-            raise ValueError(
-                f"{purpose} must not be a symlink or reparse point: {lexical}"
-            )
-    except OSError as exc:
-        raise ValueError(
-            f"{purpose} could not be safely checked for filesystem indirection: "
-            f"{lexical}"
-        ) from exc
-
-    try:
+        if os.name == "nt":
+            # Refuse remote/unknown drives and reparse ancestors before I/O
+            # that could follow them. The canonical check below still catches
+            # alternate on-disk spellings such as short-name aliases.
+            resolve_local_source(lexical)
+        else:
+            current = workspace
+            for part in lexical.parts[len(workspace.parts):]:
+                current = current / part
+                if path_entry_is_symlink_or_reparse(current):
+                    raise ValueError(f"{purpose} must not contain symlinks or reparse points: {current}")
         resolved = lexical.resolve(strict=must_exist)
     except (OSError, RuntimeError) as exc:
-        raise ValueError(
-            f"{purpose} could not be resolved: {value}: {exc}"
-        ) from exc
-    try:
-        resolved.relative_to(workspace)
-    except ValueError as exc:
-        raise ValueError(
-            f"{purpose} must be inside the fixed workspace: {value}"
-        ) from exc
+        raise ValueError(f"{purpose} could not be resolved: {value}: {exc}") from exc
+    if not exact_path_prefix(resolved, workspace):
+        raise ValueError(f"{purpose} must be inside the fixed workspace: {value}")
     return resolved
 
 
@@ -328,21 +333,7 @@ def _ensure_output_parent_directory(workspace: Path, output: Path) -> None:
 
 def _flow_resource_path(root: Path, value: str | Path, *, purpose: str, must_exist: bool = True) -> Path:
     """Resolve static orchestration resources independently of project data."""
-    raw = Path(value).expanduser()
-    _reject_parent_reference(raw, purpose=purpose)
-    if PureWindowsPath(str(raw)).anchor and not raw.is_absolute():
-        raise ValueError(f"{purpose} uses an unsupported Windows path.")
-    lexical = raw if raw.is_absolute() else root / raw
-    try:
-        relative = lexical.relative_to(root)
-    except ValueError as exc:
-        raise ValueError(f"{purpose} must be inside the fixed workspace or fixed flow root: {value}") from exc
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if path_entry_is_symlink_or_reparse(current):
-            raise ValueError(f"{purpose} must not contain symlinks or reparse points: {current}")
-    resolved = _workspace_path(root, lexical, purpose=purpose, must_exist=must_exist)
+    resolved = _workspace_path(root, value, purpose=purpose, must_exist=must_exist)
     if resolved.is_file() and regular_file_has_multiple_links(resolved):
         raise ValueError(f"{purpose} must not have multiple hardlinks.")
     return resolved
@@ -427,7 +418,7 @@ def _case_colliding_step_ids(
     )
 
 
-def _dump_prefix_for_iteration(
+def _trace_step_for_iteration(
     step: FlowStep,
     *,
     index: int,
@@ -2047,7 +2038,7 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
                 "add_file_context", "add_web_context", "output",
                 "overwrite_output", "workspace_access", "with_data",
                 "with_mcp", "exclude_paths", "retry", "response_format", "output_schema", "output_schema_enums",
-                "approve_tools", "vars", "conversation_items",
+                "approve_tools", "vars", "conversation_items", "tool_policy",
                 "conversation_final_prompt_file", "json_inputs", "json_operation",
             }
             conflicting = sorted(regular_only & set(raw))
@@ -2211,12 +2202,12 @@ def load_flow(path: Path, *, workspace: Path, flow_root: Path | None = None) -> 
                 tool_policy.get("write_paths") or tool_policy.get("mkdir_paths")
             ):
                 raise ValueError("tool_policy write paths require workspace_access=write.")
-            if tool_policy.get("write_paths") and "os__write_file" not in tool_policy["allowed_tools"]:
-                raise ValueError("tool_policy.write_paths require os__write_file.")
+            if tool_policy.get("write_paths") and not {"os__write_file", "os__edit_file"} & set(tool_policy["allowed_tools"]):
+                raise ValueError("tool_policy.write_paths require os__write_file or os__edit_file.")
             if tool_policy.get("mkdir_paths") and "os__make_directory" not in tool_policy["allowed_tools"]:
                 raise ValueError("tool_policy.mkdir_paths require os__make_directory.")
             if workspace_access == "write" and (
-                {"os__write_file", "os__make_directory"} & set(tool_policy["allowed_tools"])
+                {"os__write_file", "os__edit_file", "os__make_directory"} & set(tool_policy["allowed_tools"])
             ) and "write_paths" not in tool_policy:
                 raise ValueError("tool_policy scoped writes must explicitly declare write_paths.")
 
@@ -6465,7 +6456,6 @@ async def _execute_model_iteration(
     scoped_mkdir_dirs = None
     if step.tool_policy is not None:
         tool_allowlist = tuple(step.tool_policy["allowed_tools"])
-        from pathlib import PureWindowsPath
 
         def scoped_path(template: str) -> Path:
             rendered = _render_dynamic_text(
@@ -6473,28 +6463,32 @@ async def _execute_model_iteration(
                 conversation_item=None, previous_output=None,
                 outputs=outputs, flow_input=flow_input,
             )
+            try:
+                validate_portable_relative_path(rendered)
+            except ValueError as exc:
+                raise ValueError("tool_policy requires safe workspace-relative paths.") from exc
             path = Path(rendered)
-            win = PureWindowsPath(rendered)
-            if (not rendered or path.is_absolute() or win.drive
-                    or ".." in path.parts or ".." in win.parts):
-                raise ValueError("tool_policy requires safe workspace-relative paths.")
             # Never canonicalize a symlinked ancestor into a new grant:
             # doing so could redirect write permission to another concept.
             current = workspace
-            from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
             for component in path.parts:
                 current = current / component
                 if path_entry_is_symlink_or_reparse(current):
                     raise ValueError("tool_policy paths must not contain symlinks or junctions.")
-            return _workspace_path(workspace, path, purpose="Flow tool-policy path", must_exist=False)
+            target = _workspace_path(workspace, path, purpose="Flow tool-policy path", must_exist=False)
+            if (workspace / path).parts != target.parts:
+                raise ValueError("tool_policy paths must use their exact canonical spelling.")
+            return target
 
         if step.workspace_access == "write":
             scoped_write_files = tuple(
                 scoped_path(x) for x in step.tool_policy.get("write_paths", ())
             )
-            scoped_mkdir_dirs = tuple(
-                scoped_path(x) for x in step.tool_policy.get("mkdir_paths", ())
-            ) or tuple(dict.fromkeys(path.parent for path in scoped_write_files))
+            scoped_mkdir_dirs = (
+                tuple(scoped_path(x) for x in step.tool_policy["mkdir_paths"])
+                if "mkdir_paths" in step.tool_policy
+                else tuple(dict.fromkeys(path.parent for path in scoped_write_files))
+            )
     callback = build_preapproval_callback(
         step.approve_tools,
         fallback=context.approval_callback,
@@ -6511,7 +6505,7 @@ async def _execute_model_iteration(
         if step.workspace_access in {"read", "write"}
         else ()
     )
-    local_dump_prefix = _dump_prefix_for_iteration(
+    local_trace_step = _trace_step_for_iteration(
         step,
         index=index,
         case_colliding_step_ids=case_colliding_step_ids,
@@ -6521,10 +6515,10 @@ async def _execute_model_iteration(
             else None
         ),
     )
-    dump_file_prefix = (
-        namespace.replace("/", ".") + local_dump_prefix
+    trace_step = (
+        namespace.replace("/", ".") + local_trace_step
         if namespace
-        else local_dump_prefix
+        else local_trace_step
     )
 
     _set_flow_diagnostic(
@@ -6617,7 +6611,7 @@ async def _execute_model_iteration(
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,
                         excluded_paths=excluded_paths,
-                        dump_file_prefix=dump_file_prefix,
+                        trace_step=trace_step,
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
                         skill_resources=step.skill_resources,
@@ -6652,7 +6646,7 @@ async def _execute_model_iteration(
                         user_message_callback=context.user_message_callback,
                         mutation_protected_paths=mutation_protected_paths,
                         excluded_paths=excluded_paths,
-                        dump_file_prefix=dump_file_prefix,
+                        trace_step=trace_step,
                         system_prompt_layers=system_prompt_layers,
                         initial_skills=step.skills,
                         skill_resources=step.skill_resources,

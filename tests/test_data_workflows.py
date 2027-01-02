@@ -149,8 +149,11 @@ def test_thirteen_history_blocks_concat_in_two_stages_then_resample(tmp_path):
 def test_data_mcp_instructions_remain_compact_and_reuse_known_pointers():
     instructions = _server_instructions("read")
     assert len(instructions) <= 2_300  # Includes the explicit delivery-only export guidance.
-    assert "Always propagate both" in instructions
+    assert "Omit records_path for a unique JSON" in instructions
+    assert "Invalid explicit pointers fail" in instructions
     assert "concat_data blocks" in instructions
     assert "refetch only if insufficient" in instructions
     assert "Sort/filter with select_data, then page with preview_data" in instructions
-    assert "inspect_json(path) can discover it" in instructions
+    assert "use inspect_json(path)" in instructions
+    assert "Avoid no-op copies and redundant previews" in instructions
+    assert "original time series for integrate_data and analyze_intervals" in instructions

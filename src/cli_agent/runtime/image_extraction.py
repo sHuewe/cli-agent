@@ -15,7 +15,8 @@ from cli_agent.models.image_input import (
     user_message,
 )
 from cli_agent.models.model_factory import create_model_client
-from cli_agent.runtime.debug_trace import traced_chat
+from cli_agent.native.isolated_phase import run_isolated_phase
+from cli_agent.runtime.context_diagnostics import checkpoint_context
 from cli_agent.platform.telemetry import span, set_attribute
 from cli_agent.models.model import RetryingModelClient, log_model_call_diagnostics
 
@@ -165,10 +166,10 @@ class ImageContext:
 
 def vision_client(agent: Any) -> Any:
     """Use the inherited effective Vision config, with the parent admin policy."""
-    from cli_agent.state.sub_runs import _isolated_sub_run_client
+    from cli_agent.models.model import isolated_model_client
     config = getattr(agent, "_vision_model_config", None)
     if config is None:
-        return _isolated_sub_run_client(agent.model_client)
+        return isolated_model_client(agent.model_client)
     # Lazy initialization: ordinary text turns need no Vision connection/client.
     client = getattr(agent, "_image_model_client", None)
     if client is None:
@@ -184,7 +185,7 @@ def vision_client(agent: Any) -> Any:
         if isinstance(agent.model_client, RetryingModelClient):
             client = RetryingModelClient(client, agent.model_client._policy)
         agent._image_model_client = client
-    return _isolated_sub_run_client(client)
+    return isolated_model_client(client)
 
 
 async def extract_images(agent: Any, parts: list[dict[str, str]], question: str, *,
@@ -221,8 +222,7 @@ async def extract_images(agent: Any, parts: list[dict[str, str]], question: str,
         client = vision_client(agent)
         with span("llm.request", phase=IMAGE_EXTRACTION_PHASE,
                   model=getattr(client, "model", "unknown")) as llm_span:
-            response = await traced_chat(agent, IMAGE_EXTRACTION_PHASE, client=client,
-                                         messages=messages, tools=[])
+            response = await run_isolated_phase(agent, IMAGE_EXTRACTION_PHASE, client=client, messages=messages)
             usage = getattr(client, "last_usage", None)
             for field in ("input_tokens", "output_tokens", "total_tokens"):
                 set_attribute(llm_span, "llm." + field, getattr(usage, field, None))
@@ -243,6 +243,7 @@ async def extract_images(agent: Any, parts: list[dict[str, str]], question: str,
         logger.warning("image_extraction_failed error_type=%s", type(exc).__name__)
         raise RuntimeError("Image extraction failed; check Vision model capabilities, configuration or connectivity.") from None
     finally:
+        checkpoint_context(agent, "image_extraction.finished")
         logger.info("image_extraction_finished status=%s duration_ms=%d images=%d",
                     status, int((monotonic() - start) * 1000), len(parts))
         if callback is not None:

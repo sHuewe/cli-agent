@@ -43,6 +43,7 @@ def test_json_file_and_pointer_work_with_existing_tools(tmp_path):
         "readings.json", records_path="/measurements", sample_rows=1,
     ))
     assert sample["sample"] == [{"t": "2026-06-24T07:00:00", "w": -450}]
+    assert json.loads(operations.inspect_data("readings.json", sample_rows=1)) == sample
     assert "w" in operations.select_data("readings.json", records_path="/measurements")
     assert json.loads(operations.inspect_schema(
         "readings.json", records_path="/measurements",
@@ -60,6 +61,7 @@ def test_json_pointer_escaping_and_file_access_boundary(tmp_path):
     ops = _base(tmp_path)
     assert json.loads(ops.inspect_json("nested.json"))["record_sets"][0]["records_path"] == "/a~1b/x~0y"
     assert ops._read_records("nested.json", records_path="/a~1b/x~0y")[1] == [{"value": 10}]
+    assert ops._read_records("nested.json")[1] == [{"value": 10}]
     (tmp_path / "table.csv").write_text("value\n10\n", encoding="utf-8")
     with pytest.raises(DataOperationError, match="only for JSON"):
         ops.inspect_data("table.csv", records_path="/rows")
@@ -91,12 +93,13 @@ def test_inspect_json_reports_incomplete_when_traversal_is_truncated(tmp_path):
 
 def test_inspect_json_reports_complete_for_fully_examined_documents(tmp_path):
     (tmp_path / "complete.json").write_text(json.dumps({
-        "metadata": {"source": "sensor"},
+        "metadata": {"source": "sensor", "labels": [f"label{i}" for i in range(25)]},
         "measurements": [{"value": 1}, {"value": 2}],
     }), encoding="utf-8")
     result = json.loads(_base(tmp_path).inspect_json("complete.json"))
     assert result["complete"] is True
     assert result["record_sets"][0]["records_path"] == "/measurements"
+    assert _base(tmp_path)._read_records("complete.json")[1] == [{"value": 1}, {"value": 2}]
 
 
 def test_inline_json_pointer_and_root_json_array(tmp_path):
@@ -105,6 +108,95 @@ def test_inline_json_pointer_and_root_json_array(tmp_path):
     assert ops._read_records(data='{"rows":[{"x":2}]}', data_format="json", records_path="/rows")[1] == [{"x": 2}]
     with pytest.raises(DataOperationError):
         ops._read_records(data='{}', data_format="csv", records_path="/rows")
+
+
+@pytest.mark.parametrize("document", [
+    {"points": [{"value": 1}], "other": [{"value": 2}]},
+    {"points": [{"value": 1}], "other": {"columns": ["value"], "rows": []}},
+])
+def test_implicit_json_selection_rejects_multiple_tables(tmp_path, document):
+    (tmp_path / "ambiguous.json").write_text(json.dumps(document), encoding="utf-8")
+    ops = _base(tmp_path)
+    with pytest.raises(DataOperationError, match="Multiple JSON record arrays.*records_path") as exc:
+        ops._read_records("ambiguous.json")
+    assert '"/points"' in str(exc.value)
+    assert '"/other' in str(exc.value)
+    assert "omit records_path" not in str(exc.value)
+    with pytest.raises(DataOperationError, match="records_path does not exist") as wrong:
+        ops._read_records("ambiguous.json", records_path="/missing")
+    assert '"/points"' in str(wrong.value)
+    assert '"/other' in str(wrong.value)
+    assert "omit records_path" not in str(wrong.value)
+    assert ops._read_records("ambiguous.json", records_path="/points") == (["value"], [{"value": 1}])
+    discovery = json.loads(ops.inspect_json("ambiguous.json"))
+    assert discovery["complete"] is True
+    assert len(discovery["record_sets"]) == 2
+
+
+def test_implicit_json_selection_requires_complete_discovery(tmp_path):
+    document = {"points": [{"value": 1}], **{f"field{i}": i for i in range(99)}, "hidden": [{"value": 2}]}
+    (tmp_path / "incomplete.json").write_text(json.dumps(document), encoding="utf-8")
+    ops = _base(tmp_path)
+    discovery = json.loads(ops.inspect_json("incomplete.json"))
+    assert discovery["complete"] is False
+    assert [table["records_path"] for table in discovery["record_sets"]] == ["/points"]
+    with pytest.raises(DataOperationError, match="discovery is incomplete.*records_path") as exc:
+        ops._read_records("incomplete.json")
+    assert '"/points"' in str(exc.value)
+    assert "Candidate list is incomplete" in str(exc.value)
+    assert "omit records_path" not in str(exc.value)
+    with pytest.raises(DataOperationError, match="Candidate list is incomplete") as wrong:
+        ops._read_records("incomplete.json", records_path="/missing")
+    assert "omit records_path" not in str(wrong.value)
+    assert ops._read_records("incomplete.json", records_path="/hidden")[1] == [{"value": 2}]
+
+
+def test_implicit_json_selection_handles_wrappers_but_never_overrides_explicit_pointer():
+    ops = DataOperations(None)
+    data = '[{"wrapper":{"points":[{"value":1}],"metadata":[]}}]'
+    assert ops._read_records(data=data, data_format="json") == (["value"], [{"value": 1}])
+    for pointer in ("", "/0/wrapper", "/missing"):
+        with pytest.raises(DataOperationError):
+            ops._read_records(data=data, data_format="json", records_path=pointer)
+    with pytest.raises(DataOperationError, match="No recognizable JSON record array"):
+        ops._read_records(data='{"empty":[],"metadata":{"value":1}}', data_format="json")
+    assert ops._read_records(data='[{"value":1}]', data_format="json", records_path="") == (["value"], [{"value": 1}])
+
+
+@pytest.mark.parametrize("pointer", ["/rows", "/metadata", "points", "/p~2oints", ""])
+def test_invalid_explicit_pointer_identifies_unique_table_without_fallback(tmp_path, pointer):
+    document = {"points": [{"time": "2026-12-30T12:00:00Z", "value": 42}],
+                "metadata": {"secret": "not-a-row-value"}}
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    ops = _base(tmp_path)
+    with pytest.raises(DataOperationError) as exc:
+        ops._read_records("history.json", records_path=pointer)
+    assert 'Available records_path candidates: ["/points"]' in str(exc.value)
+    assert "omit records_path" in str(exc.value)
+    assert "not-a-row-value" not in str(exc.value)
+    assert ops._read_records("history.json") == ops._read_records(
+        "history.json", records_path="/points",
+    )
+    assert json.loads(path.read_text(encoding="utf-8")) == document
+
+
+def test_pointer_hints_are_bounded_and_json_escaped():
+    ops = DataOperations(None)
+    long_key = "x" * 1_000
+    document = {
+        "a/b~c": [{"value": 42}],
+        long_key: [{"value": 43}],
+        **{f"series{i}": [{"value": i}] for i in range(10)},
+    }
+    with pytest.raises(DataOperationError) as exc:
+        ops._read_records(data=json.dumps(document), data_format="json", records_path="/missing")
+    message = str(exc.value)
+    assert '"/a~1b~0c"' in message
+    assert long_key not in message
+    assert "Candidate list is incomplete" in message
+    assert "omit records_path" not in message
+    assert len(message) < 1_000
 
 
 @pytest.fixture
@@ -812,6 +904,11 @@ def test_empty_join_artifact_preserves_schema_for_followup_tools(frames, tmp_pat
         columns, rows = frames.base._read_records(path, records_path=records_path)
         assert columns == ["timestamp", "L1", "L2"]
         assert rows == []
+        assert frames.base._read_records(path) == (columns, rows)
+        discovery = json.loads(frames.base.inspect_json(path))
+        assert discovery["record_sets"] == [{
+            "records_path": records_path, "row_count": 0, "columns": columns, "columns_complete": True,
+        }]
         schema = json.loads(frames.base.inspect_schema(path, records_path=records_path))
         assert [column["name"] for column in schema["columns"]] == columns
         assert schema["row_count"] == 0
@@ -1023,3 +1120,40 @@ def test_diff_accepts_unused_time_column_and_remains_row_based(frames, tmp_path)
         records_path="/measurements",
     )
     assert [row["change"] for row in result.structuredContent["rows"]] == [None, 30]
+
+
+def test_interval_statistics_use_qualifying_left_samples_and_actual_durations(frames, tmp_path):
+    _write_json(tmp_path, "irregular.json", [
+        {"t": "2026-06-24T00:00:00Z", "v": -2},
+        {"t": "2026-06-24T00:00:02Z", "v": -5},
+        {"t": "2026-06-24T00:00:08Z", "v": 20},  # exclusive endpoint: not part of the interval
+        {"t": "2026-06-24T00:00:09Z", "v": -8},
+        {"t": "2026-06-24T00:00:11Z", "v": None},  # null excludes preceding segment
+        {"t": "2026-06-24T00:00:12Z", "v": -1},
+        {"t": "2026-06-24T00:00:40Z", "v": -6},  # long gap excludes preceding segment
+        {"t": "2026-06-24T00:00:41Z", "v": -3},
+        {"t": "2026-06-24T00:00:43Z", "v": -100},  # final sample not extrapolated
+    ])
+    result = frames.analyze_intervals(
+        "irregular.json", time_column="t", value_column="v", condition="lt",
+        threshold=0, max_gap_seconds=10, records_path="/measurements",
+    )
+    first, second = result.structuredContent["rows"]
+    assert first["duration_seconds"] == 8
+    assert first["sample_count"] == 2
+    assert first["min_value"] == -5
+    assert first["max_value"] == -2
+    assert first["mean_value"] == -3.5
+    assert first["time_weighted_mean"] == -4.25
+    assert first["integral_value_seconds"] == -34
+    assert second["duration_seconds"] == 3
+    assert second["sample_count"] == 2
+    assert second["min_value"] == -6
+    assert second["max_value"] == -3
+    assert second["mean_value"] == -4.5
+    assert second["time_weighted_mean"] == -4
+    assert second["integral_value_seconds"] == -12
+    summary = result.meta[METADATA_FOR_LLM_KEY]["summary"]
+    assert summary["integral_time_unit"] == "seconds"
+    assert summary["value_column"] == "v"
+    assert summary["total_seconds"] == 11

@@ -1,10 +1,52 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
-from contextlib import ExitStack
-from pathlib import PureWindowsPath
-from pathlib import Path
+from contextlib import ExitStack, contextmanager
+from pathlib import Path, PurePath, PureWindowsPath
+from typing import Iterator
+
+
+# Restrict agent-selected names to a portable filesystem namespace. In
+# particular Win32 can otherwise reinterpret a component before opening it.
+_WINDOWS_DEVICES = frozenset({
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(prefix + digit for prefix in ("COM", "LPT") for digit in "0123456789¹²³"),
+})
+
+
+def validate_portable_relative_path(value: str) -> None:
+    """Reject ambiguous names before any filesystem or path normalization."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("The path must not be empty.")
+    if Path(value).is_absolute() or PureWindowsPath(value).anchor:
+        raise ValueError("The path must be relative to the project workspace.")
+    # Backslash is a separator on Windows but a literal name on POSIX.
+    # Reject the latter rather than risk a different native interpretation.
+    if os.name != "nt" and "\\" in value:
+        raise ValueError("Use slash-separated workspace paths on POSIX.")
+    for component in value.replace("\\", "/").split("/"):
+        if component in {"", "."}:
+            continue
+        if component == "..":
+            raise ValueError("The path must not contain '..'.")
+        if (
+            component.startswith(" ")
+            or component.endswith((".", " "))
+            or any(ord(char) < 32 or char in '<>:"|?*' for char in component)
+            or component.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_DEVICES
+        ):
+            raise ValueError("The path contains a non-portable or reserved filesystem name.")
+
+
+def exact_path_prefix(path: PurePath, root: PurePath) -> bool:
+    """Containment without WindowsPath's case-insensitive equality.
+
+    Callers compare canonical paths, never use this to resolve aliases.
+    A case-sensitive NTFS directory can contain distinct case variants.
+    """
+    return path.parts[:len(root.parts)] == root.parts
 
 
 def path_entry_is_symlink_or_reparse(path: Path) -> bool:
@@ -138,6 +180,10 @@ def _windows_open_pinned_file(root: Path, relative_parts: tuple[str, ...], stack
         raise
 
 
+class FileReadLimitExceeded(ValueError):
+    """A verified regular file exceeds its configured byte budget."""
+
+
 def read_bounded_regular_file(
     root: Path,
     relative: str,
@@ -145,13 +191,51 @@ def read_bounded_regular_file(
     max_bytes: int,
     expected_identity: tuple[int, int] | None = None,
 ) -> bytes:
-    """Read a workspace-relative regular file via a bounded verified descriptor.
+    """Read a workspace-relative regular file via a bounded verified descriptor."""
+    with bounded_regular_file_chunks(
+        root, relative, max_bytes=max_bytes, expected_identity=expected_identity,
+    ) as chunks:
+        return b"".join(chunks)
 
-    POSIX opens every directory component relative to an already-open parent
-    with O_NOFOLLOW; the final O_NONBLOCK open avoids hanging on a substituted
-    FIFO. Validation is performed on the opened file descriptor, not just on
-    a separately checked pathname. On Windows, reject reparse components and
-    compare the opened descriptor's identity with the path after opening.
+
+def hash_bounded_regular_file(
+    root: Path,
+    relative: str,
+    *,
+    max_bytes: int,
+    expected_identity: tuple[int, int] | None = None,
+) -> str:
+    """Hash a bounded verified regular file without materializing its contents."""
+    digest = hashlib.sha256()
+    with bounded_regular_file_chunks(
+        root, relative, max_bytes=max_bytes, expected_identity=expected_identity,
+    ) as chunks:
+        for chunk in chunks:
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@contextmanager
+def bounded_regular_file_chunks(
+    root: Path,
+    relative: str,
+    *,
+    max_bytes: int,
+    expected_identity: tuple[int, int] | None = None,
+    chunk_size: int = 65536,
+    prefix_only: bool = False,
+) -> Iterator[Iterator[bytes]]:
+    """Yield bounded chunks from a verified regular file, pinned until exit.
+
+    Full reads reject oversized initial files and growth beyond the byte
+    budget. Prefix scans may inspect part of a larger file; they never read
+    more than max_bytes, and callers may stop early. Use a one-byte probe
+    budget when callers need to distinguish a complete file/scan from a
+    truncated prefix. The context manager closes all handles even on early
+    termination, decode errors or cancellation.
+
+    POSIX opens descendants relative to a pinned directory with O_NOFOLLOW.
+    Windows pins the ancestry and final file against reparse/rename attacks.
     """
     if (
         not isinstance(relative, str)
@@ -162,9 +246,14 @@ def read_bounded_regular_file(
         or PureWindowsPath(relative).anchor
         or not Path(relative).parts
         or any(part in {".", "..", ""} for part in Path(relative).parts)
-        or max_bytes < 1
+        or max_bytes < 0
+        or chunk_size <= 0
     ):
         raise ValueError("Invalid secure file path or read limit.")
+    try:
+        validate_portable_relative_path(relative)
+    except ValueError as exc:
+        raise ValueError("Invalid secure file path or read limit.") from exc
     parts = Path(relative).parts
     read_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     with ExitStack() as stack:
@@ -194,20 +283,25 @@ def read_bounded_regular_file(
             opened.st_dev, opened.st_ino
         ) != expected_identity:
             raise ValueError("The file was replaced while being opened.")
-        if opened.st_size > max_bytes:
-            raise ValueError(f"File size {opened.st_size} bytes exceeds the configured read limit of {max_bytes} bytes.")
+        if not prefix_only and opened.st_size > max_bytes:
+            raise FileReadLimitExceeded(f"File size {opened.st_size} bytes exceeds the configured read limit of {max_bytes} bytes.")
         # Windows ancestors and the final file are pinned in the same stack;
         # checking the pathname again would reintroduce a race.
 
-        # Bound total bytes even when file size grows between fstat and read.
-        chunks: list[bytes] = []
-        remaining = max_bytes + 1
-        while remaining > 0:
-            block = os.read(file_fd, min(65536, remaining))
-            if not block:
-                break
-            chunks.append(block)
-            remaining -= len(block)
-        if remaining == 0:
-            raise ValueError("File exceeds the configured read limit.")
-        return b"".join(chunks)
+        def chunks() -> Iterator[bytes]:
+            remaining = max_bytes
+            # Full reads probe one additional byte, even when fstat was
+            # within the budget. Prefix scans stop exactly at the budget.
+            while remaining > 0 or not prefix_only:
+                size = min(chunk_size, remaining if prefix_only else remaining + 1)
+                block = os.read(file_fd, size)
+                if not block:
+                    break
+                if len(block) > remaining:
+                    raise FileReadLimitExceeded("File exceeds the configured read limit.")
+                remaining -= len(block)
+                yield block
+
+        stream = chunks()
+        stack.callback(stream.close)
+        yield stream

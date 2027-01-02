@@ -88,14 +88,6 @@ def image_digest(part: dict[str, str]) -> str:
     return hashlib.sha256(part["data"].encode("ascii")).hexdigest()
 
 
-def openai_image_content(text: str, images: list[dict[str, str]]) -> list[dict[str, Any]]:
-    return [
-        {"type": "text", "text": text},
-        *({"type": "image_url", "image_url": {"url": f"data:{part['mime_type']};base64,{part['data']}"}}
-          for part in images),
-    ]
-
-
 def redact_image_messages(value: Any) -> Any:
     """Strip binary image payloads from diagnostic dumps, not model input."""
     if isinstance(value, list):

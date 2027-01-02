@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from cli_agent.settings.a2a_config import A2ACredential, parse_a2a_credentials
 
+import os
 import platform
 import re
+import shutil
+import sys
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -72,7 +75,37 @@ def _string_map(values: Any, *, section: str, key: str) -> tuple[tuple[str, str]
 def _trusted_stdio_command_is_deterministic(command: str) -> bool:
     if command == "{python}":
         return True
-    return Path(command).is_absolute() or PureWindowsPath(command).is_absolute()
+    # A path must be absolute according to the host OS, not merely according
+    # to another platform's path grammar. Only the exact managed interpreter
+    # placeholder is allowed in a command; other placeholders belong in args/env.
+    if "\x00" in command or any(placeholder in command for placeholder in (
+        "{python}", "{workspace_directory}", "{project_directory}", "{config_file}",
+    )):
+        return False
+    return Path(command).is_absolute()
+
+
+def resolve_trusted_stdio_command(command: str) -> str:
+    """Check the admin-selected executable again immediately before launch.
+
+    No workspace-dependent substitution or PATH/extension fallback is allowed.
+    The administrator still owns the file and its parent directories.
+    """
+    if not _trusted_stdio_command_is_deterministic(command):
+        raise ValueError("Trusted stdio command must be a native absolute executable path or exactly {python}.")
+    resolved = sys.executable if command == "{python}" else command
+    path = Path(resolved)
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError("Trusted stdio command must identify an existing native absolute executable file.")
+    if os.name == "nt":
+        # The locked MCP SDK uses shutil.which, then tries Windows extensions.
+        # Require the as-is lookup to select exactly this file, not a sibling.
+        selected = shutil.which(resolved)
+        if selected is None or Path(selected).parts != path.parts:
+            raise ValueError("Trusted stdio command must be executable without Windows extension or PATH fallback.")
+    elif not os.access(path, os.X_OK):
+        raise ValueError("Trusted stdio command must be executable.")
+    return resolved
 
 
 @dataclass(frozen=True)
@@ -197,12 +230,21 @@ def _parse_tls_trust(values: Any, allowed_hosts: tuple[str, ...]) -> tuple[TlsTr
     return tuple(rules)
 
 
+def _reject_unknown_admin_fields(
+    values: dict[str, Any], allowed: set[str], *, section: str,
+) -> None:
+    unknown = set(values) - allowed
+    if unknown:
+        raise ValueError(f"{section} contains unknown fields: {', '.join(sorted(unknown))}.")
+
+
 def _model_credential_rule(values: dict[str, Any], index: int) -> ModelCredentialRule:
     section = f"[[model.credentials]] #{index + 1}"
+    _reject_unknown_admin_fields(values, {"provider", "host", "allowed_api_key_envs"}, section=section)
     provider = str(values.get("provider", "")).strip().lower()
     host = str(values.get("host", "")).strip().lower().rstrip(".")
-    if provider != "openai":
-        raise ValueError(f"{section}.provider muss derzeit 'openai' sein.")
+    if provider not in {"openai", "ollama"}:
+        raise ValueError(f"{section}.provider muss 'openai' oder 'ollama' sein.")
     if not host or "://" in host or "/" in host:
         raise ValueError(f"{section}.host muss ein einzelner Hostname ohne Schema oder Pfad sein.")
     allowed = _string_list(values, "allowed_api_key_envs", (), section=section)
@@ -211,6 +253,7 @@ def _model_credential_rule(values: dict[str, Any], index: int) -> ModelCredentia
 
 def _web_provider(values: dict[str, Any], index: int) -> WebProviderConfig:
     section = f"[[web.providers]] #{index + 1}"
+    _reject_unknown_admin_fields(values, {"type", "base_url", "token_env"}, section=section)
     provider_type = str(values.get("type", "")).strip().lower()
     if provider_type != "confluence":
         raise ValueError(f"{section}.type muss derzeit 'confluence' sein.")
@@ -255,6 +298,9 @@ def _trusted_tool_approvals(values: dict[str, Any], *, section: str) -> tuple[Tr
     approvals: list[TrustedMcpToolApproval] = []
     for index, approval_values in enumerate(raw):
         approval_section = f"{section}.auto_approve_tools #{index + 1}"
+        unknown = set(approval_values) - {"name", "contract_sha256"}
+        if unknown:
+            raise ValueError(f"{approval_section} contains unknown fields: {', '.join(sorted(unknown))}.")
         name = str(approval_values.get("name", "")).strip()
         contract = str(approval_values.get("contract_sha256", "")).strip()
         if not name:
@@ -334,6 +380,12 @@ def _trusted_server(values: dict[str, Any], index: int) -> TrustedMcpServer:
     if transport not in {"stdio", "streamable_http"}:
         raise ValueError(f"{section}.transport muss 'stdio' oder 'streamable_http' sein.")
 
+    common_fields = {"name", "transport", "auto_approve_tools", "trust_instructions", "required_workspace_access"}
+    transport_fields = {"command", "args", "env"} if transport == "stdio" else {"url", "headers", "from_env"}
+    unknown = set(values) - common_fields - transport_fields
+    if unknown:
+        raise ValueError(f"{section} contains unknown fields for {transport}: {', '.join(sorted(unknown))}.")
+
     tools = _trusted_tool_approvals(values, section=section)
     trust_instructions = _bool_value(values, "trust_instructions", False, section=section)
     required_workspace_access = str(
@@ -391,8 +443,8 @@ def _trusted_server(values: dict[str, Any], index: int) -> TrustedMcpServer:
             )
         if not _trusted_stdio_command_is_deterministic(command):
             raise ValueError(
-                f"{section}.command must be an absolute "
-                "executable path or exactly '{{python}}' for trusted stdio MCPs; PATH-based commands are not allowed."
+                f"{section}.command must be a native absolute "
+                "executable path or exactly '{python}' for trusted stdio MCPs; PATH-based commands are not allowed."
             )
 
     return TrustedMcpServer(
@@ -448,10 +500,20 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
         return AdminConfig()
     with config_file.open("rb") as handle:
         values = tomllib.load(handle)
+    _reject_unknown_admin_fields(
+        values,
+        {"network", "model", "web", "mcp", "a2a", "sandbox", "telemetry", "logging", "security_audit", "output"},
+        section="admin_config.toml",
+    )
 
     network_values = values.get("network", {})
     if not isinstance(network_values, dict):
         raise ValueError("[network] in admin_config.toml muss eine Tabelle sein.")
+    _reject_unknown_admin_fields(
+        network_values,
+        {"model_allowed_hosts", "mcp_allowed_hosts", "web_allowed_hosts", "a2a_allowed_hosts", "tls_trust"},
+        section="[network]",
+    )
     model_hosts = _host_list(network_values, "model_allowed_hosts", LOCAL_HOSTS)
     mcp_hosts = _host_list(network_values, "mcp_allowed_hosts", LOCAL_HOSTS)
     web_hosts = _host_list(network_values, "web_allowed_hosts", ())
@@ -469,6 +531,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     model_values = values.get("model", {})
     if not isinstance(model_values, dict):
         raise ValueError("[model] in admin_config.toml muss eine Tabelle sein.")
+    _reject_unknown_admin_fields(model_values, {"credentials"}, section="[model]")
     raw_credentials = model_values.get("credentials", [])
     if not isinstance(raw_credentials, list) or not all(isinstance(value, dict) for value in raw_credentials):
         raise ValueError("[[model.credentials]] muss eine Liste von Tabellen sein.")
@@ -483,6 +546,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
     web_values = values.get("web", {})
     if not isinstance(web_values, dict):
         raise ValueError("[web] in admin_config.toml muss eine Tabelle sein.")
+    _reject_unknown_admin_fields(web_values, {"providers"}, section="[web]")
     raw_web_providers = web_values.get("providers", [])
     if not isinstance(raw_web_providers, list) or not all(isinstance(value, dict) for value in raw_web_providers):
         raise ValueError("[[web.providers]] muss eine Liste von Tabellen sein.")
@@ -508,6 +572,7 @@ def load_admin_config(path: Path | None = None) -> AdminConfig:
             "[mcp].allow_untrusted_stdio is no longer supported. External stdio MCP servers "
             "must be defined individually by administrators through [[mcp.trusted_servers]]."
         )
+    _reject_unknown_admin_fields(mcp_values, {"trusted_servers"}, section="[mcp]")
     raw_trusted_servers = mcp_values.get("trusted_servers", [])
     if not isinstance(raw_trusted_servers, list) or not all(isinstance(value, dict) for value in raw_trusted_servers):
         raise ValueError("[[mcp.trusted_servers]] muss eine Liste von Tabellen sein.")

@@ -112,7 +112,7 @@ class UsageRecordingModel(RecordingModel):
         self.calls.append((messages.copy(), tools.copy()))
         self.last_usage = self.pending_usages.pop(0)
         self.usage_history.append(self.last_usage)
-        return {"role": "assistant", "content": "ok"}
+        return {"role": "assistant", "content": '{"source_refs": []}' if messages[0].get("content") == "Knowledge" else "ok"}
 
 
 def make_agent(
@@ -348,6 +348,7 @@ def test_loop_token_usage_preserves_missing_requests() -> None:
 
 
 def test_tokens_command_reports_main_and_knowledge_usage(tmp_path: Path) -> None:
+    from cli_agent.runtime.generic_knowledge import SourceRegistry
     model = UsageRecordingModel(
         [
             TokenUsage(input_tokens=1_500, output_tokens=100, total_tokens=1_600),
@@ -364,6 +365,7 @@ def test_tokens_command_reports_main_and_knowledge_usage(tmp_path: Path) -> None
             enabled_server_names=None,
             max_tool_calls=1,
             phase="knowledge",
+            knowledge_state=SourceRegistry(10000),
         )
     )
     asyncio.run(
@@ -706,7 +708,7 @@ def test_json_repairs_accumulate_main_usage(tmp_path: Path) -> None:
 
     assert asyncio.run(agent.ask("Antworte als JSON.")) == '{"ok":true}'
 
-    usage = agent._last_main_usage
+    usage = agent._last_phase_usage["main"]
     assert usage == LoopTokenUsage(
         requests=2,
         usage_requests=2,
@@ -742,8 +744,7 @@ def test_web_context_can_be_disabled_and_reenabled(tmp_path: Path) -> None:
 def test_history_reset_also_resets_last_usage(tmp_path: Path) -> None:
     agent = make_agent(tmp_path)
     agent.history = [{"role": "user", "content": "old"}]
-    agent._last_main_loop_ran = True
-    agent._last_main_usage = LoopTokenUsage(
+    agent._last_phase_usage["main"] = LoopTokenUsage(
         requests=1,
         usage_requests=1,
         input_tokens=10,
@@ -756,30 +757,74 @@ def test_history_reset_also_resets_last_usage(tmp_path: Path) -> None:
     agent.reset_history()
 
     assert agent.history == []
-    assert agent._last_main_loop_ran is False
-    assert agent._last_main_usage is None
+    assert agent._last_phase_usage == {}
+    assert agent._last_sub_run_usage == {}
+    assert agent.token_usage_text() == "No token usage from an agent run is available yet."
 
 
 def test_nested_knowledge_usage_not_double_counted_as_main(tmp_path: Path, monkeypatch):
     from cli_agent.runtime.agent import CliAgent
+    from cli_agent.runtime.debug_trace import traced_chat
 
     main_first = TokenUsage(input_tokens=100, output_tokens=10, total_tokens=110)
     knowledge = TokenUsage(input_tokens=500, output_tokens=50, total_tokens=550)
     main_last = TokenUsage(input_tokens=200, output_tokens=20, total_tokens=220)
-    model = UsageRecordingModel([])
+    model = UsageRecordingModel([main_first, knowledge, main_last])
     agent = make_agent(tmp_path, model)
 
     async def fake_base_loop(self, **kwargs):
         phase = kwargs["phase"]
+        await traced_chat(self, phase, [{"role": "system", "content": phase}], [])
         if phase == "main":
-            model.usage_history.append(main_first)
             await self._run_model_loop(phase="knowledge")
-            model.usage_history.append(main_last)
-        else:
-            model.usage_history.append(knowledge)
+            await traced_chat(self, phase, [{"role": "system", "content": phase}], [])
         return "ok"
 
     monkeypatch.setattr(CliAgent, "_run_model_loop", fake_base_loop)
     asyncio.run(agent._run_model_loop(phase="main"))
-    assert agent._last_main_usage == LoopTokenUsage.from_requests([main_first, main_last])
-    assert agent._last_knowledge_usage == LoopTokenUsage.from_requests([knowledge])
+    assert agent._last_phase_usage["main"] == LoopTokenUsage.from_requests([main_first, main_last])
+    assert agent._last_phase_usage["knowledge"] == LoopTokenUsage.from_requests([knowledge])
+
+
+def test_usage_attribution_includes_failed_requests_without_stale_usage(tmp_path: Path):
+    from cli_agent.models.model import request_with_phase_usage
+
+    reported = TokenUsage(100, 10, 110)
+    model = UsageRecordingModel([reported])
+    agent = make_agent(tmp_path, model)
+
+    async def run():
+        await request_with_phase_usage(agent, "planning", model, lambda: model.chat(
+            [{"role": "system", "content": "Planning"}], []))
+
+        async def fail():
+            raise RuntimeError("no response")
+
+        with pytest.raises(RuntimeError, match="no response"):
+            await request_with_phase_usage(agent, "planning", model, fail)
+
+    asyncio.run(run())
+    assert agent._last_phase_usage["planning"] == LoopTokenUsage.from_requests([reported, None])
+    assert "Total input: at least 100 Tokens" in agent.token_usage_text()
+    assert "Input of last request: unavailable" in agent.token_usage_text()
+
+
+def test_tokens_new_question_clears_previous_phases_and_sub_runs(tmp_path: Path):
+    model = UsageRecordingModel([TokenUsage(200, 20, 220)])
+    agent = make_agent(tmp_path, model)
+    agent._sub_runs.append({"id": "sub-old", "status": "running"})
+    agent._record_phase_usage("planning", [TokenUsage(100, 10, 110)])
+    agent._record_phase_usage("sub", [TokenUsage(300, 30, 330)])
+    agent._record_phase_usage("evidence_validation", [TokenUsage(400, 40, 440)])
+    assert "Sub-Run 1:" in agent.token_usage_text()
+    assert "Evidence-Validation:" in agent.token_usage_text()
+
+    assert asyncio.run(agent.ask("Next question")) == "ok"
+    report = asyncio.run(agent.ask("tokens"))
+    assert "Planning-Loop: not executed." in report
+    assert "Knowledge-Loop: not executed." in report
+    assert "Sub-Runs (total): not executed." in report
+    assert "Sub-Run 1:" not in report
+    assert "Evidence-Validation:" not in report
+    assert agent._last_phase_usage == {"main": LoopTokenUsage.from_requests([TokenUsage(200, 20, 220)])}
+    assert agent._last_sub_run_usage == {}

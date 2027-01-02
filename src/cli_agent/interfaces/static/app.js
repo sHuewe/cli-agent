@@ -126,6 +126,15 @@
     void addImages(Array.from(event.dataTransfer.files));
   });
   const stopRun = document.getElementById("stop-run");
+  // Generate these optional controls for existing custom UI templates too.
+  const pausedActions = document.createElement("div");
+  pausedActions.className = "paused-run-actions";
+  pausedActions.hidden = true;
+  const resumeRun = document.createElement("button");
+  const endRun = document.createElement("button");
+  resumeRun.type = endRun.type = "button";
+  pausedActions.append(resumeRun, endRun);
+  stopRun.insertAdjacentElement("afterend", pausedActions);
   const quit = document.getElementById("quit");
   // The API-backed UI supports multiple sessions; this only closes this tab's agent.
   // Button labels are rendered by Jinja and localized by i18n.js when
@@ -149,6 +158,7 @@
   const contextRunSelect = document.getElementById("context-run-select");
   const cleanupProcessingResult = document.getElementById("cleanup-processing-result");
   let currentContextPayload = null;
+  let refreshEvidencePanel = () => {};
   let currentSessionMetadata = null;
   // Keep the visible connection state independent of cached session metadata.
   // Translation changes must never make a closed or disconnected tab look active.
@@ -192,6 +202,12 @@
     const knowledgeRun = (currentContextPayload.knowledge_runs || []).find(item => item.id === selected);
     const planningRun = selected === "planning" ? currentContextPayload.planning_run : null;
     const run = planningRun || knowledgeRun || validationRun || cleanupRun || subRun;
+    renderRunTools(run ? (run.tools || []) : (
+      currentContextPayload.restored_preview || !currentContextPayload.messages?.length
+        ? null : currentContextPayload.working_tools
+    ), run ? run.tool_discovery : (
+      currentContextPayload.restored_preview ? null : currentContextPayload.working_tool_discovery
+    ));
     workingMessagesJson.textContent = JSON.stringify(knowledgeRun ? {
       messages: knowledgeRun.messages,
       tools: knowledgeRun.tools,
@@ -259,8 +275,24 @@
     if (result.error) lines.push(t("cleanup.error", {error: String(result.error)}));
     cleanupProcessingResult.textContent = lines.join("\n");
   }
-  contextRunSelect.addEventListener("change", renderSelectedWorkingMessages);
+  contextRunSelect.addEventListener("change", () => {
+    renderSelectedWorkingMessages();
+    refreshEvidencePanel();
+  });
   const workingToolsList = document.getElementById("working-tools-list");
+  // Older custom templates might only contain the session settings list.
+  let runToolsList = document.getElementById("run-tools-list");
+  if (!runToolsList) {
+    runToolsList = document.createElement("div");
+    runToolsList.className = "state-list";
+    const runHeading = document.createElement("h3");
+    runHeading.dataset.i18n = "context.runTools";
+    runHeading.textContent = t("context.runTools");
+    const sessionHeading = document.createElement("h3");
+    sessionHeading.dataset.i18n = "context.sessionTools";
+    sessionHeading.textContent = t("context.sessionTools");
+    workingToolsList.before(runHeading, runToolsList, sessionHeading);
+  }
   const workingContextsList = document.getElementById("working-contexts-list");
   const okfState = document.getElementById("okf-state");
   const refreshWorkingContext = document.getElementById("refresh-working-context");
@@ -268,6 +300,8 @@
   const contextTabMessages = document.getElementById("context-tab-messages");
   const contextTabTools = document.getElementById("context-tab-tools");
   const contextTabContexts = document.getElementById("context-tab-contexts");
+  const contextTabEvidences = document.getElementById("context-tab-evidences");
+  const contextPanelEvidences = document.getElementById("context-panel-evidences");
   const contextPanelMessages = document.getElementById("context-panel-messages");
   const contextPanelTools = document.getElementById("context-panel-tools");
   const contextPanelContexts = document.getElementById("context-panel-contexts");
@@ -283,6 +317,9 @@
   const approvalWarning = document.getElementById("approval-warning");
 
   let socket = null;
+  let pausedInterruptId = null;
+  let pauseRequestPending = false;
+  let pauseSubmitting = false;
   let pendingApprovalId = null;
   let pendingApprovalToolCallId = null;
   let approvalSubmitting = false;
@@ -348,8 +385,68 @@
     list.className = "tool-call-list";
     details.append(summary, list);
     chat.appendChild(details);
-    activeToolGroup = {summary, list, calls: new Map()};
+    activeToolGroup = {details, summary, list, calls: new Map(), rows: new Map(), visibleCount: 0};
     return activeToolGroup;
+  }
+
+  // Presentation settings only: never replace canonical event names or IDs.
+  // An exact configured entry wins over the shipped labels/default visibility.
+  let toolDisplaySettings = {};
+
+  function setToolDisplaySettings(settings) {
+    toolDisplaySettings = settings && typeof settings === "object" && !Array.isArray(settings)
+      ? settings : {};
+  }
+  const defaultHiddenTools = new Set(["final_result"]);
+
+  function toolDisplayRule(name) {
+    return Object.hasOwn(toolDisplaySettings, name) ? toolDisplaySettings[name] : undefined;
+  }
+
+  function toolDisplayName(name) {
+    const rule = toolDisplayRule(name);
+    if (typeof rule === "string") return rule;
+    const locale = document.documentElement?.lang || "en";
+    if (rule && typeof rule === "object" && Object.hasOwn(rule, locale)) {
+      return rule[locale];
+    }
+    const key = "toolNames." + name;
+    const label = t(key);
+    if (label !== key) return label;
+    const a2a = /^a2a__([a-z][a-z0-9_-]{0,39})__ask$/.exec(name);
+    if (a2a) return t("tools.a2aAsk", {agent: a2a[1]});
+    const skill = /^skill__([a-z0-9_]+?)__(.+)$/.exec(name);
+    if (skill) {
+      return t("tools.skillTool", {skill: skill[1], tool: skill[2]});
+    }
+    return name || t("tools.unknown");
+  }
+
+  function refreshToolNames(group) {
+    for (const name of group.querySelectorAll(".tool-call-name")) {
+      name.textContent = toolDisplayName(name.dataset.toolName || "");
+    }
+  }
+
+  function toolDisplayHidden(name) {
+    const rule = toolDisplayRule(name);
+    return rule === false || (rule === undefined && defaultHiddenTools.has(name));
+  }
+
+  function refreshToolGroup(group) {
+    group.details.hidden = group.visibleCount === 0;
+    group.summary.textContent = t("tools.group", {count: group.visibleCount});
+  }
+
+  // Keep hidden rows tracked by ID so later results cannot lose an artifact.
+  // Valid publication buttons are always visible, even for a hidden tool.
+  function showToolRowForArtifact(group, id) {
+    const row = group.rows.get(String(id || ""));
+    if (row?.hidden) {
+      row.hidden = false;
+      group.visibleCount++;
+      refreshToolGroup(group);
+    }
   }
 
   function toolStarted(event) {
@@ -360,18 +457,25 @@
     if (group.calls.has(id)) return;
     const row = document.createElement("div");
     row.className = "tool-call-row";
-    const name = document.createElement("code");
+    const name = document.createElement("span");
     name.className = "tool-call-name";
-    name.textContent = String(event.toolCallName || "Tool");
+    const technicalName = String(event.toolCallName || "");
+    name.dataset.toolName = technicalName;
+    name.textContent = toolDisplayName(technicalName);
+    // Keep the genuine name available without changing the LLM Context.
+    name.title = technicalName;
+    row.hidden = toolDisplayHidden(technicalName);
     const status = document.createElement("span");
     status.className = "tool-call-status";
     status.dataset.state = "running";
-    status.dataset.toolName = String(event.toolCallName || "");
+    status.dataset.toolName = technicalName;
     status.textContent = t("tools.running");
     row.append(name, status);
     group.list.appendChild(row);
     group.calls.set(id, status);
-    group.summary.textContent = t("tools.group", {count: group.calls.size});
+    group.rows.set(id, row);
+    if (!row.hidden) group.visibleCount++;
+    refreshToolGroup(group);
   }
 
   function setToolStatus(id, state) {
@@ -476,7 +580,10 @@
       });
       row.appendChild(button);
     }
-    if (published) setToolStatus(event.toolCallId, "success");
+    if (published) {
+      showToolRowForArtifact(activeToolGroup, event.toolCallId);
+      setToolStatus(event.toolCallId, "success");
+    }
     return published;
   }
 
@@ -489,16 +596,24 @@
 
   function setBusy(value) {
     busy = Boolean(value);
+    if (!busy) {
+      pausedInterruptId = null;
+      pauseRequestPending = false;
+    }
     const disconnected = !sessionId;
     prompt.disabled = busy;
     if (attachImages) attachImages.disabled = busy || disconnected || Boolean(pendingCommand);
     send.disabled = busy || disconnected;
-    // Only a running AG-UI request can be cancelled. For local commands
-    // or initial connection the disabled Send button remains visible.
-    const canStopRun = busy && Boolean(runId);
-    send.hidden = canStopRun;
+    const paused = Boolean(pausedInterruptId);
+    const canStopRun = busy && Boolean(runId) && !paused;
+    send.hidden = canStopRun || paused;
     stopRun.hidden = !canStopRun;
-    stopRun.disabled = disconnected || !runId;
+    stopRun.disabled = disconnected || !runId || pauseRequestPending;
+    stopRun.textContent = t(pauseRequestPending ? "composer.pausing" : "composer.stop");
+    pausedActions.hidden = !paused;
+    resumeRun.textContent = t("composer.resume");
+    endRun.textContent = t("composer.endRun");
+    resumeRun.disabled = endRun.disabled = disconnected || pauseSubmitting;
     showWorkingContext.disabled = disconnected;
     resetHistory.disabled = busy || disconnected;
     if (editSystemPrompt) editSystemPrompt.disabled = busy || disconnected || !systemPromptDialog;
@@ -559,6 +674,7 @@
     const showMessages = tab === "messages";
     const showTools = tab === "tools";
     const showContexts = tab === "contexts";
+    const showEvidences = tab === "evidences";
     contextTabMessages.classList.toggle("active", showMessages);
     contextTabTools.classList.toggle("active", showTools);
     contextTabContexts.classList.toggle("active", showContexts);
@@ -568,6 +684,10 @@
     contextPanelMessages.classList.toggle("hidden", !showMessages);
     contextPanelTools.classList.toggle("hidden", !showTools);
     contextPanelContexts.classList.toggle("hidden", !showContexts);
+    contextTabEvidences?.classList.toggle("active", showEvidences);
+    contextTabEvidences?.setAttribute("aria-selected", String(showEvidences));
+    contextPanelEvidences?.classList.toggle("hidden", !showEvidences);
+    refreshEvidencePanel();
   }
 
   function stateToggleButton(label, enabled, onClick, disabled = false) {
@@ -583,6 +703,97 @@
     button.disabled = Boolean(disabled) || busy || disconnected;
     button.addEventListener("click", onClick);
     return button;
+  }
+
+  function appendToolDefinition(container, definition) {
+    const details = document.createElement("details");
+    details.className = "tool-definition";
+    const summary = document.createElement("summary");
+    summary.textContent = t("context.toolDefinition");
+    const pre = document.createElement("pre");
+    pre.textContent = JSON.stringify(definition, null, 2);
+    details.append(summary, pre);
+    container.append(details);
+  }
+
+  function toolVisibilityMap(discovery) {
+    const result = new Map();
+    for (const name of discovery?.direct || []) result.set(name, "direct");
+    for (const name of discovery?.activated || []) result.set(name, "activated");
+    for (const tool of discovery?.deferred || []) result.set(tool.name, "deferred");
+    return result;
+  }
+
+  function appendToolVisibility(container, visibility) {
+    const keys = {direct: "context.toolDirect", activated: "context.toolActivated",
+      deferred: "context.toolDeferred"};
+    if (!Object.hasOwn(keys, visibility)) return;
+    const status = document.createElement("span");
+    status.className = "tool-visibility tool-visibility-" + visibility;
+    status.textContent = t(keys[visibility]);
+    container.append(status);
+  }
+
+  function renderRunTools(definitions, discovery) {
+    runToolsList.replaceChildren();
+    const deferred = Array.isArray(discovery?.deferred) ? discovery.deferred : [];
+    if (!Array.isArray(definitions) || (!definitions.length && !deferred.length)) {
+      const empty = document.createElement("div");
+      empty.className = "meta";
+      empty.textContent = t(Array.isArray(definitions) ? "context.noTools" : "context.noModelRequest");
+      runToolsList.appendChild(empty);
+      return;
+    }
+    const visibility = toolVisibilityMap(discovery);
+    const offered = new Set();
+    for (const definition of definitions) {
+      const row = document.createElement("div");
+      row.className = "state-row";
+      const name = document.createElement("div");
+      name.className = "state-name";
+      name.textContent = String(definition.function?.name || definition.name || definition.type || "");
+      offered.add(name.textContent);
+      const description = document.createElement("div");
+      description.className = "state-description";
+      description.textContent = String(definition.function?.description || definition.description || "");
+      appendToolVisibility(description, visibility.get(name.textContent));
+      appendToolDefinition(description, definition);
+      row.append(name, description);
+      runToolsList.appendChild(row);
+    }
+    // Catalogue-only rows deliberately have no JSON schema: it was not sent.
+    for (const tool of deferred) {
+      if (offered.has(tool.name)) continue;
+      const row = document.createElement("div");
+      row.className = "state-row";
+      const name = document.createElement("div");
+      name.className = "state-name";
+      name.textContent = String(tool.name || "");
+      const description = document.createElement("div");
+      description.className = "state-description";
+      description.textContent = String(tool.description || "");
+      appendToolVisibility(description, "deferred");
+      row.append(name, description);
+      runToolsList.appendChild(row);
+    }
+  }
+
+  function currentToolRows(states, definitions, discovery) {
+    if (!Array.isArray(definitions)) return states;
+    const byName = new Map(states.map(tool => [tool.name, tool]));
+    const visibility = toolVisibilityMap(discovery);
+    const rows = [];
+    for (const definition of definitions) {
+      const name = definition.function?.name;
+      if (!name) continue;
+      const state = byName.get(name);
+      byName.delete(name);
+      rows.push({...state, name, description: definition.function.description,
+        definition, visibility: visibility.get(name), controllable: Boolean(state), enabled: state ? state.enabled : true});
+    }
+    // Retain unavailable/disabled session controls so they can be re-enabled.
+    for (const state of byName.values()) rows.push({...state, notOffered: true});
+    return rows;
   }
 
   function renderTools(tools) {
@@ -603,6 +814,22 @@
       const description = document.createElement("div");
       description.className = "state-description";
       description.textContent = String(tool.description || "");
+      appendToolVisibility(description, tool.visibility);
+      if (tool.definition) appendToolDefinition(description, tool.definition);
+      if (tool.notOffered) {
+        const status = document.createElement("div");
+        status.className = "meta";
+        status.textContent = t("context.notOffered");
+        description.append(status);
+      }
+      if (tool.controllable === false) {
+        const status = document.createElement("div");
+        status.className = "meta";
+        status.textContent = t("context.toolReadOnly");
+        row.append(name, description, status);
+        workingToolsList.appendChild(row);
+        continue;
+      }
       const serverEnabled = tool.server_enabled !== false;
       const enabled = Boolean(tool.enabled);
       const button = stateToggleButton(
@@ -874,7 +1101,9 @@
             if (event.outcome?.type === "interrupt") {
               interrupted = true;
               const item = event.outcome.interrupts?.[0];
-              if (item) {
+              if (item?.reason === "user_pause") {
+                emit({type: "run_paused", id: item.id});
+              } else if (item) {
                 setToolStatus(item.toolCallId, "approval");
                 const extra = item.metadata?.["cli-agent"] || {};
                 emit({
@@ -993,14 +1222,50 @@
   async function dispatchAction(msg) {
     if (!sessionId) return;
     const base = "/sessions/" + sessionId;
-    if (msg.type === "cancel_run") {
-      if (!runId) return;
-      stopRun.disabled = true;
+    if (msg.type === "pause_run") {
+      if (!runId || pauseRequestPending) return;
+      const activeRun = runId;
+      pauseRequestPending = true;
+      setBusy(true);
       try {
-        await api("/ag-ui", "POST", {action: "cancel", threadId: sessionId, runId});
+        await api("/ag-ui", "POST", {action: "pause", threadId: sessionId, runId: activeRun});
       } catch (error) {
-        stopRun.disabled = false;
+        if (runId === activeRun) {
+          pauseRequestPending = false;
+          addMessage("error", String(error?.message || error));
+          setBusy(true);
+        }
+      }
+      return;
+    }
+    if (msg.type === "pause_response") {
+      if (!pausedInterruptId || pauseSubmitting) return;
+      const id = pausedInterruptId;
+      pauseSubmitting = true;
+      setBusy(true);
+      try {
+        const input = aguiInput([msg.resume
+          ? {interruptId: id, status: "resolved", payload: {}}
+          : {interruptId: id, status: "cancelled"}]);
+        const response = await api("/ag-ui", "POST", input);
+        aguiMessages = input.messages;
+        pausedInterruptId = null;
+        runId = input.runId;
+        setBusy(true);
+        // The next interruption can occur while this stream is open.
+        pauseSubmitting = false;
+        await watchRun(runId, response);
+      } catch (error) {
+        if (pausedInterruptId === id) {
+          addMessage("error", String(error?.message || error));
+          return;
+        }
         throw error;
+      } finally {
+        if (pausedInterruptId === id) {
+          pauseSubmitting = false;
+          setBusy(true);
+        }
       }
       return;
     }
@@ -1197,8 +1462,17 @@
         ? latestPreparation.id : previous;
       contextRunSelect.value = [...contextRunSelect.options].some(o => o.value === preferred) ? preferred : "main";
       renderSelectedWorkingMessages();
-      renderTools(tools);
+      const sessionToolsNote = document.getElementById("session-tools-note");
+      if (sessionToolsNote) {
+        const key = Array.isArray(payload.current_tools)
+          ? (payload.current_tool_discovery ? "context.sessionToolsDiscoveryNote" : "context.sessionToolsNote")
+          : "context.sessionToolsUnavailable";
+        sessionToolsNote.dataset.i18n = key;
+        sessionToolsNote.textContent = t(key);
+      }
+      renderTools(currentToolRows(tools, payload.current_tools, payload.current_tool_discovery));
       renderContexts(contexts, payload.okf || {});
+      refreshEvidencePanel();
       return;
     }
     if (payload.type === "history_reset") {
@@ -1206,6 +1480,12 @@
       chat.replaceChildren();
       activeToolGroup = null;
       addMessage("system", t("history.wasReset"));
+      return;
+    }
+    if (payload.type === "run_paused") {
+      pausedInterruptId = String(payload.id);
+      pauseRequestPending = false;
+      setBusy(true);
       return;
     }
     if (payload.type === "approval_required") {
@@ -1469,7 +1749,11 @@
       catch (_error) {}
       if (tokenDialog.open) tokenDialog.close();
       sessionId = response.session_id;
+      setToolDisplaySettings(response.tool_display);
       visionEnabled = response.vision_enabled === true;
+      const evidenceButton = contextTabEvidences;
+      if (evidenceButton) evidenceButton.hidden =
+        response.evidence_enabled !== true || evidenceButton.dataset.configured !== "true";
       clearImages();
       leaseToken = response.lease;
       aguiMessages = Array.isArray(response.agui_messages)
@@ -1490,14 +1774,22 @@
       }
       if (response.pending_interrupt) {
         const item = response.pending_interrupt;
-        toolStarted({toolCallId: item.toolCallId, toolCallName: item.message});
-        setToolStatus(item.toolCallId, "approval");
-        emit({
-          type: "approval_required", id: item.id,
-          tool: item.message || t("approval.fallback"),
-          ...(item.metadata?.["cli-agent"] || {}),
-          toolCallId: item.toolCallId
-        });
+        if (item.reason === "user_pause") {
+          emit({type: "run_paused", id: item.id});
+        } else {
+          // Built-in approval interrupts carry the exact technical name
+          // within their existing human-readable message. Do not relabel
+          // the approval dialog itself or change the AG-UI wire format.
+          const approvedTool = /^Approval required for (.+)\.$/.exec(item.message || "");
+          toolStarted({toolCallId: item.toolCallId, toolCallName: approvedTool?.[1] || item.message});
+          setToolStatus(item.toolCallId, "approval");
+          emit({
+            type: "approval_required", id: item.id,
+            tool: item.message || t("approval.fallback"),
+            ...(item.metadata?.["cli-agent"] || {}),
+            toolCallId: item.toolCallId
+          });
+        }
         emit({type: "busy", value: true});
       } else if (response.active_run) {
         runId = response.active_run;
@@ -1521,7 +1813,8 @@
       prompt.placeholder = spec.placeholder === "https://…" ? spec.placeholder : t(spec.placeholder);
     }
     for (const group of chat.querySelectorAll(".tool-call-group")) {
-      const count = group.querySelectorAll(".tool-call-row").length;
+      const count = group.querySelectorAll(".tool-call-row:not([hidden])").length;
+      refreshToolNames(group);
       const summary = group.querySelector("summary");
       if (summary) summary.textContent = t("tools.group", {count});
       for (const status of group.querySelectorAll(".tool-call-status")) {
@@ -1593,6 +1886,285 @@
   contextTabMessages.addEventListener("click", () => setContextTab("messages"));
   contextTabTools.addEventListener("click", () => setContextTab("tools"));
   contextTabContexts.addEventListener("click", () => setContextTab("contexts"));
+  contextTabEvidences?.addEventListener("click", () => setContextTab("evidences"));
+
+  // Evidence reads are independent from the historical LLM Context payload.
+  // Only the selected run is queried, and source bodies are fetched on demand.
+  function initializeEvidenceDialog() {
+    const panel = contextPanelEvidences;
+    if (!panel || !contextTabEvidences) return;
+    const element = id => panel.querySelector("#" + id);
+    const list = element("evidence-list");
+    const status = element("evidence-status");
+    const error = element("evidence-error");
+    const add = element("evidence-add");
+    const editor = element("evidence-editor");
+    const id = element("evidence-id");
+    const type = element("evidence-type");
+    const statement = element("evidence-statement");
+    const refs = element("evidence-refs");
+    const sourceList = element("evidence-source-list");
+    const save = element("evidence-save");
+    const cancel = element("evidence-cancel");
+    const detail = element("evidence-source-detail");
+    const sourceTitle = element("evidence-source-title");
+    const sourceStatus = element("evidence-source-status");
+    const sourceContent = element("evidence-source-content");
+    const sourceClose = element("evidence-source-close");
+    const sourcePrev = element("evidence-source-prev");
+    const sourceNext = element("evidence-source-next");
+    if ([list, status, error, add, editor, id, type, statement, refs, sourceList, save,
+         cancel, detail, sourceTitle, sourceStatus, sourceContent, sourceClose, sourcePrev, sourceNext].some(item => !item)) return;
+    let snapshot = null;
+    let selectedRun = null;
+    let selectedSession = null;
+    let selectionVersion = 0;
+    let pending = false;
+    let editingId = null;
+    let timer = null;
+    let readError = false;
+    let sourceVersion = 0;
+    let sourcePage = null;
+    let lastRunCatalog = null;
+    const visible = () => workingContextDialog.open && !panel.classList.contains("hidden") && !contextTabEvidences.hidden;
+    const eligible = run => run === "main" || String(run).startsWith("sub-");
+    const writable = () => Boolean(selectedRun === "main" && snapshot?.editable && sessionId &&
+      (!busy || Boolean(pausedInterruptId)) && !pending);
+    const endpoint = () => "/ui/sessions/" + encodeURIComponent(sessionId) + "/evidences";
+    const sourceLabel = source => [source.ref, source.type, source.label].filter(Boolean).join(" · ");
+
+    function controls() {
+      const editable = writable();
+      add.disabled = !editable || !editor.hidden;
+      add.hidden = selectedRun !== "main";
+      save.disabled = !editable;
+      id.disabled = !editable || editingId !== null;
+      type.disabled = statement.disabled = refs.disabled = !editable;
+      for (const button of list.querySelectorAll("button[data-evidence-mutation]")) button.disabled = !editable || !editor.hidden;
+      status.textContent = t(!eligible(selectedRun) ? "evidence.noRunState" : !snapshot ? "loading" :
+        !snapshot.enabled ? "evidence.disabled" : selectedRun !== "main" ? "evidence.subRunReadOnly" :
+        snapshot.editable && (!busy || Boolean(pausedInterruptId)) ? "evidence.editable" : "evidence.readOnly");
+    }
+
+    function closeSource() {
+      sourceVersion++;
+      sourcePage = null;
+      detail.hidden = true;
+      sourceContent.textContent = "";
+      sourceContent.hidden = true;
+    }
+
+    function renderSourcePage() {
+      if (!sourcePage) return;
+      const page = sourcePage;
+      sourceTitle.textContent = sourceLabel(page);
+      sourceContent.hidden = !page.available;
+      sourceContent.textContent = page.content ?? "";
+      sourceStatus.textContent = t(page.available ? "evidence.sourceRange" : "evidence.sourceUnavailable", {
+        start: page.total_chars ? page.offset + 1 : 0,
+        end: page.offset + (page.content ? Array.from(page.content).length : 0), total: page.total_chars
+      });
+      sourcePrev.hidden = !page.available || page.previous_offset === null;
+      sourceNext.hidden = !page.available || page.next_offset === null;
+    }
+
+    async function openSource(ref, offset = 0) {
+      if (!visible() || !sessionId || !eligible(selectedRun)) return;
+      const version = ++sourceVersion;
+      const sid = sessionId, run = selectedRun;
+      detail.hidden = false;
+      detail.scrollIntoView({block: "nearest"});
+      sourcePage = null;
+      sourceTitle.textContent = ref;
+      sourceStatus.textContent = t("loading");
+      sourceContent.textContent = "";
+      sourceContent.hidden = sourcePrev.hidden = sourceNext.hidden = true;
+      try {
+        const query = "?run_id=" + encodeURIComponent(run) + "&source_ref=" + encodeURIComponent(ref) + "&offset=" + offset;
+        const page = await (await api(endpoint() + query)).json();
+        if (version !== sourceVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
+        sourcePage = page;
+        renderSourcePage();
+      } catch (failure) {
+        if (version !== sourceVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
+        sourceStatus.textContent = failure.status === 404 ? t("evidence.sourceUnavailable") : String(failure?.message || failure);
+      }
+    }
+
+    function sourceButton(source) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary evidence-source-link";
+      button.textContent = sourceLabel(source);
+      button.addEventListener("click", () => void openSource(source.ref));
+      return button;
+    }
+
+    function startEditor(record = null) {
+      if (!writable()) return;
+      editingId = record ? record.id : null;
+      id.value = record?.id || "";
+      type.value = record?.type || "observation";
+      statement.value = record?.statement || "";
+      refs.value = (record?.sources || []).filter(source =>
+        !(source.type === "user_evidence" && source.label === record.id))
+        .map(source => source.ref).filter(Boolean).join(", ");
+      editor.hidden = false;
+      controls();
+      (record ? statement : id).focus();
+    }
+
+    function render() {
+      list.replaceChildren();
+      sourceList.replaceChildren();
+      if (snapshot) {
+        for (const source of snapshot.sources) {
+          const item = document.createElement("li");
+          item.append(sourceButton(source));
+          sourceList.append(item);
+        }
+        if (!snapshot.evidences.length) list.textContent = t("evidence.empty");
+        for (const record of snapshot.evidences) {
+          const item = document.createElement("article");
+          item.className = "evidence-item";
+          const heading = document.createElement("strong");
+          heading.textContent = record.id;
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = t("evidence." + record.type) + " · " + t("evidence." + record.validation_status);
+          const content = document.createElement("p");
+          content.textContent = record.statement;
+          const sources = document.createElement("div");
+          sources.className = "state-source";
+          for (const source of record.sources) sources.append(sourceButton(source));
+          item.append(heading, meta, content, sources);
+          if (selectedRun === "main") {
+            const actions = document.createElement("div");
+            actions.className = "dialog-actions";
+            const edit = document.createElement("button");
+            const remove = document.createElement("button");
+            for (const button of [edit, remove]) {
+              button.type = "button";
+              button.className = "secondary";
+              button.dataset.evidenceMutation = "true";
+            }
+            edit.textContent = t("evidence.edit");
+            remove.textContent = t("evidence.delete");
+            edit.addEventListener("click", () => startEditor(record));
+            remove.addEventListener("click", () => {
+              if (writable() && window.confirm(t("evidence.confirmDelete", {id: record.id}))) {
+                void request("DELETE", {evidence_ids: [record.id]});
+              }
+            });
+            actions.append(edit, remove);
+            item.append(actions);
+          }
+          list.append(item);
+        }
+      }
+      controls();
+    }
+
+    async function request(method = "GET", body = undefined) {
+      if (!visible() || pending || !eligible(selectedRun) || (method !== "GET" && !writable()) || !sessionId) return;
+      const sid = sessionId, run = selectedRun, version = selectionVersion;
+      pending = true;
+      controls();
+      try {
+        const url = endpoint() + (method === "GET" ? "?run_id=" + encodeURIComponent(run) : "");
+        const next = await (await api(url, method, body)).json();
+        if (version !== selectionVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
+        const changed = JSON.stringify(snapshot) !== JSON.stringify(next);
+        snapshot = next;
+        // Refresh the shared run selector only when the lightweight catalog
+        // changes, not on every Evidence poll (the context payload may be large).
+        if (Array.isArray(next.sub_runs)) {
+          const catalog = JSON.stringify(next.sub_runs);
+          const shown = JSON.stringify([...contextRunSelect.options].map(option => option.value).filter(value => value.startsWith("sub-")));
+          if (catalog !== lastRunCatalog && catalog !== shown) requestWorkingContext();
+          lastRunCatalog = catalog;
+        }
+        if (method !== "GET") {
+          editor.hidden = true;
+          editingId = null;
+          closeSource();
+        }
+        if (changed || method !== "GET") render();
+        if (method !== "GET" || readError) error.hidden = true;
+        readError = false;
+      } catch (failure) {
+        if (version !== selectionVersion || sid !== sessionId || run !== selectedRun || !visible()) return;
+        error.textContent = String(failure?.message || failure);
+        error.hidden = false;
+        readError = method === "GET";
+        if (readError || failure.status === 409 || failure.status === 403) {
+          snapshot = null;
+          closeSource();
+          render();
+          if (failure.status === 404 && run !== "main") requestWorkingContext();
+        }
+      } finally {
+        pending = false;
+        controls();
+        if (visible() && (version !== selectionVersion || sid !== selectedSession || run !== selectedRun)) void request();
+      }
+    }
+
+    function resetSelection() {
+      selectionVersion++;
+      snapshot = null;
+      editingId = null;
+      editor.hidden = true;
+      error.hidden = true;
+      readError = false;
+      closeSource();
+    }
+
+    refreshEvidencePanel = () => {
+      if (!visible()) {
+        if (timer !== null) window.clearInterval(timer);
+        timer = null;
+        // Switching to Messages/Tools within the same dialog should not
+        // discard an in-progress edit. Changing run/session or closing it does.
+        if (workingContextDialog.open && selectedRun === contextRunSelect.value && selectedSession === sessionId) {
+          closeSource();
+          return;
+        }
+        selectedRun = selectedSession = null;
+        lastRunCatalog = null;
+        resetSelection();
+        return;
+      }
+      if (selectedRun !== contextRunSelect.value || selectedSession !== sessionId) {
+        selectedRun = contextRunSelect.value;
+        selectedSession = sessionId;
+        resetSelection();
+        render();
+      }
+      if (editor.hidden) void request();
+      if (timer === null) timer = window.setInterval(() => { if (editor.hidden) void request(); }, 2000);
+    };
+    workingContextDialog.addEventListener("close", refreshEvidencePanel);
+    add.addEventListener("click", () => startEditor());
+    cancel.addEventListener("click", () => {
+      editor.hidden = true;
+      editingId = null;
+      controls();
+    });
+    sourceClose.addEventListener("click", closeSource);
+    sourcePrev.addEventListener("click", () => { if (sourcePage?.previous_offset != null) void openSource(sourcePage.ref, sourcePage.previous_offset); });
+    sourceNext.addEventListener("click", () => { if (sourcePage?.next_offset != null) void openSource(sourcePage.ref, sourcePage.next_offset); });
+    editor.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!writable()) return;
+      void request(editingId === null ? "POST" : "PATCH", {
+        id: id.value, type: type.value, statement: statement.value,
+        source_refs: refs.value.split(",").map(value => value.trim()).filter(Boolean)
+      });
+    });
+    window.addEventListener("cli-agent-language-change", () => { render(); renderSourcePage(); });
+  }
+  initializeEvidenceDialog();
 
   if (editSystemPrompt && systemPromptDialog) {
     const field = systemPromptDialog.querySelector("#system-prompt-value");
@@ -1727,7 +2299,14 @@
   }
 
   stopRun.addEventListener("click", () => {
-    void dispatchAction({type: "cancel_run"}).catch(showApiError);
+    void dispatchAction({type: "pause_run"}).catch(showApiError);
+  });
+
+  resumeRun.addEventListener("click", () => {
+    void dispatchAction({type: "pause_response", resume: true}).catch(showApiError);
+  });
+  endRun.addEventListener("click", () => {
+    void dispatchAction({type: "pause_response", resume: false}).catch(showApiError);
   });
 
   cancelCommand.addEventListener("click", () => {

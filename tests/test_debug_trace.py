@@ -32,10 +32,9 @@ def records(workspace: Path):
 @pytest.mark.parametrize("grant", [False, True])
 @pytest.mark.parametrize("enable", [False, True])
 def test_effective_policy_requires_both_flags(grant, enable):
-    config = AppConfig(logging=LoggingConfig(debug_trace=enable), dump_llm_context=enable)
+    config = AppConfig(logging=LoggingConfig(debug_trace=enable))
     result = effective_debug_config(config, AdminConfig(allow_debug_trace=grant))
     assert result.logging.debug_trace is (grant and enable)
-    assert result.dump_llm_context is (grant and enable)
 
 
 def test_admin_policy_parses_strictly(tmp_path):
@@ -79,13 +78,13 @@ def test_removed_content_logging_cannot_silently_enable_full_trace(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("grant", [False, True])
-async def test_managed_execution_honors_project_trace_and_legacy_dump(tmp_path, grant):
+async def test_managed_execution_honors_project_trace_only(tmp_path, grant):
     config_file = tmp_path / "config.toml"
     config_file.write_text("[logging]\ndebug_trace = false\n", encoding="utf-8")
     project_dir = tmp_path / ".cli-agent"
     project_dir.mkdir()
     (project_dir / "project.toml").write_text(
-        "dump_llm_context = true\n[logging]\ndebug_trace = true\n", encoding="utf-8",
+        "[logging]\ndebug_trace = true\n", encoding="utf-8",
     )
     deps = ExecutionDependencies(
         load_config=load_config,
@@ -96,7 +95,7 @@ async def test_managed_execution_honors_project_trace_and_legacy_dump(tmp_path, 
     result = await run_once(OneShotRunOptions(workspace=tmp_path, config_file=config_file,
                                               prompt="sensitive-prompt"), dependencies=deps)
     assert result.answer == "sensitive-answer"
-    assert (project_dir / "history.json").exists() is grant
+    assert not list(project_dir.glob("*.json"))
     if grant:
         trace = records(tmp_path)
         assert any(row["event"] == "user.message" and row["data"]["message"]["content"] == "sensitive-prompt" for row in trace)
@@ -209,3 +208,29 @@ async def test_application_log_never_receives_trace_contents(tmp_path, caplog):
     finally:
         application_logger.setLevel(original_level)
         application_logger.removeHandler(caplog.handler)
+
+def test_removed_context_dump_flag_does_not_silently_enable_trace(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("dump_llm_context = true", encoding="utf-8")
+    with pytest.raises(ValueError, match="dump_llm_context was removed"):
+        load_config(path)
+    path.write_text("dump_llm_context = false", encoding="utf-8")
+    assert not load_config(path).logging.debug_trace
+
+
+@pytest.mark.asyncio
+async def test_trace_and_reset_never_touch_legacy_dump_files(tmp_path):
+    parent = tmp_path / ".cli-agent"
+    parent.mkdir()
+    history = parent / "history.json"
+    history.write_text("old legacy file", encoding="utf-8")
+    agent = CliAgent(tmp_path, RecordingModel(), (), trace_step="example.foreach-1",
+                     logging_config=LoggingConfig(debug_trace=True))
+    async with agent:
+        await agent.ask("private")
+        agent.reset_history()
+    assert history.read_text(encoding="utf-8") == "old legacy file"
+    assert list(parent.glob("*.json")) == [history]
+    trace = records(tmp_path)
+    assert any(row["event"] == "session.started" and row["data"]["flow_step"] == "example.foreach-1" for row in trace)
+    assert any(row["event"] == "history.reset" for row in trace)

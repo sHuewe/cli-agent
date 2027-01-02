@@ -246,13 +246,13 @@ def test_build_preapproval_callback_matches_exact_tool_name() -> None:
         return False
 
     callback = build_preapproval_callback(
-        ["os__write_file"],
+        ["write_file"],
         fallback=fallback,
     )
 
-    assert asyncio.run(callback("os__write_file", {"path": "a.txt"})) is True
-    assert asyncio.run(callback("os__write_file_extra", {})) is False
-    assert fallback_calls == [("os__write_file_extra", {})]
+    assert asyncio.run(callback("write_file", {"path": "a.txt"})) is True
+    assert asyncio.run(callback("write_file_extra", {})) is False
+    assert fallback_calls == [("write_file_extra", {})]
 
 
 
@@ -384,6 +384,32 @@ def test_run_once_wraps_model_with_retry_policy(
     )
 
     assert isinstance(captured["model_client"], RetryingModelClient)
+
+
+def test_explicit_retry_policy_replaces_configured_policy_without_nesting():
+    class FailingModel:
+        model = "m"
+        base_url = "http://localhost"
+        usage_history = []
+
+        def __init__(self):
+            self.calls = 0
+
+        async def request_native(self, *_args):
+            self.calls += 1
+            raise ModelRequestError("HTTP 500", retryable=True)
+
+    raw = FailingModel()
+    configured = RetryingModelClient(raw, ModelRetryPolicy(max_attempts=5))
+    override = RetryingModelClient(configured, ModelRetryPolicy(max_attempts=1))
+    with pytest.raises(ModelRequestError, match="HTTP 500"):
+        asyncio.run(override.request_native([], None, None))
+    assert raw.calls == 1
+    assert override._client is raw
+
+    history = []
+    override.usage_history = history
+    assert raw.usage_history is history
 
 
 def test_retrying_model_client_caps_initial_delay_at_maximum(
@@ -705,7 +731,8 @@ def test_data_server_access_is_derived_from_workspace_access() -> None:
 
     assert none.mcp_servers[0].name == "data"
     assert none.mcp_servers[0].allow_write_files() is False
-    assert none.mcp_servers[0].args[-2:] == ("--access", "none")
+    assert none.mcp_servers[0].transport == "stdio"
+    assert none.mcp_servers[0].args[-2:] == ("--access", "artifacts")
 
     assert read.mcp_servers[0].name == "data"
     assert read.mcp_servers[0].allow_write_files() is False
@@ -753,7 +780,7 @@ def test_data_write_passes_workspace_protections_to_data_server(
     )
 
 
-def test_data_none_does_not_receive_workspace_protection_paths(
+def test_data_none_preserves_path_exclusions_for_session_artifacts(
     tmp_path: Path,
 ) -> None:
     protected = (tmp_path / "private.csv").resolve()
@@ -766,11 +793,12 @@ def test_data_none_does_not_receive_workspace_protection_paths(
     )
 
     server = config.mcp_servers[0]
-    assert server.args[-2:] == ("--access", "none")
-    assert server.literal_args == ()
+    assert server.transport == "stdio"
+    assert server.args[-2:] == ("--access", "artifacts")
+    assert server.literal_args == ("--protected-path", str(protected))
 
 
-def test_run_once_enables_payload_only_data_server_without_os_access(
+def test_run_once_enables_artifact_only_data_server_without_os_access(
     tmp_path: Path,
 ) -> None:
     captured: dict[str, object] = {}
@@ -810,7 +838,8 @@ def test_run_once_enables_payload_only_data_server_without_os_access(
     servers = captured["servers"]
     assert len(servers) == 1
     assert servers[0].name == "data"
-    assert servers[0].args[-2:] == ("--access", "none")
+    assert servers[0].transport == "stdio"
+    assert servers[0].args[-2:] == ("--access", "artifacts")
     assert servers[0].allow_write_files() is False
 
 

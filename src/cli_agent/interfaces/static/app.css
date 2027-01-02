@@ -62,6 +62,15 @@ pre { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: an
 #approval-warning { color: #b42318; font-weight: 650; }
 .working-context-dialog { width: min(1100px, calc(100vw - 32px)); }
 .working-context-dialog pre { min-height: 55vh; max-height: 72vh; }
+.working-context-dialog .tool-definition pre { min-height: 0; max-height: 35vh; }
+.tool-visibility { display: table; margin-top: 6px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: .75rem; font-weight: 600; }
+.tool-visibility-direct { color: var(--ui-text, CanvasText); }
+.tool-visibility-activated { color: var(--ui-accent-text, #2444b0); background: var(--ui-accent-soft, #e8edff); }
+.tool-visibility-deferred { color: var(--ui-muted, #64748b); }
+.tool-definition { margin-top: 6px; }
+.tool-definition summary { cursor: pointer; }
+#context-panel-tools h3 { margin: 12px 0 8px; }
+#context-panel-tools > .meta { margin-bottom: 10px; }
 .cleanup-processing-result { padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, CanvasText 18%, transparent); background: color-mix(in srgb, CanvasText 5%, Canvas); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .92rem; }
 .cleanup-processing-result.error { border-color: #b42318; }
 .state-list { display: flex; flex-direction: column; gap: 10px; }
@@ -376,9 +385,12 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, summary:focu
   width: 10px;
   height: 10px;
   border-radius: 2px;
-  background: currentColor;
+  background: linear-gradient(to right, currentColor 0 35%, transparent 35% 65%, currentColor 65%);
   flex: 0 0 auto;
 }
+.paused-run-actions { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; gap: 5px; }
+.paused-run-actions[hidden] { display: none; }
+.paused-run-actions button { flex: 1; }
 dialog {
   background: var(--ui-panel, #fff);
   color: var(--ui-text, #17243b);
@@ -483,3 +495,19 @@ pre, .state-content {
 .image-preview { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; }
 .chat-attachment { display: block; max-width: min(240px, 100%); max-height: 180px; object-fit: contain; margin-top: .35rem; border-radius: .4rem; }
 .image-preview .chat-attachment { max-width: 100px; max-height: 80px; }
+
+/* The evidence editor is a normal in-dialog form, not the sticky composer. */
+#evidence-editor { position: static; display: grid; grid-template-columns: 1fr; gap: 8px; margin: 12px 0; padding: 12px; border: 1px solid var(--ui-border, #e3e8f0); border-radius: 9px; background: transparent; }
+#evidence-editor input, #evidence-editor select { width: 100%; font: inherit; }
+#evidence-source-list { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
+#evidence-add { margin-bottom: 12px; }
+.evidence-item { padding: 12px; border: 1px solid var(--ui-border, #e3e8f0); border-radius: 9px; overflow-wrap: anywhere; }
+.evidence-item p { white-space: pre-wrap; margin: 8px 0; }
+.evidence-item .dialog-actions { margin-top: 8px; }
+
+/* Source inspection remains usable while editing is locked by an active run. */
+#evidence-source-detail { margin: 12px 0; padding: 12px; border: 1px solid var(--ui-border, #e3e8f0); border-radius: 9px; }
+#evidence-source-detail .row-head { justify-content: space-between; align-items: center; }
+.working-context-dialog #evidence-source-content { min-height: 0; max-height: 40vh; }
+.evidence-source-link { margin: 3px 4px 3px 0; padding: 4px 8px; font-size: .85rem; overflow-wrap: anywhere; max-width: 100%; }
+.context-tabs { flex-wrap: wrap; }

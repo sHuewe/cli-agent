@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from cli_agent.settings.config import vision_agent_options
+from cli_agent.settings.config import knowledge_agent_options, vision_agent_options
+from cli_agent.settings.project_config import agent_role_options
 
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 import logging
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from cli_agent.settings.admin_config import AdminConfig, _normalize_mcp_url, load_admin_config
@@ -23,11 +24,13 @@ from cli_agent.context.file_context import (
     prepare_file_options,
 )
 from cli_agent.platform.logging_setup import configure_logging
+from cli_agent.platform.debug_export import DebugExport, require_debug_export
 from cli_agent.settings.debug_policy import effective_debug_config
 from cli_agent.platform.telemetry import configure_telemetry, effective_telemetry
 from cli_agent.models.model import ModelRetryPolicy, RetryingModelClient
 from cli_agent.models.model_factory import create_model_client
 from cli_agent.platform.workspace_access import normalize_workspace_access, workspace_access_allows
+from cli_agent.security.filesystem_security import exact_path_prefix, validate_portable_relative_path
 
 OS_MCP_SERVER_NAME = "os"
 DATA_MCP_SERVER_NAME = "data"
@@ -92,7 +95,7 @@ class OneShotRunOptions:
     prepared_output_target: OutputTarget | None = None
     mutation_protected_paths: tuple[Path, ...] = ()
     excluded_paths: tuple[Path, ...] = ()
-    dump_file_prefix: str | None = None
+    trace_step: str | None = None
     with_mcp: tuple[str, ...] = ()
     tool_allowlist: tuple[str, ...] | None = None
     max_tool_calls: int | None = None
@@ -109,6 +112,7 @@ class OneShotRunOptions:
     ai_label: str | None = None
     ai_label_position: str | None = None
     debug_trace: bool = False
+    debug_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -132,7 +136,7 @@ class ConversationRunOptions:
     prepared_output_target: OutputTarget | None = None
     mutation_protected_paths: tuple[Path, ...] = ()
     excluded_paths: tuple[Path, ...] = ()
-    dump_file_prefix: str | None = None
+    trace_step: str | None = None
     with_mcp: tuple[str, ...] = ()
     tool_allowlist: tuple[str, ...] | None = None
     max_tool_calls: int | None = None
@@ -170,26 +174,19 @@ def resolve_excluded_paths(
     seen: set[Path] = set()
     for value in paths:
         raw = Path(value).expanduser()
-        text = str(raw)
-        windows = PureWindowsPath(text)
-        if ".." in PurePath(text).parts or ".." in windows.parts:
-            raise ValueError("Excluded paths must not contain '..'.")
-        if windows.drive and not raw.is_absolute():
-            raise ValueError(
-                "Excluded paths must not use a drive-relative Windows path."
-            )
-        candidate = raw if raw.is_absolute() else resolved_workspace / raw
         try:
+            candidate = raw if raw.is_absolute() else resolved_workspace / raw
+            if raw.is_absolute():
+                validate_portable_relative_path(raw.relative_to(resolved_workspace).as_posix())
+            else:
+                validate_portable_relative_path(str(raw))
             resolved = candidate.resolve(strict=False)
-        except (OSError, RuntimeError) as exc:
+            if not exact_path_prefix(resolved, resolved_workspace):
+                raise ValueError("Path leaves workspace.")
+            validate_portable_relative_path(resolved.relative_to(resolved_workspace).as_posix())
+        except (ValueError, OSError, RuntimeError) as exc:
             raise ValueError(
-                f"Excluded path could not be resolved: {value}"
-            ) from exc
-        try:
-            resolved.relative_to(resolved_workspace)
-        except ValueError as exc:
-            raise ValueError(
-                f"Excluded path must remain within the workspace: {value}"
+                f"Excluded path must be safe and remain within the workspace: {value}"
             ) from exc
         if resolved not in seen:
             seen.add(resolved)
@@ -239,7 +236,9 @@ def os_mcp_server_config(
                 argument for path in (scoped_mkdir_dirs or ())
                 for argument in ("--scoped-mkdir-dir", str(path))
             )
-            + (("--scoped-writes",) if scoped_write_files is not None else ())
+            + (("--scoped-writes",) if scoped_write_files is not None and scoped_mkdir_dirs is not None
+               else ("--scope-write-files",) if scoped_write_files is not None
+               else ("--scope-mkdir-dirs",) if scoped_mkdir_dirs is not None else ())
             + tuple(
                 argument
                 for path in (mutation_protected_paths if access == "write" else ())
@@ -274,7 +273,7 @@ def data_mcp_server_config(
             "--config-file",
             "{config_file}",
             "--access",
-            access,
+            "artifacts" if access == "none" else access,
         ),
         literal_args=(
             tuple(
@@ -326,11 +325,7 @@ def apply_data_override(
                 if access == "write"
                 else ()
             ),
-            excluded_paths=(
-                excluded_paths
-                if access in {"read", "write"}
-                else ()
-            ),
+            excluded_paths=excluded_paths,
         ),
     )
     return replace(config, mcp_servers=servers)
@@ -436,9 +431,7 @@ def apply_named_mcp_overrides(
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise ValueError("--with-mcp requires a nonempty MCP server name.")
         name = raw_name.strip()
-        if name.casefold() in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME, "knowledge_reentry"} or (
-            name.casefold() == "okf" and config.okf is not None
-        ):
+        if name.casefold() in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME, "knowledge_reentry"}:
             raise ValueError(
                 f"MCP server name {name!r} is reserved for a built-in server."
             )
@@ -533,6 +526,7 @@ class PreparedAgent:
     config: AppConfig
     file_contexts: tuple[FileContext, ...]
     output_target: OutputTarget | None
+    debug_export: DebugExport | None = None
 
 
 def _resolve_base_system_prompt(
@@ -606,17 +600,15 @@ def prepare_agent(
             if overrides else deps.load_config(options.config_file)
         )
     policy = admin_config if admin_config is not None else deps.load_admin_config()
-    if project_config is not None and options.config_file is None and config.okf is not None:
-        # An in-memory SDK project has no config-file directory. Resolve
-        # relative OKF repositories against its workspace before the runtime
-        # sees the fallback machine-local config_file path. Explicit project
-        # files retain the established config-file-relative semantics.
-        repository = Path(config.okf.repository).expanduser()
-        if not repository.is_absolute():
-            config = replace(
-                config, okf=replace(config.okf, repository=str(workspace / repository)),
-            )
+    debug_name = getattr(options, "debug_name", None)
+    if debug_name is not None:
+        require_debug_export(debug_name, policy)
+    knowledge_agent_options(config)
+
     config = apply_model_override(config, model=options.model)
+    if options.retry_policy is not None:
+        # Flow/SDK overrides are also inherited by the separate Vision client.
+        config = replace(config, model=replace(config.model, retry=options.retry_policy))
     if options.prepared_file_contexts or options.prepared_output_target is not None:
         if options.context_files or options.output is not None:
             raise ValueError(
@@ -685,7 +677,8 @@ def prepare_agent(
 
         servers = []
         for server in config.mcp_servers:
-            if server.built_in and server.name in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME}:
+            if (server.built_in and server.transport == "stdio"
+                    and server.name in {OS_MCP_SERVER_NAME, DATA_MCP_SERVER_NAME}):
                 args = list(server.args)
                 marker = args.index("--config-file")
                 del args[marker:marker + 2]
@@ -704,6 +697,12 @@ def prepare_agent(
     config = effective_debug_config(config, policy, requested=options.debug_trace)
     config = replace(config, telemetry=effective_telemetry(config.telemetry, policy))
     configure_telemetry(config.telemetry)
+    debug_export = (
+        DebugExport(workspace, debug_name, config, policy,
+                    response_format=response_format, ai_label=options.ai_label,
+                    ai_label_position=options.ai_label_position)
+        if debug_name is not None else None
+    )
     model_client = deps.create_model_client(
         config.model,
         network=policy.network,
@@ -726,12 +725,12 @@ def prepare_agent(
         planning_enabled=config.agent.planning_enabled,
         max_planning_tool_calls=config.agent.max_planning_tool_calls,
         system_prompt=project_system_prompt,
+        **agent_role_options(workspace, config.agent),
         evidence_enabled=config.agent.evidence_enabled,
         **({"evidence_validation_enabled": True} if config.agent.evidence_validation_enabled else {}),
         sub_runs_enabled=config.agent.sub_runs_enabled,
         config_file=options.config_file or default_config_file(),
-        dump_llm_context=config.dump_llm_context,
-        dump_file_prefix=options.dump_file_prefix,
+        trace_step=options.trace_step,
         network=policy.network,
         web_providers=policy.web.providers,
         mcp_policy=policy.mcp,
@@ -739,8 +738,7 @@ def prepare_agent(
            if getattr(config, "a2a_agents", ()) else {}),
         approval_callback=options.approval_callback,
         user_message_callback=options.user_message_callback,
-        okf=config.okf,
-        knowledge_vector=config.knowledge_vector,
+        **knowledge_agent_options(config),
         model_credential_rules=policy.model_credentials,
         file_contexts=file_contexts,
         response_format=response_format,
@@ -753,7 +751,9 @@ def prepare_agent(
             if options.max_additional_knowledge_calls is not None
             else config.agent.max_additional_knowledge_calls
         ),
-        **({"sdk_configless": True} if project_config is not None else {}),
+        **({"sdk_configless": True, "knowledge_config_file": options.config_file}
+           if project_config is not None and config.knowledge is not None else
+           {"sdk_configless": True} if project_config is not None else {}),
         **({"skills": config.skills, "initial_skills": options.initial_skills}
            if config.skills.enabled or options.initial_skills else {}),
         **({"skill_resources": options.skill_resources} if options.skill_resources else {}),
@@ -771,6 +771,7 @@ def prepare_agent(
         config=config,
         file_contexts=file_contexts,
         output_target=output_target,
+        debug_export=debug_export,
     )
 
 
@@ -787,13 +788,36 @@ async def _run_prompt_sequence(
     prepared = prepare_agent(options, dependencies=dependencies)
     agent = prepared.agent
     web_statuses: list[str] = []
-    async with agent:
+    debug_export = prepared.debug_export
+    async with (debug_export.session(agent) if debug_export is not None else agent):
         for url in options.add_web_context:
             web_statuses.append(await agent.ask(f"add_web_context {url}"))
         answer = ""
-        for prompt in prompts:
-            answer = await agent.ask(prompt)
-        if options.answer_validator is not None:
+        from cli_agent.runtime.agent_conversation import ConversationMixin
+        from cli_agent.models.flow_output_contract import FlowOutputContract
+        native_json = options.response_format == "json" and isinstance(agent, ConversationMixin)
+        final_contract = None
+        for index, prompt in enumerate(prompts):
+            if native_json and not is_local_agent_command(prompt):
+                is_final = index == len(prompts) - 1
+                contract = FlowOutputContract(
+                    options.output_schema,
+                    options.answer_validator if is_final else None,
+                    options.validation_retries if is_final else 0,
+                )
+                prior_contract = getattr(agent, "_flow_output_contract", None)
+                agent._flow_output_contract = contract
+                try:
+                    answer = await agent.ask(prompt)
+                finally:
+                    agent._flow_output_contract = prior_contract
+                if is_final:
+                    final_contract = contract
+            else:
+                answer = await agent.ask(prompt)
+        if final_contract is not None:
+            await final_contract.verify_final(answer)
+        elif options.answer_validator is not None:
             for attempt in range(options.validation_retries + 1):
                 error = await options.answer_validator(answer)
                 if error is None:
@@ -813,8 +837,11 @@ async def _run_prompt_sequence(
         usage = await agent.ask("tokens")
 
     final_prompt = prompts[-1]
-    if prepared.output_target is not None and not is_local_agent_command(final_prompt):
-        prepared.output_target.write_text(answer)
+    if not is_local_agent_command(final_prompt):
+        if prepared.output_target is not None:
+            prepared.output_target.write_text(answer)
+        if debug_export is not None:
+            debug_export.write_result(answer)
 
     return OneShotRunResult(
         answer=answer,

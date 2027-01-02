@@ -43,8 +43,9 @@ deployment-specific acceptance, monitoring and incident response.
 
 ## Security scope and evidence
 
-The v1.1 core security baseline excludes the optional `rag` (ChromaDB)
-integration. The separate optional dependency audit reports unresolved
+The core security baseline excludes the optional `rag` (ChromaDB) and
+`lance` (LanceDB) integrations. The separate optional dependency audit scans
+each extra independently and reports unresolved
 findings without suppression as warnings and retained JSON evidence. A
 successful optional check indicates a complete scan, not absence of
 vulnerabilities; scan errors still fail CI. Those findings do not block publishing the
@@ -52,9 +53,9 @@ core package, but neither a core release nor a passing core audit approves
 use of the affected extra. Deployment owners must verify its absence from
 restricted profiles or separately assess and explicitly approve it.
 
-See [security architecture](docs/security.md),
-[data flows](docs/data-flow.md),
-[control evidence map](docs/security-controls.md) and
-[CI dependency assessment](docs/ci-release.md#dependency-vulnerability-assessment).
+See [security architecture](docs/security/security.md),
+[data flows](docs/architecture/data-flow.md),
+[control evidence map](docs/security/security-controls.md) and
+[CI dependency assessment](docs/architecture/ci-release.md#dependency-vulnerability-assessment).
 These mechanisms and reports are not a certification or guarantee that
 the software has no vulnerabilities.

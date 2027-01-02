@@ -171,3 +171,69 @@ def test_assert_file_never_overwrites_asserted_target(tmp_path, asserted_path, r
     with pytest.raises(ValueError, match="must not overwrite"):
         asyncio.run(run_flow(flow, workspace=tmp_path))
     assert target.read_text(encoding="utf-8") == "# Original concept"
+
+@pytest.mark.parametrize("files", [None, (), ("allowed.txt",)])
+@pytest.mark.parametrize("dirs", [None, (), ("allowed-dir",)])
+def test_independent_scopes_survive_os_worker_launch(tmp_path, monkeypatch, files, dirs):
+    import sys
+    from types import SimpleNamespace
+    from cli_agent.platform import os_mcp_server
+
+    root = tmp_path.resolve()
+    expected_files = None if files is None else tuple(root / name for name in files)
+    expected_dirs = None if dirs is None else tuple(root / name for name in dirs)
+    server = os_mcp_server_config("write", scoped_write_files=expected_files, scoped_mkdir_dirs=expected_dirs)
+    monkeypatch.setattr(sys, "argv", ["os-mcp", "--project-directory", str(root), "--access", "write", "--sdk-configless", *server.literal_args])
+    monkeypatch.setattr(os_mcp_server, "configure_logging", lambda *args, **kwargs: None)
+    captured = []
+    def create_server(workspace, *args, **kwargs):
+        captured.append(workspace)
+        return SimpleNamespace(run=lambda **kwargs: None)
+    monkeypatch.setattr(os_mcp_server, "create_server", create_server)
+    os_mcp_server.main()
+    workspace, = captured
+    assert workspace.scoped_write_files == expected_files
+    assert workspace.scoped_mkdir_dirs == expected_dirs
+    for target, scope, operation, args in (
+        ("other.txt", files, workspace.write_file, ("other.txt", "ok")),
+        ("other-dir", dirs, workspace.make_directory, ("other-dir",)),
+    ):
+        if scope is None:
+            operation(*args)
+            assert (root / target).exists()
+        else:
+            with pytest.raises(WorkspaceError, match="scope"):
+                operation(*args)
+            assert not (root / target).exists()
+    if files:
+        workspace.write_file(files[0], "allowed")
+    if dirs:
+        workspace.make_directory(dirs[0])
+
+
+def test_subflow_rejects_unenforced_tool_policy(tmp_path):
+    (tmp_path / 'child.toml').write_text('version = 1\n[[steps]]\nid = "ask"\nprompt_file = "prompt.md"\n', encoding='utf-8')
+    (tmp_path / 'prompt.md').write_text('demo', encoding='utf-8')
+    (tmp_path / 'parent.toml').write_text('version = 1\n[[steps]]\nid = "child"\nflow = "child.toml"\n[steps.tool_policy]\nallowed_tools = []\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='tool_policy'):
+        load_flow(tmp_path / 'parent.toml', workspace=tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mkdir_field,expected', [('', True), ('mkdir_paths = []\n', False)])
+async def test_runner_preserves_explicit_empty_mkdir_scope(tmp_path, monkeypatch, mkdir_field, expected):
+    from types import SimpleNamespace
+    import cli_agent.workflows.flow as runner
+    flow = _flow(tmp_path, '''
+[steps.tool_policy]
+allowed_tools = ["os__write_file", "os__make_directory"]
+write_paths = ["out/concept.md"]
+''' + mkdir_field)
+    calls = []
+    async def fake(options, *, dependencies=None):
+        calls.append(options)
+        return SimpleNamespace(answer='ok', web_context_statuses=())
+    monkeypatch.setattr(runner, 'run_once', fake)
+    await runner.run_flow(flow, workspace=tmp_path)
+    assert len(calls) == 1
+    assert calls[0].scoped_mkdir_dirs == ((tmp_path / 'out',) if expected else ())

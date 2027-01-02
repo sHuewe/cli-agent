@@ -15,7 +15,7 @@ def _write_config(path: Path) -> None:
         "[model]\n"
         'provider = "ollama"\n'
         'model = "test"\n'
-        'base_url = "http://localhost:11434"\n',
+        'base_url = "http://localhost:11434/v1"\n',
         encoding="utf-8",
     )
 

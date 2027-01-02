@@ -62,7 +62,7 @@ async def test_write_approval_is_fail_closed(contract, decision):
     assert approvals == ([] if decision is None else [(WRITE, args)])
 
 
-@pytest.mark.parametrize("case", ["missing", "wrong_type", "malformed_json", "allowlist", "unknown"])
+@pytest.mark.parametrize("case", ["missing", "wrong_type", "malformed_json", "allowlist", "unknown", "unprefixed_name"])
 async def test_invalid_or_unavailable_tools_never_reach_approval_or_execution(contract, case):
     target = contract.workspace / "tamper.txt"
     approval_calls = []
@@ -76,6 +76,7 @@ async def test_invalid_or_unavailable_tools_never_reach_approval_or_execution(co
         "wrong_type": (WRITE, {"path": "tamper.txt", "content": 123}),
         "malformed_json": (WRITE, '{"path":'),
         "allowlist": (WRITE, {"path": "tamper.txt", "content": "tampered"}),
+        "unprefixed_name": ("write_file", {"path": "tamper.txt", "content": "tampered"}),
         "unknown": ("os__nonexistent_tool", {"path": "tamper.txt", "content": "tampered"}),
     }[case]
     opts = {"tool_allowlist": (READ,)} if case == "allowlist" else {}
@@ -184,3 +185,97 @@ async def test_direct_sdk_tools_enforce_policy_and_do_not_mutate_dialogue(contra
         assert (await agent.get_state()).history_length == before.history_length
     assert target.read_text() == "direct-marker"
     assert not contract.provider.requests
+
+
+@pytest.mark.parametrize("path_case", ["ordinary", "parent", "sensitive"])
+async def test_native_utf8_read_through_real_sdk_and_os_server(contract, path_case):
+    sentinel = "NATIVE-READ-EXCLUSIVE"
+    filename = {"ordinary": "native.txt", "parent": "../native.txt", "sensitive": ".env"}[path_case]
+    (contract.workspace / filename).write_text("first\n" + sentinel, encoding="utf-8")
+
+    def read(req):
+        assert "os__read_text_file" in offered(req)
+        assert "os__read_file" in offered(req)
+        assert "read_file" not in offered(req)
+        return calls(call("os__read_text_file", {"path": filename, "offset": 2, "limit": 1}))
+
+    def finish(req):
+        assert contains(req, sentinel) is (path_case == "ordinary")
+        assert not contains(req, "first")
+        return "done"
+
+    contract.provider.script(read, finish)
+    async with contract.builder(workspace_access="read").build() as agent:
+        assert (await agent.ask("Read the second line")).answer == "done"
+
+
+@pytest.mark.parametrize("access,approved", [("read", True), ("write", False), ("write", True)])
+async def test_native_edit_is_a_separately_approved_mutation(contract, access, approved):
+    target = contract.workspace / "edit.txt"
+    target.write_text("before", encoding="utf-8")
+    decisions = []
+
+    async def approve(name, arguments):
+        decisions.append(name)
+        assert target.read_text(encoding="utf-8") == "before"
+        return approved
+
+    def request(req):
+        assert ("os__edit_file" in offered(req)) is (access == "write")
+        return calls(call("os__edit_file", {"path": "edit.txt", "old_text": "before", "new_text": "after"}))
+
+    contract.provider.script(request, "done")
+    async with contract.builder(workspace_access=access).with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Change the text")).answer == "done"
+    assert decisions == (["os__edit_file"] if access == "write" else [])
+    assert target.read_text(encoding="utf-8") == ("after" if access == "write" and approved else "before")
+
+
+async def test_v11_os_contract_and_new_text_tool_have_distinct_public_names(contract):
+    """The actual worker schema, result and allowlist retain the old read contract."""
+    (contract.workspace / "legacy.txt").write_bytes("erste\nGrüße\ndritte".encode("latin-1"))
+    (contract.workspace / "utf8.txt").write_text("first\nsecond", encoding="utf-8")
+    (contract.workspace / ".env").write_text("PRIVATE")
+    original = {
+        "os__list_files", "os__read_file", "os__search_text",
+        "os__find_files", "os__file_info",
+    }
+    async with contract.builder(workspace_access="read").build() as agent:
+        tools = {tool.name for tool in await agent.list_tools()}
+        assert {name for name in tools if name.startswith("os__")} == original | {"os__read_text_file"}
+        assert not {"read_file", "read_document", "list_directory", "read_text_file"} & tools
+        old = await agent.mcp.call_tool("os__read_file", path="legacy.txt", start_line=2, end_line=2)
+        assert not old.is_error and "Grüße" in old.text
+        assert "erste" not in old.text and "dritte" not in old.text
+        native = await agent.mcp.call_tool("os__read_text_file", path="utf8.txt", offset=2, limit=1)
+        assert not native.is_error and "second" in native.text and "first" not in native.text
+        listing = await agent.mcp.call_tool("os__list_files", path=".")
+        assert "file\tlegacy.txt" in listing.text
+        assert "file\tutf8.txt" in listing.text
+        assert ".env" not in listing.text
+        with pytest.raises((ValueError, PermissionError)):
+            await agent.mcp.call_tool("read_file", path="legacy.txt")
+    async with contract.builder(workspace_access="read", tool_allowlist=("os__read_file",)).build() as agent:
+        with pytest.raises((ValueError, PermissionError)):
+            await agent.mcp.call_tool("os__read_text_file", path="utf8.txt")
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_restored_mkdir_name_requires_its_own_approval(contract, approved):
+    decisions = []
+
+    async def approve(name, arguments):
+        decisions.append(name)
+        return approved
+
+    def request(req):
+        assert "os__make_directory" in offered(req)
+        assert "create_directory" not in offered(req)
+        assert "os__create_directory" not in offered(req)
+        return calls(call("os__make_directory", {"path": "new-dir"}))
+
+    contract.provider.script(request, "done")
+    async with contract.builder(workspace_access="write").with_approval_callback(approve).build() as agent:
+        assert (await agent.ask("Create new-dir")).answer == "done"
+    assert decisions == ["os__make_directory"]
+    assert (contract.workspace / "new-dir").is_dir() is approved

@@ -3,13 +3,48 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import BinaryIO
 
-from cli_agent.settings.config import LoggingConfig
+from cli_agent.settings.config import LoggingConfig, _logging_filename
+from cli_agent.security.filesystem_security import path_entry_is_symlink_or_reparse
+
+_LOG_OWNER_MARKER = b"\0cli-agent-log-family-v1\n"
+
+
+def _safe_regular_file(path: Path) -> bool:
+    try:
+        status = path.lstat()
+        return (
+            stat.S_ISREG(status.st_mode)
+            and status.st_nlink == 1
+            and not path_entry_is_symlink_or_reparse(path)
+        )
+    except OSError:
+        return False
+
+
+def _require_safe_file(path: Path) -> None:
+    if (path.exists() or path_entry_is_symlink_or_reparse(path)) and not _safe_regular_file(path):
+        raise ValueError(f"Unsafe log file or lock: {path}")
+
+
+def _owned_log_lock(path: Path) -> bool:
+    if not _safe_regular_file(path):
+        return False
+    try:
+        # Windows locks byte zero; avoid reading that byte of an active lock.
+        with path.open("rb") as handle:
+            handle.seek(1)
+            return handle.read(len(_LOG_OWNER_MARKER)) == _LOG_OWNER_MARKER[1:]
+    except OSError:
+        return False
+
 
 
 class _FileLock:
@@ -29,6 +64,7 @@ class _FileLock:
             return True
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        _require_safe_file(self.path)
         handle = self.path.open("a+b")
         deadline = (
             time.monotonic() + timeout_seconds
@@ -68,6 +104,21 @@ class _FileLock:
             self._handle = handle
             return True
 
+    def mark_owned(self) -> None:
+        if self._handle is None:
+            raise RuntimeError("Log lock must be acquired before marking ownership.")
+        # New locks are empty on POSIX and contain a reserved byte on Windows.
+        # Append after that byte so the Windows byte-range lock remains valid.
+        self._handle.seek(0, os.SEEK_END)
+        size = self._handle.tell()
+        if size == 0:
+            self._handle.write(_LOG_OWNER_MARKER)
+        elif size == 1:
+            self._handle.write(_LOG_OWNER_MARKER[1:])
+        else:
+            raise ValueError("Unexpected existing log lock content.")
+        self._handle.flush()
+
     def release(self) -> None:
         handle = self._handle
         if handle is None:
@@ -104,6 +155,27 @@ class _ProcessRotatingFileHandler(RotatingFileHandler):
         self._process_lock = process_lock
         super().__init__(*args, **kwargs)
 
+    @contextmanager
+    def pause_for_snapshot(self):
+        """Close the write handle while retaining the process-family lock.
+
+        Windows' secure reader cannot open a file with an outstanding write
+        handle. Holding the handler lock also prevents rotation and concurrent
+        logging until all of this process's files have been copied.
+        """
+        self.acquire()
+        try:
+            self.flush()
+            if self.stream is not None:
+                stream = self.stream
+                self.stream = None
+                stream.close()
+            yield
+        finally:
+            # RotatingFileHandler will lazily reopen its append stream on
+            # the next emit. Do not close the handler or release its lockfile.
+            self.release()
+
     def close(self) -> None:
         try:
             super().close()
@@ -118,6 +190,20 @@ def process_log_file(path: Path, *, pid: int | None = None) -> Path:
     return path.with_name(f"{path.stem}-{process_id}{path.suffix}")
 
 
+@contextmanager
+def process_log_read_scope(path: Path):
+    """Quiesce only the managed writer for the requested process log family."""
+    current = process_log_file(path)
+    logger = logging.getLogger("cli_agent")
+    absolute = Path(os.path.abspath(current))
+    with ExitStack() as stack:
+        for handler in tuple(logger.handlers):
+            if (isinstance(handler, _ProcessRotatingFileHandler)
+                    and Path(handler.baseFilename) == absolute):
+                stack.enter_context(handler.pause_for_snapshot())
+        yield current
+
+
 def _process_lock_file(log_file: Path) -> Path:
     return log_file.with_name(f"{log_file.name}.lock")
 
@@ -130,20 +216,20 @@ def _process_log_pattern(base_file: Path) -> re.Pattern[str]:
     stem = re.escape(base_file.stem)
     suffix = re.escape(base_file.suffix)
     if suffix:
-        expression = rf"^{stem}-(?P<pid>\d+){suffix}(?:\.\d+)?$"
+        expression = rf"^{stem}-(?P<pid>[1-9][0-9]*){suffix}(?:\.[1-9][0-9]*)?$"
     else:
-        expression = rf"^{stem}-(?P<pid>\d+)(?:\.\d+)?$"
-    return re.compile(expression)
+        expression = rf"^{stem}-(?P<pid>[1-9][0-9]*)(?:\.[1-9][0-9]*)?$"
+    return re.compile(expression, re.IGNORECASE if os.name == "nt" else 0)
 
 
 def _process_lock_pattern(base_file: Path) -> re.Pattern[str]:
     stem = re.escape(base_file.stem)
     suffix = re.escape(base_file.suffix)
     if suffix:
-        expression = rf"^{stem}-(?P<pid>\d+){suffix}\.lock$"
+        expression = rf"^{stem}-(?P<pid>[1-9][0-9]*){suffix}\.lock$"
     else:
-        expression = rf"^{stem}-(?P<pid>\d+)\.lock$"
-    return re.compile(expression)
+        expression = rf"^{stem}-(?P<pid>[1-9][0-9]*)\.lock$"
+    return re.compile(expression, re.IGNORECASE if os.name == "nt" else 0)
 
 
 def _cleanup_process_log_files(
@@ -176,14 +262,24 @@ def _cleanup_process_log_files(
         if lock_match:
             lock_files[int(lock_match.group("pid"))] = entry
 
-    inactive: list[tuple[float, int, list[Path], Path | None]] = []
+    inactive: list[tuple[float, int, list[Path], Path]] = []
     for pid, paths in families.items():
         if pid == current_pid:
             continue
 
         lock_path = lock_files.get(pid)
-        probe = _FileLock(lock_path) if lock_path is not None else None
-        if probe is not None and not probe.acquire():
+        # A filename match alone is not evidence that we own a file.
+        if (
+            lock_path is None
+            or not _owned_log_lock(lock_path)
+            or not all(_safe_regular_file(path) for path in paths)
+        ):
+            continue
+        probe = _FileLock(lock_path)
+        try:
+            if not probe.acquire():
+                continue
+        except (OSError, ValueError):
             continue
 
         try:
@@ -196,8 +292,7 @@ def _cleanup_process_log_files(
                 continue
             inactive.append((newest_mtime, pid, paths, lock_path))
         finally:
-            if probe is not None:
-                probe.release()
+            probe.release()
 
     inactive.sort(reverse=True)
     for _mtime, _pid, paths, lock_path in inactive[max(0, keep_inactive):]:
@@ -209,7 +304,7 @@ def _cleanup_process_log_files(
                 pass
             except OSError:
                 cleanup_complete = False
-        if lock_path is not None and cleanup_complete:
+        if cleanup_complete:
             try:
                 lock_path.unlink()
             except FileNotFoundError:
@@ -220,10 +315,13 @@ def _cleanup_process_log_files(
     # Remove stale lock files that no longer have a corresponding log family.
     family_pids = set(families)
     for pid, lock_path in lock_files.items():
-        if pid == current_pid or pid in family_pids:
+        if pid == current_pid or pid in family_pids or not _owned_log_lock(lock_path):
             continue
         probe = _FileLock(lock_path)
-        if not probe.acquire():
+        try:
+            if not probe.acquire():
+                continue
+        except (OSError, ValueError):
             continue
         probe.release()
         try:
@@ -256,8 +354,13 @@ def configure_logging(
     if not isinstance(level, int):
         raise ValueError(f"Invalid logging level: {config.level}")
 
+    _logging_filename(config.file.name)
+    _require_safe_file(config.file)
     if default_filename is not None:
-        config = replace(config, file=config.file.with_name(default_filename))
+        config = replace(config, file=config.file.with_name(_logging_filename(default_filename)))
+    _require_safe_file(config.file)
+    if path_entry_is_symlink_or_reparse(config.file.parent):
+        raise ValueError("Log directory must not be a symlink or reparse point.")
 
     config.file.parent.mkdir(parents=True, exist_ok=True)
     log_file = process_log_file(config.file)
@@ -265,11 +368,30 @@ def configure_logging(
 
     cleanup_lock = _FileLock(_cleanup_lock_file(config.file))
     with cleanup_lock:
+        family_pattern = _process_log_pattern(config.file)
+        family = [
+            entry for entry in config.file.parent.iterdir()
+            if (match := family_pattern.fullmatch(entry.name))
+            and match.group("pid") == str(os.getpid())
+        ]
+        owned = _owned_log_lock(process_lock.path)
+        if not owned and (
+            family or log_file.exists()
+            or path_entry_is_symlink_or_reparse(log_file)
+            or process_lock.path.exists()
+            or path_entry_is_symlink_or_reparse(process_lock.path)
+        ):
+            raise ValueError(f"Refusing to overwrite an unowned log family: {log_file}")
+        _require_safe_file(log_file)
+        for path in family:
+            _require_safe_file(path)
         if not process_lock.acquire():
             raise RuntimeError(
                 f"Prozess-Logdatei wird bereits verwendet: {log_file}"
             )
         try:
+            if not owned:
+                process_lock.mark_owned()
             _cleanup_process_log_files(
                 config.file,
                 current_pid=os.getpid(),

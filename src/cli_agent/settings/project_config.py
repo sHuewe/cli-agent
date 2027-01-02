@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cli_agent.security.filesystem_security import (
     path_entry_is_symlink_or_reparse,
-    regular_file_has_multiple_links,
+    read_bounded_regular_file,
 )
 
 PROJECT_DIR = ".cli-agent"
@@ -31,7 +31,7 @@ def _project_directory(workspace: Path) -> Path:
     return folder
 
 
-def _read_private_file(path: Path, *, limit: int) -> bytes:
+def _read_private_file(root: Path, path: Path, *, limit: int) -> bytes:
     if path_entry_is_symlink_or_reparse(path):
         raise ValueError(f"Project file must not be a symlink or junction: {path.name}")
     try:
@@ -40,14 +40,14 @@ def _read_private_file(path: Path, *, limit: int) -> bytes:
         raise FileNotFoundError(f"Project file not found: {path}") from exc
     if not stat.S_ISREG(details.st_mode):
         raise ValueError(f"Project file must be a regular file: {path.name}")
-    if regular_file_has_multiple_links(path):
+    if details.st_nlink != 1:
         raise ValueError(f"Project file must not have multiple hardlinks: {path.name}")
     if details.st_size > limit:
         raise ValueError(f"Project file exceeds the {limit}-byte limit: {path.name}")
-    data = path.read_bytes()
-    if len(data) > limit:
-        raise ValueError(f"Project file exceeds the {limit}-byte limit: {path.name}")
-    return data
+    return read_bounded_regular_file(
+        root, path.relative_to(root).as_posix(), max_bytes=limit,
+        expected_identity=(details.st_dev, details.st_ino),
+    )
 
 
 def read_project_overrides(workspace: Path) -> dict:
@@ -57,7 +57,7 @@ def read_project_overrides(workspace: Path) -> dict:
     if not path.exists() and not path.is_symlink():
         return {}
     try:
-        values = tomllib.loads(_read_private_file(path, limit=MAX_PRIVATE_CONFIG_BYTES).decode("utf-8"))
+        values = tomllib.loads(_read_private_file(folder.parent, path, limit=MAX_PRIVATE_CONFIG_BYTES).decode("utf-8"))
     except UnicodeError as exc:
         raise ValueError("Project configuration must be UTF-8.") from exc
     if not isinstance(values, dict):
@@ -105,7 +105,7 @@ def read_project_system_prompt(workspace: Path, filename: str | None) -> str | N
     ):
         raise ValueError("agent.system_prompt must be a filename directly inside .cli-agent.")
     folder = _project_directory(workspace)
-    data = _read_private_file(folder / filename, limit=MAX_SYSTEM_PROMPT_BYTES)
+    data = _read_private_file(folder.parent, folder / filename, limit=MAX_SYSTEM_PROMPT_BYTES)
     try:
         content = data.decode("utf-8-sig")
     except UnicodeError as exc:
@@ -113,6 +113,34 @@ def read_project_system_prompt(workspace: Path, filename: str | None) -> str | N
     if not content.strip():
         raise ValueError("The system prompt must not be empty.")
     return content
+
+
+def agent_role_options(workspace: Path, agent_config) -> dict:
+    """Resolve phase output settings and optional private role prompts."""
+    from cli_agent.settings.config import AgentRoleConfig, SubRunRoleConfig
+
+    main = getattr(agent_config, "main", AgentRoleConfig())
+    sub = getattr(agent_config, "sub_run", SubRunRoleConfig())
+    options = {}
+    if main.system_prompt is not None:
+        options["main_system_prompt"] = read_project_system_prompt(workspace, main.system_prompt)
+    if sub.system_prompt is not None:
+        options["sub_run_system_prompt"] = read_project_system_prompt(workspace, sub.system_prompt)
+    if main.exclude_mcp:
+        options["main_exclude_mcp"] = main.exclude_mcp
+    if sub.exclude_mcp:
+        options["sub_run_exclude_mcp"] = sub.exclude_mcp
+    for role, config in (("main", main), ("sub_run", sub)):
+        if config.tool_deferring:
+            options[f"{role}_tool_deferring"] = True
+            options[f"{role}_always_visible_tools"] = config.always_visible_tools
+    if sub.tool_description is not None:
+        options["sub_run_tool_description"] = sub.tool_description
+    for phase in ("planning", "knowledge", "sub_run"):
+        mode = getattr(getattr(agent_config, phase, None), "output_mode", "tool")
+        if mode != "tool":
+            options[f"{phase}_output_mode"] = mode
+    return options
 
 
 _UI_TEMPLATE_RE = __import__("re").compile(r"ui/[a-zA-Z0-9_-]+\.html\Z")
@@ -133,7 +161,7 @@ def read_project_ui_template(workspace: Path, filename: str | None) -> str | Non
     ui_dir = _project_directory(workspace) / "ui"
     if path_entry_is_symlink_or_reparse(ui_dir) or not ui_dir.is_dir():
         raise ValueError(".cli-agent/ui must be a real directory.")
-    data = _read_private_file(ui_dir / filename.removeprefix("ui/"), limit=MAX_UI_TEMPLATE_BYTES)
+    data = _read_private_file(ui_dir.parent.parent, ui_dir / filename.removeprefix("ui/"), limit=MAX_UI_TEMPLATE_BYTES)
     try:
         content = data.decode("utf-8-sig")
     except UnicodeError as exc:
@@ -168,7 +196,7 @@ def read_project_ui_stylesheets(workspace: Path, filenames: tuple[str, ...]) -> 
     for filename in filenames:
         validate_project_ui_stylesheet_name(filename)
         name = filename.removeprefix("ui/")
-        data = _read_private_file(folder / name, limit=MAX_UI_STYLESHEET_BYTES)
+        data = _read_private_file(folder.parent.parent, folder / name, limit=MAX_UI_STYLESHEET_BYTES)
         total_bytes += len(data)
         if total_bytes > MAX_UI_STYLESHEETS_TOTAL_BYTES:
             raise ValueError("Project UI stylesheets exceed the total size limit.")
@@ -201,7 +229,7 @@ def read_project_ui_icon(workspace: Path, filename: str | None) -> tuple[str, by
     if path_entry_is_symlink_or_reparse(folder) or not folder.is_dir():
         raise ValueError(".cli-agent/ui must be a real directory.")
     name = filename.removeprefix("ui/")
-    data = _read_private_file(folder / name, limit=MAX_UI_ICON_BYTES)
+    data = _read_private_file(folder.parent.parent, folder / name, limit=MAX_UI_ICON_BYTES)
     lower = name.rsplit(".", 1)[-1]
     if lower == "png":
         valid = (

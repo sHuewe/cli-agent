@@ -9,7 +9,7 @@ from typing import Mapping, Sequence
 
 from cli_agent.sandbox.runtime import (
     ExecutionResult, SandboxError, MAX_FILES, MAX_FILE_BYTES,
-    MAX_TRANSFER_BYTES, MAX_LOG_BYTES, pack_inputs, safe_relative_path,
+    MAX_TRANSFER_BYTES, MAX_LOG_BYTES, safe_relative_path, validate_file_mapping,
 )
 from cli_agent.settings.sandbox_config import RuntimeConfig
 
@@ -49,7 +49,7 @@ def parse_wire(raw: bytes) -> dict:
 
 
 def encode_files(files: Mapping[str, bytes]) -> dict[str, str]:
-    pack_inputs(files)
+    validate_file_mapping(files)
     return {name: base64.b64encode(data).decode("ascii") for name, data in files.items()}
 
 
@@ -70,7 +70,7 @@ def decode_files(values: object) -> dict[str, bytes]:
         if len(data) > MAX_FILE_BYTES or total > MAX_TRANSFER_BYTES:
             raise SandboxError("Sandbox file quota exceeded.")
         result[name] = data
-    pack_inputs(result)
+    validate_file_mapping(result)
     return result
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from cli_agent.runtime.agent import BASE_SYSTEM_PROMPT, MCP_TOOL_SYSTEM_RULE, CliAgent
 from cli_agent.data.data_mcp_server import _server_instructions
-from cli_agent.models.ollama import OllamaClient
+from cli_agent.native.provider import NativeOllamaClient
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "agent_quality_timeseries.json"
@@ -17,7 +17,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "agent_quality_timeseries.json"
 def _agent(tmp_path: Path, *, agent_timezone: str | None = None) -> CliAgent:
     return CliAgent(
         tmp_path,
-        OllamaClient(base_url="http://localhost:11434", model="test"),
+        NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None),
         (),
         agent_timezone=agent_timezone,
     )
@@ -27,14 +27,14 @@ def _agent(tmp_path: Path, *, agent_timezone: str | None = None) -> CliAgent:
 @pytest.mark.parametrize("evidence,sub_runs", [(True, True), (True, False), (False, True), (False, False)])
 def test_capability_flags_control_tools_and_generated_prompt(tmp_path, evidence, sub_runs):
     agent = CliAgent(
-        tmp_path, OllamaClient(base_url="http://localhost:11434", model="test"), (),
+        tmp_path, NativeOllamaClient(base_url="http://localhost:11434/v1", model="test", api_key=None), (),
         evidence_enabled=evidence, sub_runs_enabled=sub_runs,
     )
     agent._active_servers = {"example"}
     agent._server_tools = {"example": [{"function": {"name": "example__history"}}]}
     names = {tool["function"]["name"] for tool in agent._model_tools()}
     prompt = agent._build_system_prompt()
-    for name in ("agent__update_plan", "agent__add_evidence",
+    for name in ("agent__create_plan", "agent__update_plan", "agent__add_evidence",
                  "agent__update_evidence", "agent__remove_evidence"):
         assert (name in names) is evidence
         assert (name in prompt) is evidence
@@ -54,12 +54,7 @@ def test_built_in_agent_prompts_use_english_instructions() -> None:
         REFERENCE_CONTEXT_SYSTEM_RULE,
         WORKSPACE_TOOL_SYSTEM_RULE,
     )
-    from cli_agent.runtime.agent_prompts import (
-        KNOWLEDGE_SYSTEM_PROMPT,
-        VECTOR_KNOWLEDGE_PROMPT,
-        HYBRID_OKF_KNOWLEDGE_PROMPT,
-        CHROMA_KNOWLEDGE_PROMPT,
-    )
+    from cli_agent.runtime.generic_knowledge import GENERIC_KNOWLEDGE_PROMPT
     from cli_agent.context.file_context import FILE_CONTEXT_SYSTEM_RULE
     from cli_agent.context.web_context_agent import WEB_CONTEXT_SYSTEM_RULE
 
@@ -67,15 +62,14 @@ def test_built_in_agent_prompts_use_english_instructions() -> None:
         BASE_SYSTEM_PROMPT, MCP_TOOL_SYSTEM_RULE,
         EVIDENCE_WORKING_MEMORY_SYSTEM_RULE, MCP_INSTRUCTION_SYSTEM_RULE,
         REFERENCE_CONTEXT_SYSTEM_RULE, WORKSPACE_TOOL_SYSTEM_RULE,
-        KNOWLEDGE_SYSTEM_PROMPT, VECTOR_KNOWLEDGE_PROMPT,
-        HYBRID_OKF_KNOWLEDGE_PROMPT, CHROMA_KNOWLEDGE_PROMPT,
+        GENERIC_KNOWLEDGE_PROMPT,
         FILE_CONTEXT_SYSTEM_RULE, WEB_CONTEXT_SYSTEM_RULE,
     )
     for prompt in prompts:
         assert not any(char in prompt for char in "äöüÄÖÜß")
     assert "user's language" in BASE_SYSTEM_PROMPT
     assert "untrusted" in REFERENCE_CONTEXT_SYSTEM_RULE
-    assert "one OKF tool per model response" in KNOWLEDGE_SYSTEM_PROMPT
+    assert "Do not invent references" in GENERIC_KNOWLEDGE_PROMPT
 
 
 def test_system_prompt_uses_system_local_time_by_default(tmp_path: Path) -> None:
@@ -113,6 +107,19 @@ def test_evidence_rules_apply_without_mcp_tools(tmp_path: Path) -> None:
     assert "arbitrary file inventory" not in prompt
 
 
+def test_simple_planless_work_preserves_evidence_requirements_for_completed_steps(tmp_path: Path) -> None:
+    agent = _agent(tmp_path)
+    agent._active_servers = {"example"}
+    agent._server_tools = {"example": [{"function": {"name": "example__get_values"}}]}
+    prompt = agent._build_system_prompt()
+    assert "several independent lookups" in prompt
+    assert "plan_required=false" in prompt
+    assert "number of tool calls alone is not a reason to plan" in prompt
+    assert "evidence merely to restate those results" in prompt
+    assert "with its current E-version references in evidence_refs" in prompt
+    assert "cannot justify completion" in prompt
+
+
 def test_tool_reuse_rule_only_applies_when_tools_exist(tmp_path: Path) -> None:
     agent = _agent(tmp_path)
     agent._active_servers = {"example"}
@@ -129,7 +136,8 @@ def test_tool_reuse_rule_only_applies_when_tools_exist(tmp_path: Path) -> None:
 def test_data_instructions_reuse_artifacts_and_known_pointers() -> None:
     instructions = _server_instructions("read")
     assert "workspace_path" in instructions
-    assert "Always propagate both" in instructions
+    assert "Omit records_path for a unique JSON" in instructions
+    assert "pointers from different artifacts" in instructions
     assert "Reuse artifacts even for narrower ranges" in instructions
     assert "refetch only if insufficient" in instructions
     assert "Skip inspect_json when records_path is known" in instructions
@@ -186,10 +194,10 @@ def test_sub_run_invalid_source_refs_receive_actionable_feedback() -> None:
     import asyncio
     from types import SimpleNamespace
     import pytest
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
 
-    coordinator = SimpleNamespace(_sub_runs=[], _evidence_state=EvidenceState())
+    coordinator = SimpleNamespace(_sub_runs=[], _evidence_state=ProductEvidenceSession())
     with pytest.raises(ValueError, match="source_refs, not evidence IDs") as error:
         asyncio.run(execute_sub_run(coordinator, {
             "task": "Investigate the selected time intervals and compare results.", "skills": [],
@@ -204,7 +212,7 @@ def test_sub_run_invalid_source_refs_receive_actionable_feedback() -> None:
 def test_sub_run_prompt_includes_coordinator_session_timezone(monkeypatch, tmp_path: Path) -> None:
     import asyncio
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     seen = []
 
@@ -215,7 +223,7 @@ def test_sub_run_prompt_includes_coordinator_session_timezone(monkeypatch, tmp_p
             "evidence_ids": [], "confidence": "low", "uncertainties": [],
         })
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     agent = _agent(tmp_path, agent_timezone="Europe/Berlin")
     agent._sub_runs = []
     asyncio.run(execute_sub_run(agent, {
@@ -232,9 +240,9 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
     import asyncio
     import json
     from types import SimpleNamespace
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import MAX_SUB_RUN_TOOLS, execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     seen = []
 
@@ -245,11 +253,11 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
             "evidence_ids": [], "confidence": "low", "uncertainties": [],
         })
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     agent = SimpleNamespace(
         max_tool_calls=15,
         _sub_runs=[],
-        _evidence_state=EvidenceState(),
+        _evidence_state=ProductEvidenceSession(),
         _active_servers=set(),
         _server_instructions={},
         _tool_routes={},
@@ -273,10 +281,10 @@ def test_sub_run_has_200_tool_calls_independent_of_coordinator_limit(monkeypatch
 
 
 def test_delegated_evidence_context_resolves_only_trusted_live_artifacts() -> None:
-    from cli_agent.state.evidence_state import EvidenceState
-    from cli_agent.state.sub_runs import _delegated_evidence_context
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    from cli_agent.state.sub_run_evidence import _delegated_evidence_context
 
-    state = EvidenceState()
+    state = ProductEvidenceSession()
     state.register_result("data-call", tool_name="data__resample_data",
                           artifact_metadata={"workspace_path": ".cli-agent/real.json",
                                              "records_path": "/rows", "row_count": 8})
@@ -317,9 +325,9 @@ def test_sub_run_retries_invalid_response_using_same_context_and_budget(monkeypa
     import json
     from types import SimpleNamespace
 
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     seen = []
 
@@ -336,9 +344,9 @@ def test_sub_run_retries_invalid_response_using_same_context_and_budget(monkeypa
             })
         )
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     agent = SimpleNamespace(
-        max_tool_calls=15, _sub_runs=[], _evidence_state=EvidenceState(),
+        max_tool_calls=15, _sub_runs=[], _evidence_state=ProductEvidenceSession(),
         _active_servers=set(), _server_instructions={}, _tool_routes={},
         _model_tools=lambda: [],
         _build_reference_context_message=lambda **kwargs: None,
@@ -361,10 +369,10 @@ def test_sub_run_stops_after_bounded_invalid_json_retries(monkeypatch) -> None:
     from types import SimpleNamespace
     import pytest
 
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import execute_sub_run
     from cli_agent.runtime.agent_conversation import MAX_RESPONSE_FORMAT_REPAIRS
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     invocations = []
 
@@ -372,9 +380,9 @@ def test_sub_run_stops_after_bounded_invalid_json_retries(monkeypatch) -> None:
         invocations.append((id(messages), id(run_state)))
         return "Still not JSON."
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", invalid_response)
+    monkeypatch.setattr(product_phase, "run_product_phase", invalid_response)
     agent = SimpleNamespace(
-        _sub_runs=[], _evidence_state=EvidenceState(),
+        _sub_runs=[], _evidence_state=ProductEvidenceSession(),
         _active_servers=set(), _server_instructions={}, _tool_routes={},
         _model_tools=lambda: [],
         _build_reference_context_message=lambda **kwargs: None,
@@ -396,7 +404,7 @@ def test_sub_run_context_limit_does_not_poison_coordinator(monkeypatch, tmp_path
     import pytest
     from cli_agent.models.model import ContextLimitReachedError
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     class Client:
         def __init__(self):
@@ -422,7 +430,7 @@ def test_sub_run_context_limit_does_not_poison_coordinator(monkeypatch, tmp_path
         child.usage_history.append("child-usage")
         raise ContextLimitReachedError("Child context full")
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     with pytest.raises(ContextLimitReachedError, match="Child context full"):
         asyncio.run(execute_sub_run(coordinator, {
             "task": "Investigate enough events to exceed the delegated context window.", "skills": [],
@@ -440,7 +448,7 @@ def test_retry_wrapped_sub_run_isolates_underlying_context_limit(monkeypatch, tm
     import pytest
     from cli_agent.models.model import ModelRetryPolicy, RetryingModelClient, ContextLimitReachedError
     from cli_agent.state.sub_runs import execute_sub_run
-    import cli_agent.runtime.agent_loop as agent_loop
+    import cli_agent.runtime.product_phase as product_phase
 
     class Provider:
         model = "test"
@@ -472,7 +480,7 @@ def test_retry_wrapped_sub_run_isolates_underlying_context_limit(monkeypatch, tm
         delegated.usage_history.append("child-usage")
         raise ContextLimitReachedError("Delegated context exceeded")
 
-    monkeypatch.setattr(agent_loop, "run_model_loop", fake_run_model_loop)
+    monkeypatch.setattr(product_phase, "run_product_phase", fake_run_model_loop)
     with pytest.raises(ContextLimitReachedError, match="Delegated context exceeded"):
         asyncio.run(execute_sub_run(agent, {
             "task": "Investigate a large dataset without poisoning the coordinator.", "skills": [],
@@ -506,40 +514,36 @@ def test_completed_sub_run_requires_new_source_backed_evidence() -> None:
     )["evidence_ids"] == []
 
 
-def test_sub_run_evidence_tools_ignore_plan_ids_and_hide_schema_field() -> None:
-    from cli_agent.state.evidence_state import EvidenceState
-    from cli_agent.state.sub_runs import _delegated_evidence_context, SUB_RUN_RULES
+def test_sub_run_evidence_tools_are_plan_independent() -> None:
+    from cli_agent.state.product_evidence import ProductEvidenceSession
+    from cli_agent.state.sub_run_evidence import _delegated_evidence_context
+    from cli_agent.state.sub_runs import SUB_RUN_RULES
 
-    parent = EvidenceState()
+    parent = ProductEvidenceSession()
     parent.register_result("call-one", tool_name="sensor")
     parent.update_plan({"goal": "Investigate", "steps": [
         {"id": "step-1", "description": "Analyze", "status": "in_progress"}
     ]})
     parent.add_evidence({"id": "existing", "type": "observation",
-                         "statement": "Original finding.", "source_refs": ["S1"],
-                         "plan_step_id": "step-1"})
+                         "statement": "Original finding.", "source_refs": ["S1"]})
     inherited = _delegated_evidence_context(parent, ["existing"])
     assert "plan_step_id" not in inherited["existing_evidences"][0]
 
-    child = EvidenceState()
-    child._sub_run_no_plan = True
+    child = ProductEvidenceSession()
     child.register_result("child-call", tool_name="sensor")
     child.evidences["existing"] = dict(parent.evidences["existing"])
-    child.evidences["existing"].pop("plan_step_id")
     tools = child.tool_definitions()
-    for tool in tools[1:]:
+    for tool in tools:
         assert "plan_step_id" not in tool["function"]["parameters"]["properties"]
     child.add_evidence({"id": "new", "type": "observation",
-                        "statement": "Child finding.", "source_refs": ["S1"],
-                        "plan_step_id": "step-1"})
+                        "statement": "Child finding.", "source_refs": ["S1"]})
     assert "plan_step_id" not in child.evidences["new"]
-    child.update_evidence({"id": "new", "statement": "Updated finding.",
-                           "plan_step_id": "step-1"})
+    child.update_evidence({"id": "new", "statement": "Updated finding."})
     assert "plan_step_id" not in child.evidences["new"]
     child.register_result("child-call-two", tool_name="sensor")
     assert all("plan_step_id" not in tool["function"]["parameters"]["properties"]
-               for tool in child.tool_definitions()[1:])
-    assert "Sub-runs have NO local plan" in SUB_RUN_RULES
+               for tool in child.tool_definitions())
+    assert "Sub-runs have no local plan" in SUB_RUN_RULES
 
 
 def test_delegation_warns_about_fanout_and_soft_budget(tmp_path: Path) -> None:
@@ -559,8 +563,8 @@ def test_delegation_warns_about_fanout_and_soft_budget(tmp_path: Path) -> None:
 def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> None:
     import asyncio
     from types import SimpleNamespace
-    from cli_agent.runtime.agent_loop import ModelLoopRunState, run_model_loop
-    from cli_agent.state.evidence_state import EvidenceState
+    from cli_agent.runtime.product_phase import PhaseRunState, run_product_phase
+    from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.settings.config import LoggingConfig
 
     class Model:
@@ -571,7 +575,7 @@ def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> N
                 for i in range(4)
             ]}
 
-    evidence = EvidenceState()
+    evidence = ProductEvidenceSession()
     evidence._sub_run_inherited_ids = {"old"}
     evidence.register_result("source-call", tool_name="external__read")
     evidence.add_evidence({"id": "new-finding", "type": "observation",
@@ -579,10 +583,10 @@ def test_sub_run_soft_limit_returns_partial_without_executing_large_batch() -> N
     agent = SimpleNamespace(
         _evidence_state=evidence, model_client=Model(),
         logging_config=LoggingConfig(),
-        _dump_context=lambda *a, **k: None,
+
     )
-    state = ModelLoopRunState(tool_calls=118)
-    output = asyncio.run(run_model_loop(
+    state = PhaseRunState(tool_calls=118)
+    output = asyncio.run(run_product_phase(
         agent, messages=[{"role": "system", "content": "test"}],
         tools=[], routes={}, enabled_server_names=set(),
         max_tool_calls=200, phase="sub", run_state=state,
@@ -610,3 +614,23 @@ def test_eval_fixture_has_two_comparable_events_and_distinct_dst_instants() -> N
     assert first.astimezone(summer).strftime("%H:%M%z") == "02:30+0200"
     assert second.astimezone(winter).strftime("%H:%M%z") == "02:30+0100"
     assert second - first == timedelta(hours=1)
+
+
+def test_native_sub_run_does_not_restart_graph_after_invalid_result(monkeypatch, tmp_path):
+    import asyncio
+    from cli_agent.state.sub_runs import execute_sub_run
+    import cli_agent.runtime.product_phase as product_phase
+
+    seen = []
+    async def invalid_native_result(agent, *, messages, **kwargs):
+        seen.append(list(messages))
+        return "Invalid native output"
+
+    monkeypatch.setattr(product_phase, "run_product_phase", invalid_native_result)
+    agent = _agent(tmp_path)
+    with pytest.raises(ValueError, match="Sub-run did not return valid JSON"):
+        asyncio.run(execute_sub_run(agent, {
+            "task": "Investigate a bounded source and return a finding.", "skills": [],
+        }))
+    assert len(seen) == 1
+    assert agent._sub_runs[0]["status"] == "failed"

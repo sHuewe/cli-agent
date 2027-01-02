@@ -399,6 +399,8 @@ async def test_delegated_skill_sandbox_outcome_becomes_evidence(tmp_path, exit_c
     async with agent:
         result = await execute_sub_run(agent, {"task": "Create a document and verify its execution outcome", "skills": ["pdf"]})
         assert result["evidence_ids"] == ["document-result"]
+        assert agent.sub_run_snapshots()[-1]["tools"] == model.seen[-1][1]
+        assert not agent.working_tools_snapshot()  # standalone sub-run did not overwrite main diagnostics
         assert agent._skills is parent_manager and agent._sandbox_tools is parent_sandbox
         assert agent._evidence_state is parent_state and not hasattr(agent, "_sub_run_artifact_refs")
         assert set(agent._skills.active) == {"pdf", "other"}
@@ -417,6 +419,38 @@ async def test_delegated_skill_sandbox_outcome_becomes_evidence(tmp_path, exit_c
 
 
 @pytest.mark.asyncio
+async def test_sub_run_tool_snapshot_tracks_latest_request_after_soft_limit(tmp_path, monkeypatch):
+    from cli_agent.runtime.skills import READ_SKILL_RESOURCE
+    from cli_agent.state.sub_runs import execute_sub_run
+
+    monkeypatch.setattr("cli_agent.native.conversation_phase.SUB_RUN_SOFT_TOOL_LIMIT", 1)
+    root, _, workspace = fixture_skill(tmp_path)
+
+    class ChildModel(Model):
+        async def chat(self, messages, tools, **kwargs):
+            self.seen.append((messages, tools))
+            # Even during the request the viewer must show the exact current
+            # child catalog, not its initial catalog or the coordinator's.
+            assert agent.sub_run_snapshots()[-1]["tools"] == tools
+            if len(self.seen) == 1:
+                assert READ_SKILL_RESOURCE in tool_names(tools)
+                return tool_call(READ_SKILL_RESOURCE, {"skill": "pdf", "path": "SKILL.md"}, "read-child")
+            assert tool_names(tools) == {"agent__add_evidence"}
+            return {"role": "assistant", "content": json.dumps({
+                "status": "partial", "summary": "Read instructions", "evidence_ids": [],
+                "confidence": "high", "uncertainties": [],
+            })}
+
+    model = ChildModel()
+    agent = CliAgent(workspace, model, (), skills=SkillsConfig(True, (root,)), initial_skills=("pdf",))
+    async with agent:
+        await execute_sub_run(agent, {"task": "Read the installed skill instructions", "skills": ["pdf"]})
+        assert len(model.seen) == 2
+        assert agent.sub_run_snapshots()[-1]["tools"] == model.seen[-1][1]
+        assert READ_SKILL_RESOURCE in tool_names(agent.current_tools_snapshot())
+
+
+@pytest.mark.asyncio
 async def test_sub_run_rejects_unactivated_and_does_not_inherit_skills(tmp_path, monkeypatch):
     from cli_agent.state.sub_runs import execute_sub_run
     root, _, workspace = fixture_skill(tmp_path)
@@ -431,7 +465,7 @@ async def test_sub_run_rejects_unactivated_and_does_not_inherit_skills(tmp_path,
         assert not set(tool_names(kwargs["tools"])) & {EXECUTE_CODE, PDF_SCRIPT, ACTIVATE_SKILL}
         return json.dumps({"status": "blocked", "summary": "No assigned skills",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     with pytest.raises(ValueError, match="skills is required"):
         await execute_sub_run(agent, {"task": "Create a document from provided input"})
     await execute_sub_run(agent, {"task": "Create a document from provided input", "skills": []})
@@ -506,7 +540,7 @@ async def test_sub_run_artifact_scope_accepts_only_selected_evidence_and_new_out
         assert result["artifacts"][0]["artifact"] in child._sub_run_artifact_refs
         return json.dumps({"status": "blocked", "summary": "Scope verified",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     await execute_sub_run(agent, {"task": "Process explicitly delegated input artifact", "skills": ["pdf"], "evidence_ids": ["e-1"]})
     assert not hasattr(agent, "_sub_run_artifact_refs")
     assert store.read_registered(refs["private.txt"]) == b"b"
@@ -727,7 +761,7 @@ async def test_bound_tool_evidence_and_delegated_artifact_scope(tmp_path, monkey
         return json.dumps({"status": "blocked", "summary": "Scope verified",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", child_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", child_loop)
     await execute_sub_run(agent, {"task": "Verify delegated binding and artifact scope", "skills": ["pdf"]})
     assert len(fake.calls) == 1
 
@@ -738,7 +772,7 @@ async def test_bound_tool_evidence_and_delegated_artifact_scope(tmp_path, monkey
         return json.dumps({"status": "blocked", "summary": "Scope verified",
                            "evidence_ids": [], "confidence": "high", "uncertainties": []})
 
-    monkeypatch.setattr("cli_agent.runtime.agent_loop.run_model_loop", no_skill_loop)
+    monkeypatch.setattr("cli_agent.runtime.product_phase.run_product_phase", no_skill_loop)
     await execute_sub_run(agent, {"task": "Verify binding is unavailable without skill delegation", "skills": []})
     assert len(fake.calls) == 1
     await agent.close()
@@ -890,3 +924,99 @@ async def test_network_model_calls_require_approval_and_offline_does_not(tmp_pat
             if online and decision is not True:
                 assert any("not approved" in m.get("content", "") for m in model.seen[-1][0]
                            if m.get("role") == "tool")
+
+
+@pytest.mark.asyncio
+async def test_workspace_import_has_no_private_artifact_exception(tmp_path):
+    from cli_agent.platform.os_operations import WorkspaceError
+    from cli_agent.settings.config import McpServerConfig
+
+    os_server = McpServerConfig(name="os", command="unused", built_in=True)
+    agent = CliAgent(tmp_path, Model(), (os_server,), workspace_access="read", sandbox_policy=POLICY)
+    agent._active_servers.add("os")
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
+    store = agent._result_artifacts
+    ref = store.save("private data", structured=False)
+    assert store.workspace.resolve_readable_file(ref, direct=True) == tmp_path.resolve() / ref
+    # The workspace policy itself must deny the session path, independently
+    # of the earlier sandbox-relative-path syntax validation.
+    assert not store.import_workspace.allowed_paths
+    with pytest.raises(WorkspaceError):
+        store.import_workspace.resolve_readable_file(ref, direct=True)
+    with pytest.raises(SandboxError):
+        SandboxTools._workspace_input(agent, ref, 100)
+
+    # The registered route still works, with original identity and digest.
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+        "code": "print(1)", "language": "python",
+        "inputs": [{"name": "data.txt", "artifact": ref}],
+    })
+    assert fake.calls[-1][2]["input/data.txt"] == b"private data"
+    await agent.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link_type", ["hardlink", "symlink"])
+async def test_workspace_import_rejects_link_alias_of_private_artifact(tmp_path, link_type):
+    import os
+    from cli_agent.platform.os_operations import WorkspaceError
+    from cli_agent.settings.config import McpServerConfig
+
+    os_server = McpServerConfig(name="os", command="unused", built_in=True)
+    agent = CliAgent(tmp_path, Model(), (os_server,), workspace_access="read", sandbox_policy=POLICY)
+    agent._active_servers.add("os")
+    agent._server_tools["os"] = [{"function": {"name": "os__read_file"}}]
+    store = agent._result_artifacts
+    ref = store.save("private data", structured=False)
+    alias = tmp_path / "alias.txt"
+    try:
+        try:
+            if link_type == "hardlink":
+                os.link(tmp_path / ref, alias)
+            else:
+                alias.symlink_to(tmp_path / ref)
+        except OSError:
+            pytest.skip(f"{link_type} not available on the test filesystem")
+        with pytest.raises(WorkspaceError):
+            SandboxTools._workspace_input(agent, "alias.txt", 100)
+    finally:
+        alias.unlink(missing_ok=True)
+        await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_rejects_excessive_implicit_entries_before_executor(tmp_path, monkeypatch):
+    from cli_agent.sandbox import runtime
+
+    agent = CliAgent(tmp_path, Model(), (), sandbox_policy=POLICY)
+    fake = FakeRuntime()
+    agent._sandbox_tools.runtime = fake
+    monkeypatch.setattr(runtime, "MAX_FILES", 4)
+    with pytest.raises(SandboxError, match="entry quota"):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+            "code": "print(1)", "language": "python",
+            "inputs": [{"name": "a/b/c/d/file", "text": ""}],
+        })
+    assert not fake.calls
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_rejects_excessive_result_entries_before_registration(tmp_path, monkeypatch):
+    from cli_agent.sandbox import runtime
+
+    class ExcessiveResult(FakeRuntime):
+        async def execute(self, runtime, argv, files):
+            return ExecutionResult(0, "", "", {"a/b/c/d/file": b""})
+
+    agent = CliAgent(tmp_path, Model(), (), sandbox_policy=POLICY)
+    agent._sandbox_tools.runtime = ExcessiveResult()
+    monkeypatch.setattr(runtime, "MAX_FILES", 4)
+    with pytest.raises(SandboxError, match="entry quota"):
+        await agent._sandbox_tools.call(agent, EXECUTE_CODE, {
+            "code": "print(1)", "language": "python",
+        })
+    assert not agent._result_artifacts._memory_files
+    await agent.close()

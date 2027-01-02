@@ -18,10 +18,4 @@ def effective_trace_logging(config: LoggingConfig, policy: object, *, requested:
 
 def effective_debug_config(config: AppConfig, policy: object, *, requested: bool = False) -> AppConfig:
     logging_config = effective_trace_logging(config.logging, policy, requested=requested)
-    dump = config.dump_llm_context is True
-    if dump and getattr(policy, "allow_debug_trace", False) is not True:
-        logger.warning("Context dumps requested but disabled by administrative policy (logging.allow_debug_trace).")
-        dump = False
-    if logging_config is config.logging and dump == config.dump_llm_context:
-        return config
-    return replace(config, logging=logging_config, dump_llm_context=dump)
+    return config if logging_config is config.logging else replace(config, logging=logging_config)
