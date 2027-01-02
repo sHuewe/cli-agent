@@ -7,6 +7,14 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+RecordsPath = Annotated[
+    str | None,
+    Field(description=(
+        "Optional pointer for JSON only. Omit for a unique JSON table; otherwise use "
+        "the exact pointer for this path, never one from another artifact."
+    )),
+]
+
 
 @dataclass(frozen=True)
 class DataFrameSource:
@@ -14,7 +22,7 @@ class DataFrameSource:
     alias: str
     time_column: str = "timestamp"
     value_column: str = "value"
-    records_path: str | None = None
+    records_path: RecordsPath = None
 
 
 @dataclass(frozen=True)
@@ -22,7 +30,7 @@ class DataFrameInput:
     """One workspace dataset for row-wise concatenation."""
 
     path: str
-    records_path: str | None = None
+    records_path: RecordsPath = None
 
 
 @dataclass(frozen=True)

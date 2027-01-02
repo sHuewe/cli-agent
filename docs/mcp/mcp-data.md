@@ -35,7 +35,7 @@ Data MCP is built in. Launch arguments are agent-generated, and OS permissions a
 
 Workspace files support `.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, `.md` and `.markdown`. `wrap_data(content: str)` autodetects Markdown pipe tables, JSON, CSV, TSV and JSONL/NDJSON without a format argument. Invalid JSON-like content produces a parse error rather than a silent fallback; ambiguous/non-tabular text is rejected.
 
-For existing JSON files, `records_path` selects an array of flat objects via JSON Pointer (e.g. `/measurements` or `/rows`). When the structure is unknown, `inspect_json(path)` locates candidate arrays and exposes their paths, row counts and column names **without data values**. When `records_path` is omitted, a root-level record array or exactly one recognizable table in a fully examined JSON structure is selected automatically. Multiple record arrays or incomplete discovery require an explicit pointer; an untyped nested empty array is not inferred, but an empty `/rows` array with a declared column schema is recognized. Explicit pointers (including `""` for the root) always take precedence and never fall back to another table. Known pointers are used directly without `wrap_data`.
+For existing JSON files, `records_path` selects an array of flat objects via JSON Pointer (e.g. `/measurements` or `/rows`). When the structure is unknown, `inspect_json(path)` locates candidate arrays and exposes their paths, row counts and column names **without data values**. When `records_path` is omitted, a root-level record array or exactly one recognizable table in a fully examined JSON structure is selected automatically. Multiple record arrays or incomplete discovery require an explicit pointer; an untyped nested empty array is not inferred, but an empty `/rows` array with a declared column schema is recognized. Explicit pointers (including `""` for the root) always take precedence and never fall back to another table. Invalid pointers produce an error with a bounded list of discovered JSON Pointer candidates from the selected file. Retry with a valid pointer or omit it when discovery is complete and there is a unique table. Use `inspect_json(path)` if selection is still ambiguous or discovery is incomplete. Never combine one artifact's path with another artifact's pointer. No `wrap_data` is needed for existing artifacts.
 
 `wrap_data` normalizes unambiguously recognized datasets: a single table becomes `/rows`; multiple tables become `/tables/0/rows`, `/tables/1/rows`, etc., with `record_sets` metadata. JSONL/NDJSON requires exactly one object per nonempty line. Nested values **inside** selected rows are deliberately rejected. Heterogeneous JSON/JSONL rows remain sparse internally: absent fields are not materialized as explicit `null` in every row, but tabular output treats them as `null`. CSV/TSV scalars are conservatively inferred as null, boolean, integer, float or string.
 
@@ -75,7 +75,7 @@ EvidenceCapability](../knowledge/evidence-capability.md#source-lineage).
 
 ## External data export: delivery only
 
-**Internal analysis artifacts and external exported files serve different purposes.** `select_data`, `aggregate_data`, `join_data` and other Data tools create reusable session artifacts. Pass their `workspace_path` and `records_path` directly to subsequent Data tools without exporting or rereading raw rows into the LLM.
+**Internal analysis artifacts and external exported files serve different purposes.** `select_data`, `aggregate_data`, `join_data` and other Data tools create reusable session artifacts. Pass their `workspace_path` as `path` directly to subsequent Data tools without exporting or rereading raw rows into the LLM. Omit `records_path` for a unique JSON table; otherwise use the exact pointer returned for that artifact. Avoid no-op copies with `select_data` and previews if existing metadata already suffices.
 
 `export_data(path, format, records_path=...)` is **exclusively an output step** when the final dataset must be delivered outside the agent, for example as CSV, JSON or Markdown. The tool deliberately returns **no export rows to the LLM**, only metadata and the exported artifact path. Never use it for analysis, checking, summarization, transformations, context reduction or intermediate pipeline stages.
 
@@ -116,7 +116,7 @@ The metadata budget is **5,000 UTF-8 bytes**, including space reserved for agent
 
 Example L1/L3 phase measurement workflow:
 
-1. Reuse known `workspace_path`/`records_path` metadata. Call `inspect_json` **only if JSON structure is unknown** to find, for example, `records_path="/measurements"`.
+1. Reuse known `workspace_path` metadata; omit `records_path` for a unique JSON table. Use the exact pointer for ambiguous inputs, and call `inspect_json` if needed to discover it.
 2. Use `join_data` to align two time series on exactly equal timestamps. Each source provides `path`, `alias`, `time_column`, `value_column`, and optional `records_path`:
 
    ```json
@@ -149,12 +149,12 @@ Example L1/L3 phase measurement workflow:
 For longer histories, such as 13 weekly blocks, the following is an **optional** approach. Every step uses actual returned metadata; stop when the question is already answered.
 
 1. Fetch measurements in source-permitted chunks, e.g. `get_history(include_points=true)`. Use responses already stored by the agent directly via `workspace_path`. Use `wrap_data(content)` only once when data exist **solely as text**.
-2. Reuse the `records_path` pointers from each source. Use `inspect_json(path)` only when external JSON structure is unknown.
+2. Omit `records_path` for unique JSON tables or reuse the exact pointer from each source. Use `inspect_json(path)` if table selection remains ambiguous.
 3. Combine matching time series with `concat_data`. Each call accepts **2–8 sources**, so 13 blocks may be merged as 8 + 5, then combined again. Pass `workspace_path` and `records_path="/rows"` for intermediates; sort chronologically if needed.
 4. Reduce the combined series with `resample_data(frequency="10min")`, then locate relevant periods using `derive_columns` (e.g. `diff`) or `describe_data`.
 5. Extract only interesting **original time windows** with `select_data`; use `preview_data` for specific measurements. Fetch other sensors only when needed.
 
-After each table-producing step, pass `path=<returned workspace_path>` and `records_path=<returned records_path>`. For normalized single tables this is `/rows`; multi-table inputs can use `/tables/1/rows`. No tool needs earlier raw rows reconstructed in the LLM context. Do not refetch daily data already included in an existing weekly artifact. File, row and session artifact limits still apply.
+After each table-producing step, pass `path=<returned workspace_path>`. The pointer may be omitted for a unique JSON table. When necessary, use `records_path=<returned records_path>` for that same artifact. For normalized single tables this is `/rows`; multi-table inputs can use `/tables/1/rows`. No tool needs earlier raw rows reconstructed in the LLM context. Do not refetch daily data already included in an existing weekly artifact. File, row and session artifact limits still apply.
 
 | Tool | Purpose and constraints |
 | --- | --- |
@@ -194,6 +194,12 @@ The first rate is `null`; equal timestamps, missing values or gaps exceeding the
 When sources have different offsets (e.g. at daylight saving transitions), `source_timezone` is omitted; the output remains unambiguously UTC. No time-zone information is invented for naive timestamps. To report local event times, apply the actual target time zone separately and inspect the series.
 
 For `analyze_intervals`, a sample holds from its timestamp until the next point; the last value is not extrapolated. `integrate_data` can instead use trapezoidal integration. Both require `max_gap_seconds` greater than zero and at most 604,800: larger gaps and missing endpoint values are excluded. Duplicate timestamps are rejected. Results report actual covered duration and excluded intervals so unobserved periods are not treated as measurements. Unit conversion is **not automatic**. Each `analyze_intervals` row retains `start_time`, `end_time` and `duration_seconds` and adds `sample_count`, `min_value`, `max_value`, `mean_value` (arithmetic), `time_weighted_mean`, and `integral_value_seconds`. These statistics use the qualifying left samples of valid segments, not the exclusive right endpoint. The integral is the sum of value × segment duration in seconds; the time-weighted mean divides that integral by the interval duration. No variable-specific units or meanings are assumed.
+
+**Time-series workflows:**
+
+- For signed net energy, call `integrate_data` directly on the full series for the requested period, retaining positive, negative and zero values. Filtering by value first removes contributions and can bridge nonconsecutive samples. Select the integration method to match the measurement semantics. For W inputs, divide a result in Wh by 1,000 or a result in W·s by 3,600,000 for kWh.
+- To find contiguous positive-value intervals, call `analyze_intervals` on the original series with `condition="gt"` and `threshold=0`. Do not filter the source to positive rows first: that can merge separate intervals and distort their durations. To find the largest integrals, sort the interval artifact with `select_data(sort_by=["integral_value_seconds"], descending=true)`; for peak or longest events use `max_value` or `duration_seconds`. Preview the sorted artifact only if its metadata is insufficient.
+- Choose `max_gap_seconds` to match expected sample cadence and report actual coverage and skipped gaps/nulls rather than assuming the entire requested period was observed. For a maximum without a timestamp, reuse existing source statistics when available; use `describe_data` when extrema timestamps are needed.
 
 Joins reconcile timestamp precision (e.g. microseconds versus nanoseconds) losslessly. Nanoseconds remain intact even for timezone-aware timestamps. A source may contain ISO timestamps with varying fractional precision. Explicit timezone offsets are normalized to UTC, allowing multiple offsets together; naive and aware sources may **not** be mixed.
 
@@ -290,7 +296,7 @@ Existing float columns retain their float semantics for compatibility; nonfinite
 
 All table-producing tools return complete structured datasets in MCP `structuredContent` and model-appropriate metadata through the cli-agent-specific `_meta` protocol. The agent saves data as JSON under a self-selected verified session path; Data MCP does not write arbitrary chosen files. The LLM receives only `workspace_path`, `records_path`, schema, statistics and bounded preview, **even for one-row results**.
 
-Downstream tools read that data solely using `path` and supplied `records_path`. No raw rows are copied, parsed or reconstructed in model context. Other MCP clients still receive full `structuredContent`. Artifact storage and chained Data operations do not require OS access.
+Downstream tools read that data solely using `path` and an optional `records_path` when needed. No raw rows are copied, parsed or reconstructed in model context. Other MCP clients still receive full `structuredContent`. Artifact storage and chained Data operations do not require OS access.
 
 On clean shutdown, only agent-owned session files are removed; existing workspace data remain unchanged. Crashes may leave artifacts. After completed responses, artifacts are available for inspection until the next regular user request or history reset.
 

@@ -136,7 +136,8 @@ def test_tool_reuse_rule_only_applies_when_tools_exist(tmp_path: Path) -> None:
 def test_data_instructions_reuse_artifacts_and_known_pointers() -> None:
     instructions = _server_instructions("read")
     assert "workspace_path" in instructions
-    assert "Always propagate both" in instructions
+    assert "Omit records_path for a unique JSON" in instructions
+    assert "pointers from different artifacts" in instructions
     assert "Reuse artifacts even for narrower ranges" in instructions
     assert "refetch only if insufficient" in instructions
     assert "Skip inspect_json when records_path is known" in instructions
