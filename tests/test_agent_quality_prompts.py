@@ -116,7 +116,7 @@ def test_simple_planless_work_encourages_evidence_for_completed_steps(tmp_path: 
     assert "plan_required=false" in prompt
     assert "number of tool calls alone is not a reason to plan" in prompt
     assert "evidence merely to restate those results" in prompt
-    assert "with its current E-version references in evidence_refs" in prompt
+    assert "with its evidence_id in evidence_ids" in prompt
     assert "cannot justify completion" in prompt
     assert "evidence is recommended" in prompt
     assert "Status updates are optional" in prompt

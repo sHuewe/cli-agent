@@ -94,17 +94,23 @@ class PlanState:
             "goal": plan["goal"],
             "steps": [
                 {"id": step["id"], "status": step["status"],
-                 **({"evidence_refs": list(step["evidence_refs"])} if "evidence_refs" in step else {})}
+                 **{key: list(step[key]) for key in ("evidence_refs", "evidence_ids", "source_refs") if key in step}}
                 for step in plan["steps"]
             ],
         }
 
     @classmethod
-    def plan_response(cls, before: dict | None, after: dict) -> dict:
+    def plan_response(cls, before: dict | None, after: dict, *, project=None) -> dict:
         """Describe the committed plan change for the model."""
         kind = "created" if before is None else (
             "unchanged" if before == after else "updated"
         )
+        # Compare the committed versions for status, but describe links using
+        # the caller's model-facing projection when provided.
+        raw_old = {step["id"]: step for step in before["steps"]} if before else {}
+        raw_new = {step["id"]: step for step in after["steps"]}
+        if project is not None:
+            before, after = project(before), project(after)
         changes = []
         old_steps = {step["id"]: step for step in before["steps"]} if before else {}
         new_steps = {step["id"]: step for step in after["steps"]}
@@ -115,11 +121,14 @@ class PlanState:
             else:
                 fields = {
                     key: {"before": copy.deepcopy(previous.get(key)), "after": copy.deepcopy(step.get(key))}
-                    for key in ("description", "status", "evidence_refs")
+                    for key in ("description", "status", "evidence_refs", "evidence_ids", "source_refs")
                     if previous.get(key) != step.get(key)
                 }
                 if fields:
                     changes.append({"id": step_id, "action": "changed", "fields": fields})
+                elif raw_old[step_id].get("evidence_refs") != raw_new[step_id].get("evidence_refs"):
+                    # Re-completion can bind the same ID to a new human-edited version.
+                    changes.append({"id": step_id, "action": "changed", "evidence_version_changed": True})
         for step_id in old_steps:
             if step_id not in new_steps:
                 changes.append({"id": step_id, "action": "removed"})
@@ -147,11 +156,20 @@ class PlanState:
                 "No plan exists yet. Use agent__create_plan with goal and complete steps. "
                 "No changes were applied."
             )
-        if operation is not None and isinstance(args, dict) and "evidence_refs" in args:
+        if operation is not None and isinstance(args, dict) and {"evidence_refs", "evidence_ids", "source_refs"}.intersection(args):
             raise PlanValidationError(
-                "Use agent__complete_plan_step with step_id and evidence_refs "
+                "Use agent__complete_plan_step with step_id, evidence_ids and source_refs "
                 "to complete or re-complete a step. No changes were applied."
             )
+        if operation is not None and isinstance(args, dict) and isinstance(args.get("steps"), list):
+            if any(isinstance(step, dict) and (
+                step.get("status") == "completed" or {"evidence_refs", "evidence_ids", "source_refs"}.intersection(step)
+            ) for step in args["steps"]):
+                raise PlanValidationError(
+                    "Create/update plan cannot set completed or evidence links. "
+                    "Use agent__complete_plan_step with step_id, evidence_ids and source_refs "
+                    "after creating the step. No changes were applied."
+                )
         if operation == "create" and isinstance(args, dict) and set(args) - {"goal", "steps"}:
             raise ValueError("Create plan accepts only goal and steps; omit remove_step_ids.")
         if not isinstance(args, dict) or set(args) - {"goal", "steps", "remove_step_ids"}:
@@ -206,14 +224,6 @@ class PlanState:
                 raise ValueError("Invalid remove_step_ids.")
             candidate["steps"] = [s for s in candidate["steps"] if s["id"] not in remove]
             candidate = self._validate_plan(candidate)
-        if operation is not None:
-            for step in args.get("steps", []):
-                if step.get("status") == "completed" or "evidence_refs" in step:
-                    raise PlanValidationError(
-                        "Create/update plan cannot set completed or evidence_refs. "
-                        "Use agent__complete_plan_step with step_id and evidence_refs "
-                        "after creating the step. No changes were applied.",
-                    )
         return candidate
 
     def propose_completion(self, args: dict) -> dict:
@@ -314,15 +324,15 @@ COMPLETE_PLAN_STEP_TOOL = {
         "description": (
             "Mark one existing plan step completed. Supply its step_id. "
             "Prefer saving evidence for the result with agent__add_evidence first, "
-            "wait for acceptance, then pass the current E-version references in "
-            "evidence_refs in a separate model response. For steps whose result is directly "
-            "contained in a tool response, use its registered S reference instead. "
-            "E and S references may be combined. Never invent references or use C refs. "
-            "Example: {\"step_id\": \"calculate_energy\", \"evidence_refs\": [\"E2\"]}. "
-            "For a data retrieval step: {\"step_id\": \"fetch_history\", \"evidence_refs\": [\"S1\"]}. "
-            "An empty list is accepted but evidence-backed completion is recommended. "
+            "wait for acceptance, then pass the evidence_id returned by that tool in "
+            "evidence_ids in a separate model response. Do not pass an E-version reference. "
+            "For steps whose result is directly contained in a tool response, pass its "
+            "registered S reference in source_refs instead. Both lists may be combined. "
+            "Example: {\"step_id\": \"calculate_energy\", \"evidence_ids\": [\"energy_calculation\"]}. "
+            "For a data retrieval step: {\"step_id\": \"fetch_history\", \"source_refs\": [\"S1\"]}. "
+            "Both lists may be omitted or empty, but evidence-backed completion is recommended. "
             "Call again for the same step to improve its evidence links; the supplied "
-            "list replaces the previous list (omit it only for no evidence). "
+            "lists replace all previous links (maximum 16 links combined). "
             "Referenced findings stay protected for the rest of the task. "
             "Errors do not change the plan."
         ),
@@ -335,12 +345,20 @@ COMPLETE_PLAN_STEP_TOOL = {
                     "type": "string", "maxLength": 80,
                     "description": "ID of an existing plan step.",
                 },
-                "evidence_refs": {
+                "evidence_ids": {
                     "type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
-                    "uniqueItems": True, "items": {"type": "string", "pattern": "^[ES][1-9][0-9]{0,4}$"},
+                    "uniqueItems": True, "items": {"type": "string", "maxLength": 80,
+                                                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$"},
                     "default": [],
-                    "description": "Current accepted E references and/or registered successful tool-result S references. "
-                    "Provide the complete replacement list; [] is accepted but evidence is recommended.",
+                    "description": "IDs of saved, accepted findings (evidence_id from add/update_evidence), "
+                    "not E-version references. Omit or pass [] for no findings.",
+                },
+                "source_refs": {
+                    "type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
+                    "uniqueItems": True, "items": {"type": "string", "pattern": "^S[1-9][0-9]{0,4}$"},
+                    "default": [],
+                    "description": "Registered successful tool-result S references. "
+                    "Omit or pass [] for no direct tool results.",
                 },
             },
         },

@@ -92,7 +92,7 @@ async def test_create_update_and_complete_plan_calls_preserve_batch_order():
         call(PLAN_TOOL_NAME, patch, "too-early"),
         call(CREATE_PLAN_TOOL_NAME, initial, "create"),
         call(PLAN_TOOL_NAME, patch, "update"),
-        call(COMPLETE_PLAN_STEP_TOOL_NAME, {"step_id": "read", "evidence_refs": []}, "complete"),
+        call(COMPLETE_PLAN_STEP_TOOL_NAME, {"step_id": "read", "evidence_ids": []}, "complete"),
     ])
     results = [(m["tool_call_id"], json.loads(m["content"])["status"])
                for m in messages if m.get("role") == "tool"]
@@ -104,7 +104,7 @@ async def test_create_update_and_complete_plan_calls_preserve_batch_order():
     assert "recommended" in response["message"]
     args = next(c["function"]["arguments"] for m in messages for c in m.get("tool_calls", [])
                 if c["id"] == "complete")
-    assert (json.loads(args) if isinstance(args, str) else args) == {"step_id": "read", "evidence_refs": []}
+    assert (json.loads(args) if isinstance(args, str) else args) == {"step_id": "read", "evidence_ids": []}
 
 
 @pytest.mark.asyncio

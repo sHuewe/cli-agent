@@ -505,3 +505,39 @@ async def test_cleanup_rejects_delta_touching_user_evidence_before_validation():
     assert state.evidences["human-0"]["statement"] == "x" * 1100
     assert state.evidences["human-0"]["validation_status"] == "user_provided"
     assert cap._validation_calls == 0
+
+
+async def test_successful_evidence_mutations_return_exact_current_version_reference():
+    state = EvidenceSession()
+    ref = state.add_context(kind="knowledge", label="spec", content="Capacity is 5")
+
+    def returned(messages, call_id):
+        return next(p.content for m in messages for p in m.parts
+                    if isinstance(p, ToolReturnPart) and p.tool_call_id == call_id)
+
+    seen = {}
+
+    def revise(messages, _):
+        result = returned(messages, "add")
+        assert result["evidence_id"] == "finding"
+        assert result["evidence_ref"] == state.evidence_source_refs["finding"]
+        seen["first"] = result["evidence_ref"]
+        return ToolCallPart("agent__update_evidence", {"id": "finding", "statement": "Capacity is 5 units"}, "update")
+
+    def remove(messages, _):
+        result = returned(messages, "update")
+        assert result["evidence_id"] == "finding"
+        assert result["evidence_ref"] == state.evidence_source_refs["finding"]
+        assert result["evidence_ref"] != seen["first"]
+        return ToolCallPart("agent__update_evidence", {"id": "finding", "remove": True}, "remove")
+
+    def finish(messages, _):
+        result = returned(messages, "remove")
+        assert result["status"] == "success"
+        assert result["evidence_ref"] is None
+        assert "finding" not in state.evidence_source_refs
+        return TextPart("done")
+
+    agent = Agent(scripted(add([ref]), revise, remove, finish),
+                  capabilities=[EvidenceCapability(session=state)])
+    await agent.run("Check the capacity")

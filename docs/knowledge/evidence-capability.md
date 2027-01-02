@@ -238,14 +238,16 @@ flow allowlists, tool enablement and tool-call budgets apply to evidence tools t
 A `ProductEvidenceSession` extends the standalone `EvidenceSession` with
 trusted artifact provenance and a separate product `PlanState`. Evidence no
 longer has a required or optional `plan_step_id`; removing a plan step does
-not remove or invalidate a finding. Product plan steps should cite current E
-versions in `evidence_refs` when marked completed. Direct tool results may
-instead use registered successful S references, including mixed E/S lists.
+not remove or invalidate a finding. Model-facing plans use finding IDs in
+`evidence_ids` and registered successful S references in `source_refs`. The
+backend resolves finding IDs to the current immutable evidence versions when
+completing a step, retaining those exact E references in the internal plan.
 Completion without evidence is permitted and returns an explicit recommendation
 to add it. S-only completion records provenance, not a validated finding.
-Provided references are checked deterministically: when validation is enabled
-E references must be supported or user-provided; when disabled, saved unvalidated
-findings also qualify. Unknown S references are rejected. Completing or re-completing a step must be a separate
+Provided links are checked deterministically: when validation is enabled,
+findings must be supported or user-provided; when disabled, saved unvalidated
+findings also qualify. Unknown IDs, unavailable versions and unknown S references
+are rejected. Completing or re-completing a step must be a separate
 model response from evidence mutations, including when a rejected mutation
 occurs in the same response. Protected findings survive pause/resume, JSON
 repair, replacement of the step's links and removal of the plan step; the
@@ -263,22 +265,30 @@ The Main agent has three separate plan tools:
   implicitly. New steps still require all three fields; only existing steps
   support partial updates by ID. Both create and update accept the statuses
   `pending`, `in_progress`, `blocked` and `skipped`; neither sets `completed`
-  nor accepts `evidence_refs`.
-- `agent__complete_plan_step(step_id, evidence_refs=[])` marks one existing
-  step completed. Save supporting evidence first when possible, then link its
-  current E-version references. If the result is directly contained in a tool
-  response, link its S reference instead; both reference types may be combined.
-  An explicit empty list (or omitted
-  `evidence_refs`) is accepted with a recommendation to create and link
-  evidence. Call again for the same step to improve its links, providing the
-  full replacement list rather than only newly added references. Repeating an
-  identical completion returns an unchanged result.
+  nor accepts evidence links.
+- `agent__complete_plan_step(step_id, evidence_ids=[], source_refs=[])` marks one
+  existing step completed. Save supporting evidence first when possible, then
+  link the returned `evidence_id` (not its version reference). If the result is
+  directly contained in a tool response, link its S reference in `source_refs`
+  instead; both lists may be combined (at most 16 links total).
+  Both lists are optional; an unbacked completion is accepted with a
+  recommendation to create and link evidence. Call again for the same step to
+  improve its links, providing the full replacement lists rather than only
+  newly added links. Repeating a completion with identical bound versions
+  returns an unchanged result.
 
-For example, after computing a result and saving accepted evidence `E2`:
+For example, after computing a result and saving accepted evidence with ID
+`energy_calculation`:
 
 ```json
-{"step_id": "calculate_energy", "evidence_refs": ["E2"]}
+{"step_id": "calculate_energy", "evidence_ids": ["energy_calculation"]}
 ```
+
+For direct tool results, use e.g. `{"step_id":"fetch_history","source_refs":["S1"]}`.
+The model-facing plan and completion response show these same two fields;
+the internal plan/saved state still use pinned E/S versions in `evidence_refs`.
+Successful add/update returns also expose `evidence_ref` for evidence-as-source
+use when available (null if unavailable or removed).
 
 Creating a second plan, updating a missing plan or completing a missing step
 is rejected. Planning and progress updates remain optional, and the final

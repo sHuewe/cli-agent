@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any
 
 from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
 from cli_agent.evidence.core import EvidenceInputError, visible_evidence_state
 from cli_agent.state.product_sources import ProductSourceRegistry
-from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL, CREATE_PLAN_TOOL, PLAN_TOOL, PlanState, PlanValidationError
+from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL, CREATE_PLAN_TOOL, PLAN_TOOL, MAX_PLAN_EVIDENCE_REFS, PlanState, PlanValidationError
 
 
 def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
@@ -86,19 +87,52 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
         completing = [step for step in candidate["steps"]
                       if step["status"] == "completed" and step != previous.get(step["id"])]
         return self._commit_plan(candidate, completing, validation_required=validation_required,
-                                 allow_completion=allow_completion, require_evidence=operation is None)
+                                 allow_completion=allow_completion, require_evidence=operation is None,
+                                 model_facing=operation is not None)
 
     def complete_plan_step(self, args, *, validation_required=False, allow_completion=True):
-        """Close/re-close one step, with an explicit replacement list of evidence refs."""
-        candidate = self._plan_state.propose_completion(args)
+        """Resolve IDs at commit time, never persist floating evidence links."""
+        if not isinstance(args, dict) or set(args) - {"step_id", "evidence_ids", "source_refs"}:
+            raise PlanValidationError(
+                "complete_plan_step accepts only step_id, evidence_ids (saved finding IDs) "
+                "and source_refs (successful S tool results); both lists are optional."
+            )
+        if "step_id" not in args:
+            raise PlanValidationError("complete_plan_step requires step_id.", missing_fields=["step_id"])
+        ids, sources = args.get("evidence_ids", []), args.get("source_refs", [])
+        for field, values, pattern in (
+            ("evidence_ids", ids, r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}"),
+            ("source_refs", sources, r"S[1-9][0-9]{0,4}"),
+        ):
+            if (not isinstance(values, list) or len(values) > MAX_PLAN_EVIDENCE_REFS
+                    or any(not isinstance(value, str) or not re.fullmatch(pattern, value) for value in values)
+                    or len(values) != len(set(values))):
+                raise PlanValidationError(f"{field} must be a list of distinct valid "
+                                          f"{'evidence IDs' if field == 'evidence_ids' else 'S references'} (at most 16).")
+        if len(ids) + len(sources) > MAX_PLAN_EVIDENCE_REFS:
+            raise PlanValidationError("Use at most 16 evidence_ids and source_refs combined.")
+        if not allow_completion:
+            raise ValueError("Complete plan steps in a separate model response after evidence changes.")
+        # Validate step existence and shape before resolving finding versions.
+        candidate = self._plan_state.propose_completion({"step_id": args["step_id"], "evidence_refs": sources})
+        if ids:
+            if any(key not in self.evidences for key in ids):
+                raise EvidenceInputError("Unknown evidence ID. Use evidence_id from a successful add/update_evidence result.")
+            self.sync_evidence_sources()
+            if any(key not in self.evidence_source_refs for key in ids):
+                raise EvidenceInputError("Current evidence version unavailable; no plan changes applied.")
+            candidate = self._plan_state.propose_completion({
+                "step_id": args["step_id"],
+                "evidence_refs": [*sources, *(self.evidence_source_refs[key] for key in ids)],
+            })
         step = next(step for step in candidate["steps"] if step["id"] == args["step_id"])
         result = self._commit_plan(candidate, [step], validation_required=validation_required,
-                                   allow_completion=allow_completion, require_evidence=False)
+                                   allow_completion=allow_completion, require_evidence=False, model_facing=True)
         if not step["evidence_refs"]:
             message = (
                 "Step completed without evidence. Creating and linking evidence for the "
                 "result is recommended; call agent__complete_plan_step again with its "
-                "current E references when available."
+                "evidence_ids when available."
             )
             result["message"] = (result.get("message", "") + " " + message).strip()
         elif all(ref.startswith("S") for ref in step["evidence_refs"]):
@@ -110,7 +144,8 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
             result["message"] = (result.get("message", "") + " " + message).strip()
         return result
 
-    def _commit_plan(self, candidate, completing, *, validation_required, allow_completion, require_evidence):
+    def _commit_plan(self, candidate, completing, *, validation_required, allow_completion, require_evidence,
+                     model_facing=False):
         # A trusted human override may change an old source; do not reopen or
         # revalidate otherwise untouched completed steps.
         if completing and not allow_completion:
@@ -146,13 +181,31 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
                 if any(self.evidences[resolved[ref]].get("validation_status", "not_validated") not in accepted
                        for ref in step["evidence_refs"] if ref in evidence_refs):
                     raise ValueError(f"Plan step {step['id']} requires accepted evidence.")
-        result = self._plan_state.plan_response(self.plan, candidate)
+        result = self._plan_state.plan_response(self.plan, candidate,
+                                               project=self._model_plan if model_facing else None)
         if evidence_refs:
             self.protect_evidences(sorted(evidence_refs))
         self.plan = candidate
         return result
 
-    compact_plan = staticmethod(PlanState.compact_plan)
+    def _model_plan(self, plan):
+        """Show stable IDs to the model while retaining version refs in saved state."""
+        if plan is None:
+            return None
+        by_ref = {source["source_ref"]: source["label"] for source in self.tool_results.values()
+                  if source.get("source_kind") == "evidence"}
+        # Task-protected identity mappings survive human edits and source eviction.
+        by_ref.update(self._protected_evidences)
+        projected = copy.deepcopy(plan)
+        for step in projected["steps"]:
+            if "evidence_refs" in step:
+                refs = step.pop("evidence_refs")
+                step["evidence_ids"] = [by_ref[ref] for ref in refs if ref.startswith("E") and ref in by_ref]
+                step["source_refs"] = [ref for ref in refs if ref.startswith("S")]
+        return projected
+
+    def compact_plan(self, plan):
+        return PlanState.compact_plan(self._model_plan(plan))
 
     def begin_task(self):
         from cli_agent.native.tool_results import clear_pending_tool_results
@@ -212,7 +265,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
     def model_snapshot(self):
         snapshot = super().model_snapshot()
         if self.plan is not None:
-            snapshot["plan"] = copy.deepcopy(self.plan)
+            snapshot["plan"] = self._model_plan(self.plan)
         artifacts = self._model_source_artifacts(self.evidences)
         if artifacts:
             snapshot["source_artifacts"] = artifacts

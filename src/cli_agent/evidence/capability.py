@@ -445,7 +445,8 @@ class EvidenceCapability(AbstractCapability):
                    type: EvidenceType = "hypothesis") -> dict:
         """Save a new finding with exact S/C/E source references. Specify observation
         for direct facts, calculation for computed results or hypothesis for uncertain
-        interpretations. If omitted, type defaults to hypothesis.
+        interpretations. If omitted, type defaults to hypothesis. Success returns
+        evidence_id and the available current evidence_ref (for derived sources).
         """
         return await self._operation(ctx, "add_evidence", dict(id=id, type=type, statement=statement,
                                                                source_refs=source_refs))
@@ -453,7 +454,9 @@ class EvidenceCapability(AbstractCapability):
     async def _update(self, ctx: RunContext, id: str, type: EvidenceType | None = None,
                       statement: str | None = None, source_refs: list[str] | None = None,
                       remove: bool | None = None) -> dict:
-        """Revise an existing finding; omit fields that should stay unchanged."""
+        """Revise an existing finding by ID; omit fields that should stay unchanged.
+        Success returns evidence_id and the available current evidence_ref.
+        """
         args = {"id": id}
         args.update({k: v for k, v in dict(type=type, statement=statement, source_refs=source_refs, remove=remove).items()
                      if v is not None})
@@ -509,7 +512,9 @@ class EvidenceCapability(AbstractCapability):
             if checked:
                 state.evidences[args["id"]]["validation_status"] = "supported"
                 state.note_evidence_validation_result(args["id"], None)
+            state.sync_evidence_sources()
             return {"status": "success", "message": "Evidence state successfully updated.", "evidence_id": args["id"],
+                    "evidence_ref": state.evidence_source_refs.get(args["id"]),
                     "validation_status": state.evidences.get(args["id"], {}).get("validation_status", "not_validated")}
         except EvidenceValidationRejected as exc:
             state.note_evidence_validation_result(args["id"], ctx.tool_call_id if self.registered_sources else self._feedback_key(ctx.run_id, ctx.tool_call_id))

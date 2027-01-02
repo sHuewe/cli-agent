@@ -149,21 +149,22 @@ def render_main_prompt(
         parts.append(PLAN_WORKING_MEMORY_SYSTEM_RULE)
         if CREATE_PLAN_TOOL_NAME in available_tool_names:
             parts.append("If plan is null, use agent__create_plan with goal and complete steps "
-                         "(id, description, status), without completed status or evidence_refs. "
+                         "(id, description, status), without completed status or evidence links. "
                          "Never create a second plan.")
         if PLAN_TOOL_NAME in available_tool_names:
             parts.append("Use agent__update_plan only when a plan already exists. "
                          "Only existing steps may be patched by ID; new steps require all three fields. "
-                         "Do not set completed status or evidence_refs here.")
+                         "Do not set completed status or evidence links here.")
         if COMPLETE_PLAN_STEP_TOOL_NAME in available_tool_names:
             parts.append(
                 "Use agent__complete_plan_step to finish one existing step by step_id. "
                 "Prefer saving supporting evidence first and waiting for acceptance; in a "
-                "separate model response complete the step with its current E-version references in evidence_refs. "
-                "For a result directly contained in a tool response, reference its registered S ID instead; "
-                "S and E references may be combined. S references are not validated evidence. "
-                "An empty evidence_refs list is accepted, but evidence is recommended. "
-                "Call again with the complete replacement list to improve the step's evidence links."
+                "separate model response complete the step with its evidence_id in evidence_ids, "
+                "not the E-version reference. For a result directly contained in a tool response, "
+                "put its registered S reference in source_refs instead. Both lists may be combined. "
+                "S references are not validated evidence. Both lists may be omitted or empty, "
+                "but evidence is recommended. Call again with the complete replacement lists "
+                "to improve the step's evidence links."
             )
     if ADD_EVIDENCE_TOOL_NAME in available_tool_names:
         parts.append(EVIDENCE_WORKING_MEMORY_SYSTEM_RULE)
