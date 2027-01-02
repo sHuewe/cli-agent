@@ -22,7 +22,7 @@
 # Optional on-demand tool discovery (disabled by default).
 # [agent.main]
 # tool_deferring = true
-# always_visible_tools = ["agent__start_sub_run", "agent__create_plan", "agent__update_plan"]
+# always_visible_tools = ["agent__start_sub_run", "agent__create_plan", "agent__update_plan", "agent__complete_plan_step"]
 # [agent.sub_run]
 # tool_deferring = true
 # always_visible_tools = ["agent__add_evidence"]

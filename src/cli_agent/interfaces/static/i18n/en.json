@@ -132,6 +132,7 @@
   "approval.fallback": "Tool approval",
   "toolNames.agent__create_plan": "Create plan",
   "toolNames.agent__update_plan": "Update plan",
+  "toolNames.agent__complete_plan_step": "Complete plan step",
   "toolNames.agent__add_evidence": "Add evidence",
   "toolNames.agent__update_evidence": "Update evidence",
   "toolNames.agent__remove_evidence": "Remove evidence",

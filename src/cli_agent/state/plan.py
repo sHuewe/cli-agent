@@ -147,6 +147,11 @@ class PlanState:
                 "No plan exists yet. Use agent__create_plan with goal and complete steps. "
                 "No changes were applied."
             )
+        if operation is not None and isinstance(args, dict) and "evidence_refs" in args:
+            raise PlanValidationError(
+                "Use agent__complete_plan_step with step_id and evidence_refs "
+                "to complete or re-complete a step. No changes were applied."
+            )
         if operation == "create" and isinstance(args, dict) and set(args) - {"goal", "steps"}:
             raise ValueError("Create plan accepts only goal and steps; omit remove_step_ids.")
         if not isinstance(args, dict) or set(args) - {"goal", "steps", "remove_step_ids"}:
@@ -157,7 +162,7 @@ class PlanState:
             if missing or details:
                 raise PlanValidationError(
                     "No plan exists yet. Initial plan requires goal and complete steps. "
-                    "Every step, including completed steps, requires id, description and status. "
+                    "Every step requires id, description and status. "
                     "No changes were applied; retry with a complete plan.",
                     **({"missing_fields": missing} if missing else {}), **details,
                 )
@@ -201,7 +206,38 @@ class PlanState:
                 raise ValueError("Invalid remove_step_ids.")
             candidate["steps"] = [s for s in candidate["steps"] if s["id"] not in remove]
             candidate = self._validate_plan(candidate)
+        if operation is not None:
+            for step in args.get("steps", []):
+                if step.get("status") == "completed" or "evidence_refs" in step:
+                    raise PlanValidationError(
+                        "Create/update plan cannot set completed or evidence_refs. "
+                        "Use agent__complete_plan_step with step_id and evidence_refs "
+                        "after creating the step. No changes were applied.",
+                    )
         return candidate
+
+    def propose_completion(self, args: dict) -> dict:
+        """Complete an existing step or replace its evidence links atomically."""
+        if self.plan is None:
+            raise PlanValidationError(
+                "No plan exists yet. Use agent__create_plan first. No changes were applied."
+            )
+        if not isinstance(args, dict) or set(args) - {"step_id", "evidence_refs"}:
+            raise PlanValidationError(
+                "complete_plan_step accepts only step_id and evidence_refs (a list, optionally empty)."
+            )
+        if "step_id" not in args:
+            raise PlanValidationError("complete_plan_step requires step_id.", missing_fields=["step_id"])
+        step_id = args["step_id"]
+        if not isinstance(step_id, str) or not _ID.fullmatch(step_id):
+            raise PlanValidationError("Invalid step_id. Use an existing plan step ID.")
+        candidate = copy.deepcopy(self.plan)
+        step = next((item for item in candidate["steps"] if item["id"] == step_id), None)
+        if step is None:
+            raise PlanValidationError("Unknown step_id. Use an existing plan step ID.")
+        step["status"] = "completed"
+        step["evidence_refs"] = args.get("evidence_refs", [])
+        return self._validate_plan(candidate)
 
     def update(self, args):
         candidate = self.propose(args)
@@ -212,14 +248,8 @@ class PlanState:
 
 CREATE_PLAN_TOOL_NAME = "agent__create_plan"
 PLAN_TOOL_NAME = "agent__update_plan"
-PLAN_TOOL_NAMES = frozenset({CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME})
-
-_COMPLETION_RULE = (
-    "To mark a step completed, first save supporting evidence and wait for acceptance "
-    "(validation if enabled). In a separate model response, supply its current E-version "
-    "references in evidence_refs. Never invent E references. "
-    "Referenced findings remain protected for the rest of the task. "
-)
+COMPLETE_PLAN_STEP_TOOL_NAME = "agent__complete_plan_step"
+PLAN_TOOL_NAMES = frozenset({CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME, COMPLETE_PLAN_STEP_TOOL_NAME})
 
 
 def _plan_parameters(*, create: bool) -> dict:
@@ -233,9 +263,7 @@ def _plan_parameters(*, create: bool) -> dict:
                 "properties": {
                     "id": {"type": "string", "maxLength": 80},
                     "description": {"type": "string", "maxLength": MAX_PLAN_DESCRIPTION_LENGTH},
-                    "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "skipped"]},
-                    "evidence_refs": {"type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
-                                      "uniqueItems": True, "items": {"type": "string", "pattern": "^E[1-9][0-9]{0,4}$"}},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "blocked", "skipped"]},
                 },
             },
         },
@@ -252,10 +280,10 @@ CREATE_PLAN_TOOL = {
         "name": CREATE_PLAN_TOOL_NAME,
         "description": (
             "Create the current task's plan only if no plan exists (plan is null). "
-            "Provide goal and every step with id, description and status, including completed steps. "
-            "If a plan already exists, use agent__update_plan instead. Errors do not change the plan. "
-            "Correct all reported missing fields before retrying. "
-            + _COMPLETION_RULE +
+            "Provide goal and every step with id, description and status. "
+            "If a plan already exists, use agent__update_plan instead. "
+            "Use agent__complete_plan_step to finish a step, not status=completed here. "
+            "Errors do not change the plan. Correct reported missing fields before retrying. "
             "Plan is reset for each new user task; evidences stay in this session."
         ),
         "parameters": _plan_parameters(create=True),
@@ -270,11 +298,48 @@ PLAN_TOOL = {
             "Modify an existing plan for the current task only. If plan is null, use "
             "agent__create_plan first. Partial updates are only allowed for existing steps: "
             "patch by id (e.g. id and status); new steps require id, description and status. "
-            "Use remove_step_ids to remove steps. Errors do not change the plan. "
-            "Correct all reported missing fields before retrying. "
-            + _COMPLETION_RULE +
+            "Use remove_step_ids to remove steps. To complete a step or link its evidence, "
+            "use agent__complete_plan_step instead. Errors do not change the plan. "
+            "Correct reported missing fields before retrying. "
             "Plan is reset for each new user task; evidences stay in this session."
         ),
         "parameters": _plan_parameters(create=False),
+    },
+}
+
+COMPLETE_PLAN_STEP_TOOL = {
+    "type": "function",
+    "function": {
+        "name": COMPLETE_PLAN_STEP_TOOL_NAME,
+        "description": (
+            "Mark one existing plan step completed. Supply its step_id. "
+            "Prefer saving evidence for the result with agent__add_evidence first, "
+            "wait for acceptance, then pass the current E-version references in "
+            "evidence_refs in a separate model response. Never invent E references or use S/C refs. "
+            "Example: {\"step_id\": \"calculate_energy\", \"evidence_refs\": [\"E2\"]}. "
+            "An empty list is accepted but evidence-backed completion is recommended. "
+            "Call again for the same step to improve its evidence links; the supplied "
+            "list replaces the previous list (omit it only for no evidence). "
+            "Referenced findings stay protected for the rest of the task. "
+            "Errors do not change the plan."
+        ),
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["step_id"],
+            "properties": {
+                "step_id": {
+                    "type": "string", "maxLength": 80,
+                    "description": "ID of an existing plan step.",
+                },
+                "evidence_refs": {
+                    "type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
+                    "uniqueItems": True, "items": {"type": "string", "pattern": "^E[1-9][0-9]{0,4}$"},
+                    "default": [],
+                    "description": "Current accepted E references supporting the result. "
+                    "Provide the complete replacement list; [] is accepted but evidence is recommended.",
+                },
+            },
+        },
     },
 }

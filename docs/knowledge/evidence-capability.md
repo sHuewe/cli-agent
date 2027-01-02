@@ -229,39 +229,60 @@ flow allowlists, tool enablement and tool-call budgets apply to evidence tools t
 A `ProductEvidenceSession` extends the standalone `EvidenceSession` with
 trusted artifact provenance and a separate product `PlanState`. Evidence no
 longer has a required or optional `plan_step_id`; removing a plan step does
-not remove or invalidate a finding. Instead, product plan steps must cite
-current E versions in `evidence_refs` when marked completed. The product
-checks these deterministically, requires them to be supported (or
-user-provided) when validation is enabled, and protects them for the current
-task. With validation disabled, saved unvalidated findings also qualify.
-Completing a step must be a separate model response from evidence mutations,
-including when a rejected mutation occurs in the same response. Protected
-findings survive pause/resume, JSON repair and removal of the plan step;
-the final answer or new task releases the protection. A trusted human edit
-at an authorized checkpoint may override protection without reopening the
-step. Planning without evidence remains unchanged. Sub-run assignments may still identify a
-coordinator plan step, but promoted findings are independent of it. The saved
-session format is retained; obsolete plan links are discarded on restore.
+not remove or invalidate a finding. Product plan steps should cite current E
+versions in `evidence_refs` when marked completed, but completion without
+evidence is permitted and returns an explicit recommendation to add it.
+Provided references are checked deterministically: when validation is enabled
+they must be supported or user-provided; when disabled, saved unvalidated
+findings also qualify. Completing or re-completing a step must be a separate
+model response from evidence mutations, including when a rejected mutation
+occurs in the same response. Protected findings survive pause/resume, JSON
+repair, replacement of the step's links and removal of the plan step; the
+final answer or new task releases the protection. A trusted human edit at an
+authorized checkpoint may override protection without reopening the step.
+Sub-run assignments may still identify a coordinator plan step, but promoted
+findings are independent of it. The saved session format is retained; obsolete
+plan links are discarded on restore.
 
-The Main agent has two separate plan tools. `agent__create_plan` creates a
-plan only when no plan exists; its JSON schema requires `goal` and `steps`,
-with `id`, `description` and `status` for every step. `agent__update_plan`
-patches an existing plan and never creates one implicitly. New steps still
-require all three fields; only existing steps support partial updates by ID.
-Creating a second plan or updating a missing plan is rejected. Planning
-remains optional, and the Planning phase can still install its plan for Main.
-Explicit Flow/SDK tool allowlists or always-visible tool lists that previously
-listed only `agent__update_plan` should also list `agent__create_plan` if
-the model is to create plans. Sub-runs receive neither tool.
+The Main agent has three separate plan tools:
 
-Rejected calls do not change the plan. Missing fields are reported in
-the tool's error result: `missing_fields` for top-level properties and
+- `agent__create_plan` creates a plan only when no plan exists. Supply `goal`
+  and `steps`, with `id`, `description` and `status` for every step.
+- `agent__update_plan` patches an existing plan and never creates one
+  implicitly. New steps still require all three fields; only existing steps
+  support partial updates by ID. Both create and update accept the statuses
+  `pending`, `in_progress`, `blocked` and `skipped`; neither sets `completed`
+  nor accepts `evidence_refs`.
+- `agent__complete_plan_step(step_id, evidence_refs=[])` marks one existing
+  step completed. Save supporting evidence first when possible, then link its
+  current E-version references. An explicit empty list (or omitted
+  `evidence_refs`) is accepted with a recommendation to create and link
+  evidence. Call again for the same step to improve its links, providing the
+  full replacement list rather than only newly added references. Repeating an
+  identical completion returns an unchanged result.
+
+For example, after computing a result and saving accepted evidence `E2`:
+
+```json
+{"step_id": "calculate_energy", "evidence_refs": ["E2"]}
+```
+
+Creating a second plan, updating a missing plan or completing a missing step
+is rejected. Planning and progress updates remain optional, and the final
+answer does not require every step to be marked completed. Significant
+findings should still be saved as evidence independent of plan tracking.
+The Planning phase can still install its plan for Main. Explicit Flow/SDK
+tool allowlists or always-visible tool lists that include the plan tools should
+also list `agent__complete_plan_step` if the model should complete steps.
+Sub-runs receive none of the three plan tools.
+
+Rejected calls do not change the plan. Missing fields are reported in the
+tool's error result: `missing_fields` for top-level properties and
 `step_errors` for affected steps, with their IDs (when valid), indices in
-the submitted step array (zero-based) when applicable, and missing fields. Reports are
-bounded to 16 step errors; `more_step_errors` indicates truncation.
-A completed product step without evidence references is also reported as
-missing `evidence_refs`. Save supporting evidence and wait for acceptance
-before marking the step completed in a separate model response.
+the submitted step array (zero-based) when applicable, and missing fields.
+Reports are bounded to 16 step errors; `more_step_errors` indicates truncation.
+Completion with invalid, stale or unaccepted evidence is rejected, not
+silently treated as completion without evidence.
 
 The product explicitly registers original user prompts, Knowledge and image
 extraction as C sources, because its multi-phase handoffs are not ordinary

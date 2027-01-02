@@ -13,7 +13,7 @@ from cli_agent.runtime.agent_conversation import ConversationMixin
 from cli_agent.settings.config import LoggingConfig
 from cli_agent.state.product_evidence import ProductEvidenceSession
 from cli_agent.evidence.capability import ADD_EVIDENCE_TOOL_NAME
-from cli_agent.state.plan import CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME
+from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL_NAME, CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME
 from cli_agent.state.sub_runs import START_SUB_RUN, sub_run_tool
 from cli_agent.platform.artifact_publication import PUBLISH_TOOL_NAME, PUBLISH_TOOL
 
@@ -83,7 +83,7 @@ async def test_bad_plan_reports_error_without_fake_success_and_keeps_next_answer
 
 
 @pytest.mark.asyncio
-async def test_create_and_update_plan_calls_preserve_batch_order():
+async def test_create_update_and_complete_plan_calls_preserve_batch_order():
     initial = {"goal": "Read", "steps": [
         {"id": "read", "description": "Read source", "status": "pending"},
     ]}
@@ -92,11 +92,19 @@ async def test_create_and_update_plan_calls_preserve_batch_order():
         call(PLAN_TOOL_NAME, patch, "too-early"),
         call(CREATE_PLAN_TOOL_NAME, initial, "create"),
         call(PLAN_TOOL_NAME, patch, "update"),
+        call(COMPLETE_PLAN_STEP_TOOL_NAME, {"step_id": "read", "evidence_refs": []}, "complete"),
     ])
     results = [(m["tool_call_id"], json.loads(m["content"])["status"])
                for m in messages if m.get("role") == "tool"]
-    assert results == [("too-early", "error"), ("create", "created"), ("update", "updated")]
-    assert agent._evidence_state.plan["steps"][0]["status"] == "in_progress"
+    assert results == [("too-early", "error"), ("create", "created"), ("update", "updated"),
+                       ("complete", "updated")]
+    assert agent._evidence_state.plan["steps"][0]["status"] == "completed"
+    assert agent._evidence_state.plan["steps"][0]["evidence_refs"] == []
+    response = next(json.loads(m["content"]) for m in messages if m.get("tool_call_id") == "complete")
+    assert "recommended" in response["message"]
+    args = next(c["function"]["arguments"] for m in messages for c in m.get("tool_calls", [])
+                if c["id"] == "complete")
+    assert (json.loads(args) if isinstance(args, str) else args) == {"step_id": "read", "evidence_refs": []}
 
 
 @pytest.mark.asyncio

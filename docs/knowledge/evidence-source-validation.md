@@ -72,17 +72,22 @@ rewrites and merges pass the same gate when enabled.
 
 ### Evidence-backed plan completion
 
-With evidence enabled, a completed plan step references one or more current
-E-version references with `evidence_refs`. Missing, unknown or stale
-references and (with validation enabled) unvalidated findings reject the
-entire plan update. Human-provided findings are accepted without a validator.
-Use a separate model response for completing the step after evidence
-mutations have resolved; mixed evidence-mutation and completion batches
-cannot complete a step. Referenced findings are protected from model updates,
-removal and cleanup until the final answer or next task. Authorized human
-edits remain possible during an interruption and do not reopen the plan.
-The check establishes existence and acceptance, not semantic coverage of
-all requirements of the step. The standalone capability needs no planning.
+Use `agent__complete_plan_step` to complete an existing plan step. Its
+`evidence_refs` should contain current E-version references. An empty list
+(or omitted list) is accepted with a recommendation to create and link
+supporting evidence. Unknown or stale references and (with validation enabled)
+unvalidated findings reject the entire completion rather than silently dropping
+links. Human-provided findings are accepted without a validator. Use a separate
+model response for completing the step after evidence mutations have resolved;
+mixed evidence-mutation and completion batches cannot complete a step.
+The tool can be called again for the same step with a full replacement list
+of evidence references. All previously protected findings remain protected
+from model updates, removal and cleanup until the final answer or next task,
+even when replaced in the step's list. Authorized human edits remain possible
+during an interruption and do not reopen the plan. Referencing evidence checks
+existence and acceptance, not semantic coverage of all requirements of the
+step. A completed step without evidence is not a verified finding.
+The standalone capability needs no planning.
 
 The validator assesses grounding, not the correctness of the original
 source. Previously supported findings can be cited as premises; hypotheses

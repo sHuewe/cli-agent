@@ -34,7 +34,7 @@ from cli_agent.security.audit import record_security_event
 from cli_agent.settings.knowledge_defaults import DEFAULT_ADDITIONAL_KNOWLEDGE_CALLS
 from cli_agent.settings.mcp_defaults import DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
 from cli_agent.settings.planning_defaults import DEFAULT_MAX_PLANNING_TOOL_CALLS
-from cli_agent.state.plan import PLAN_TOOL_NAME
+from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL_NAME, PLAN_TOOL_NAME
 from cli_agent.state.message_visibility import messages_for_model
 
 logger = logging.getLogger(__name__)
@@ -488,7 +488,9 @@ def build_planning_handoff(agent: Any, result: PlanningResult) -> str:
     if result.status == "completed" and result.plan is None:
         payload["plan_required"] = False
     if result.plan is not None:
-        if state is not None and agent._tool_is_enabled(PLAN_TOOL_NAME):
+        if state is not None and (
+            agent._tool_is_enabled(PLAN_TOOL_NAME) or agent._tool_is_enabled(COMPLETE_PLAN_STEP_TOOL_NAME)
+        ):
             try:
                 state.update_plan(result.plan)
                 payload["plan_installed_in_evidence_state"] = True

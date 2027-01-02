@@ -13,7 +13,7 @@ from typing import Any
 from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
 from cli_agent.evidence.core import EvidenceInputError, visible_evidence_state
 from cli_agent.state.product_sources import ProductSourceRegistry
-from cli_agent.state.plan import CREATE_PLAN_TOOL, PLAN_TOOL, PlanState, PlanValidationError
+from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL, CREATE_PLAN_TOOL, PLAN_TOOL, PlanState, PlanValidationError
 
 
 def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
@@ -77,17 +77,39 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
 
     def update_plan(self, args, *, validation_required=False, allow_completion=True, operation=None):
         """Check completed steps and commit plan/protection together."""
-        before = self.plan
         candidate = self._plan_state.propose(args, operation=operation)
-        previous = {step["id"]: step for step in (before or {}).get("steps", [])}
+        previous = {step["id"]: step for step in (self.plan or {}).get("steps", [])}
+        # Only the trusted host may use the legacy combined mutation API.
+        # Model-facing create/update cannot set completed or evidence_refs.
+        # Changes to an existing completed step still recheck its linked
+        # evidence, but an explicitly unbacked completion remains editable.
         completing = [step for step in candidate["steps"]
                       if step["status"] == "completed" and step != previous.get(step["id"])]
+        return self._commit_plan(candidate, completing, validation_required=validation_required,
+                                 allow_completion=allow_completion, require_evidence=operation is None)
+
+    def complete_plan_step(self, args, *, validation_required=False, allow_completion=True):
+        """Close/re-close one step, with an explicit replacement list of evidence refs."""
+        candidate = self._plan_state.propose_completion(args)
+        step = next(step for step in candidate["steps"] if step["id"] == args["step_id"])
+        result = self._commit_plan(candidate, [step], validation_required=validation_required,
+                                   allow_completion=allow_completion, require_evidence=False)
+        if not step["evidence_refs"]:
+            message = (
+                "Step completed without evidence. Creating and linking evidence for the "
+                "result is recommended; call agent__complete_plan_step again with its "
+                "current E references when available."
+            )
+            result["message"] = (result.get("message", "") + " " + message).strip()
+        return result
+
+    def _commit_plan(self, candidate, completing, *, validation_required, allow_completion, require_evidence):
         # A trusted human override may change an old source; do not reopen or
         # revalidate otherwise untouched completed steps.
         if completing and not allow_completion:
             raise ValueError("Complete plan steps in a separate model response after evidence changes.")
         missing_refs = [step["id"] for step in completing if not step.get("evidence_refs", [])]
-        if missing_refs:
+        if require_evidence and missing_refs:
             raise PlanValidationError(
                 f"Completed plan step {missing_refs[0]} requires evidence_refs containing "
                 "at least one current E-version reference. "
@@ -99,7 +121,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
             )
         refs = set()
         for step in completing:
-            refs.update(step["evidence_refs"])
+            refs.update(step.get("evidence_refs", []))
         if refs:
             resolved = self.resolve_current_evidence_refs(sorted(refs))
             accepted = {"supported", "user_provided"}
@@ -109,7 +131,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
                 if any(self.evidences[resolved[ref]].get("validation_status", "not_validated") not in accepted
                        for ref in step["evidence_refs"]):
                     raise ValueError(f"Plan step {step['id']} requires accepted evidence.")
-        result = self._plan_state.plan_response(before, candidate)
+        result = self._plan_state.plan_response(self.plan, candidate)
         if refs:
             self.protect_evidences(sorted(refs))
         self.plan = candidate
@@ -200,7 +222,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
                 "compacted_tool_call_ids": sorted(self.compacted)}
 
     def tool_definitions(self):
-        return [copy.deepcopy(CREATE_PLAN_TOOL), copy.deepcopy(PLAN_TOOL), *[
+        return [copy.deepcopy(CREATE_PLAN_TOOL), copy.deepcopy(PLAN_TOOL), copy.deepcopy(COMPLETE_PLAN_STEP_TOOL), *[
             {"type": "function", "function": {"name": tool.name,
              "description": tool.description, "parameters": copy.deepcopy(tool.parameters_json_schema)}}
             for tool in EvidenceCapability.tool_definitions()

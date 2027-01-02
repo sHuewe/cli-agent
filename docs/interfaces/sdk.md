@@ -263,6 +263,7 @@ agent = (
             "knowledge_reentry__request_additional_knowledge",
             "agent__create_plan",
             "agent__update_plan",
+            "agent__complete_plan_step",
             "agent__add_evidence",
             "agent__update_evidence",
         ),

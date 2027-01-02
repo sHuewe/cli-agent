@@ -197,7 +197,7 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
     from cli_agent.runtime.agent import CliAgent
     from cli_agent.state.product_evidence import ProductEvidenceSession
     from cli_agent.state.sub_runs import START_SUB_RUN
-    from cli_agent.state.plan import CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME
+    from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL_NAME, CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME
 
     agent = CliAgent.__new__(CliAgent)
     agent._server_configs = {"os": McpServerConfig(name="os", built_in=True)}
@@ -217,6 +217,9 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
     agent._flow_tool_allowlist = frozenset({CREATE_PLAN_TOOL_NAME})
     assert {tool["function"]["name"] for tool in agent._model_tools()} == {CREATE_PLAN_TOOL_NAME}
 
+    agent._flow_tool_allowlist = frozenset({COMPLETE_PLAN_STEP_TOOL_NAME})
+    assert {tool["function"]["name"] for tool in agent._model_tools()} == {COMPLETE_PLAN_STEP_TOOL_NAME}
+
     agent._flow_tool_allowlist = frozenset()
     assert agent._model_tools() == []
 
@@ -225,6 +228,7 @@ def test_internal_only_flow_policy_retains_enabled_internal_tools(tmp_path):
     assert "os__read_file" in names
     assert PLAN_TOOL_NAME in names
     assert CREATE_PLAN_TOOL_NAME in names
+    assert COMPLETE_PLAN_STEP_TOOL_NAME in names
 
 
 
