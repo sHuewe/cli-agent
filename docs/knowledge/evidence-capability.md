@@ -69,7 +69,10 @@ or knowledge repositories.
   attachments. The host must authorize the reader, select the correct session
   and bound any remote response; the capability has no UI or planning knowledge.
 - The capability contributes `agent__add_evidence`, `agent__update_evidence`,
-  `agent__remove_evidence`, and the read-only `agent__get_source`. No
+  `agent__remove_evidence`, and the read-only `agent__get_source`.
+  On creation, an omitted evidence `type` defaults to `hypothesis`; explicitly
+  choose `observation`, `calculation` or `hypothesis` when known. Invalid explicit
+  types are rejected; normal validation still applies. No
   `plan_step_id` or plan tool is present. It displays the latest state before
   model requests.
 - After storing an accepted finding, cited tool returns and their registered
@@ -230,11 +233,13 @@ A `ProductEvidenceSession` extends the standalone `EvidenceSession` with
 trusted artifact provenance and a separate product `PlanState`. Evidence no
 longer has a required or optional `plan_step_id`; removing a plan step does
 not remove or invalidate a finding. Product plan steps should cite current E
-versions in `evidence_refs` when marked completed, but completion without
-evidence is permitted and returns an explicit recommendation to add it.
+versions in `evidence_refs` when marked completed. Direct tool results may
+instead use registered successful S references, including mixed E/S lists.
+Completion without evidence is permitted and returns an explicit recommendation
+to add it. S-only completion records provenance, not a validated finding.
 Provided references are checked deterministically: when validation is enabled
-they must be supported or user-provided; when disabled, saved unvalidated
-findings also qualify. Completing or re-completing a step must be a separate
+E references must be supported or user-provided; when disabled, saved unvalidated
+findings also qualify. Unknown S references are rejected. Completing or re-completing a step must be a separate
 model response from evidence mutations, including when a rejected mutation
 occurs in the same response. Protected findings survive pause/resume, JSON
 repair, replacement of the step's links and removal of the plan step; the
@@ -255,7 +260,9 @@ The Main agent has three separate plan tools:
   nor accepts `evidence_refs`.
 - `agent__complete_plan_step(step_id, evidence_refs=[])` marks one existing
   step completed. Save supporting evidence first when possible, then link its
-  current E-version references. An explicit empty list (or omitted
+  current E-version references. If the result is directly contained in a tool
+  response, link its S reference instead; both reference types may be combined.
+  An explicit empty list (or omitted
   `evidence_refs`) is accepted with a recommendation to create and link
   evidence. Call again for the same step to improve its links, providing the
   full replacement list rather than only newly added references. Repeating an

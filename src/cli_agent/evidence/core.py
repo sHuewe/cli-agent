@@ -355,13 +355,14 @@ class EvidenceStore:
 
 
     def _validated_record(self, args: dict) -> dict:
-        required = {"id", "type", "statement", "source_refs"}
-        if not isinstance(args, dict) or not required <= set(args) or set(args) - required:
-            raise EvidenceInputError("add_evidence requires id, type, statement, source_refs.")
+        required = {"id", "statement", "source_refs"}
+        if not isinstance(args, dict) or not required <= set(args) or set(args) - (required | {"type"}):
+            raise EvidenceInputError("add_evidence requires id, statement, source_refs; type defaults to hypothesis.")
+        evidence_type = args.get("type", "hypothesis")
         evidence_id = args["id"]
         if not isinstance(evidence_id, str) or not _ID.fullmatch(evidence_id):
             raise EvidenceInputError("Invalid evidence ID.")
-        if args["type"] not in ("observation", "calculation", "hypothesis"):
+        if evidence_type not in ("observation", "calculation", "hypothesis"):
             raise EvidenceInputError("Invalid evidence type.")
         statement = args["statement"]
         if not isinstance(statement, str) or not statement.strip() or len(statement) > 1200:
@@ -371,7 +372,7 @@ class EvidenceStore:
                for source in sources):
             raise EvidenceInputError("An evidence cannot support itself.")
         return {
-            "id": evidence_id, "type": args["type"], "statement": statement,
+            "id": evidence_id, "type": evidence_type, "statement": statement,
             "tool_calls": sources,
         }
 

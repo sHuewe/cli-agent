@@ -313,6 +313,52 @@ async def test_completion_without_evidence_then_refinement_and_replacement():
     assert state.plan is None
 
 
+@pytest.mark.asyncio
+async def test_complete_plan_step_accepts_registered_sources_and_mixed_references():
+    state = ProductEvidenceSession()
+    owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True)
+    ref = state.register_result("read-call", tool_name="sensor__read", content="21 C")
+    assert ref == "S1"
+    failed = state.register_result("failed", tool_name="sandbox__execute_code",
+                                   content="error", sandbox_exit_code=1)
+    context = state.register_context("knowledge", "reading", "21 C")
+    accepted = finding(state, "supported", status="supported")
+    unchecked = finding(state, "unchecked")
+    state.update_plan(plan())
+
+    async def close(refs):
+        status, raw = await _complete_plan_step(owner, {"step_id": "read", "evidence_refs": refs},
+                                                [], "complete")
+        return status, json.loads(raw)
+
+    status, response = await close([ref])
+    assert status == "success"
+    assert "not validated evidence" in response["message"]
+    assert state.plan["steps"][0]["evidence_refs"] == [ref]
+    assert not state.protected_evidence_ids
+
+    # Every reference must pass its own checks before any change is applied.
+    for refs in ([ref, "S999"], [ref, unchecked], [context], [failed], [ref, ref]):
+        before = copy.deepcopy(state.plan)
+        assert (await close(refs))[0] == "error"
+        assert state.plan == before
+        assert not state.protected_evidence_ids
+
+    state.update_plan({"steps": [{"id": "read", "description": "Retrieve reading"}]},
+                      operation="update", validation_required=True)
+    status, response = await close([ref, accepted])
+    assert status == "success"
+    assert "message" not in response
+    assert state.plan["steps"][0]["evidence_refs"] == [ref, accepted]
+    assert state.protected_evidence_ids == {"supported"}
+
+    status, response = await close([ref])
+    assert status == "success"
+    assert state.plan["steps"][0]["evidence_refs"] == [ref]
+    assert state.protected_evidence_ids == {"supported"}
+    assert (await close([ref]))[1]["status"] == "unchanged"
+
+
 @pytest.mark.parametrize("args", [
     {}, {"step_id": "missing"}, {"step_id": []}, {"step_id": "bad id"},
     {"step_id": "read", "status": "pending"},

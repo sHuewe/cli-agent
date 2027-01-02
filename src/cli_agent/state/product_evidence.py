@@ -101,6 +101,13 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
                 "current E references when available."
             )
             result["message"] = (result.get("message", "") + " " + message).strip()
+        elif all(ref.startswith("S") for ref in step["evidence_refs"]):
+            message = (
+                "Step completed with tool-result references, not validated evidence. "
+                "For significant findings, calculations or interpretations, creating and "
+                "linking evidence is recommended."
+            )
+            result["message"] = (result.get("message", "") + " " + message).strip()
         return result
 
     def _commit_plan(self, candidate, completing, *, validation_required, allow_completion, require_evidence):
@@ -112,7 +119,7 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
         if require_evidence and missing_refs:
             raise PlanValidationError(
                 f"Completed plan step {missing_refs[0]} requires evidence_refs containing "
-                "at least one current E-version reference. "
+                "at least one current E-version or registered tool-result S reference. "
                 "First save supporting evidence and wait for acceptance; then in a separate "
                 "model response use its current E-version references in evidence_refs. "
                 "Otherwise keep the step in progress. No changes were applied.",
@@ -122,18 +129,26 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
         refs = set()
         for step in completing:
             refs.update(step.get("evidence_refs", []))
-        if refs:
-            resolved = self.resolve_current_evidence_refs(sorted(refs))
+        source_refs = {ref for ref in refs if ref.startswith("S")}
+        evidence_refs = refs - source_refs
+        if source_refs:
+            registered = {source.get("source_ref") for source in self.tool_results.values()
+                          if source.get("source_kind", "tool") == "tool"
+                          and source.get("sandbox_exit_code", 0) == 0}
+            if not source_refs <= registered:
+                raise ValueError("Unknown or unsuccessful tool-result source reference.")
+        if evidence_refs:
+            resolved = self.resolve_current_evidence_refs(sorted(evidence_refs))
             accepted = {"supported", "user_provided"}
             if not validation_required:
                 accepted.add("not_validated")
             for step in completing:
                 if any(self.evidences[resolved[ref]].get("validation_status", "not_validated") not in accepted
-                       for ref in step["evidence_refs"]):
+                       for ref in step["evidence_refs"] if ref in evidence_refs):
                     raise ValueError(f"Plan step {step['id']} requires accepted evidence.")
         result = self._plan_state.plan_response(self.plan, candidate)
-        if refs:
-            self.protect_evidences(sorted(refs))
+        if evidence_refs:
+            self.protect_evidences(sorted(evidence_refs))
         self.plan = candidate
         return result
 

@@ -73,10 +73,13 @@ rewrites and merges pass the same gate when enabled.
 ### Evidence-backed plan completion
 
 Use `agent__complete_plan_step` to complete an existing plan step. Its
-`evidence_refs` should contain current E-version references. An empty list
+`evidence_refs` should contain current E-version references, or registered successful
+tool-result S references for steps whose result is directly in the tool response.
+Both kinds can be combined; S references establish provenance, not validated
+findings. An empty list
 (or omitted list) is accepted with a recommendation to create and link
 supporting evidence. Unknown or stale references and (with validation enabled)
-unvalidated findings reject the entire completion rather than silently dropping
+unvalidated E findings reject the entire completion rather than silently dropping
 links. Human-provided findings are accepted without a validator. Use a separate
 model response for completing the step after evidence mutations have resolved;
 mixed evidence-mutation and completion batches cannot complete a step.

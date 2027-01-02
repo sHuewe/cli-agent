@@ -53,6 +53,43 @@ def test_source_snapshot_api_is_plan_independent_and_does_not_reregister():
         session.get_source_snapshot("S999")
 
 
+@pytest.mark.parametrize("bad_type", [None, "", "fact"])
+def test_default_evidence_type_does_not_accept_explicit_invalid_values(bad_type):
+    state = EvidenceSession()
+    ref = state.register_result("call", tool_name="read", content="5")
+    args = {"id": "finding", "statement": "Capacity might be 5", "source_refs": [ref]}
+    with pytest.raises(EvidenceInputError, match="Invalid evidence type"):
+        state.add_evidence({**args, "type": bad_type})
+    assert not state.evidences
+    state.add_evidence(args)
+    assert state.evidences["finding"]["type"] == "hypothesis"
+
+
+async def test_native_add_evidence_omitted_type_defaults_and_is_validated():
+    state = EvidenceSession()
+    ref = state.add_context(kind="knowledge", label="spec", content="Capacity may be 5")
+
+    def save(messages, info):
+        tool = next(tool for tool in info.function_tools if tool.name == "agent__add_evidence")
+        schema = tool.parameters_json_schema
+        assert "type" not in schema["required"]
+        assert schema["properties"]["type"]["default"] == "hypothesis"
+        return ToolCallPart("agent__add_evidence", {"id": "finding", "statement": "Capacity may be 5",
+                                                   "source_refs": [ref]}, "add")
+
+    def validate(messages, info):
+        payload = json.loads(messages[-1].parts[-1].content)
+        assert payload["evidence"]["type"] == "hypothesis"
+        return verdict("supported")
+
+    agent = Agent(scripted(save, TextPart("done")), capabilities=[
+        EvidenceCapability(session=state, validation_enabled=True, validation_model=scripted(validate))
+    ])
+    await agent.run("Check capacity")
+    assert state.evidences["finding"]["type"] == "hypothesis"
+    assert state.evidences["finding"]["validation_status"] == "supported"
+
+
 async def test_native_sources_validation_projection_and_plan_independence():
     session = EvidenceSession()
     assert session.add_context(kind="knowledge", label="spec", content="Capacity is 5") == "C1"

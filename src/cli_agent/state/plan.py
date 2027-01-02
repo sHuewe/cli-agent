@@ -74,9 +74,9 @@ def validate_plan(value: Any) -> dict[str, Any]:
             raise ValueError("Invalid plan step status.")
         refs = step.get("evidence_refs", [])
         if (not isinstance(refs, list) or len(refs) > MAX_PLAN_EVIDENCE_REFS
-                or any(not isinstance(ref, str) or not re.fullmatch(r"E[1-9][0-9]{0,4}", ref)
+                or any(not isinstance(ref, str) or not re.fullmatch(r"[ES][1-9][0-9]{0,4}", ref)
                        for ref in refs) or len(refs) != len(set(refs))):
-            raise ValueError("Plan evidence_refs must be distinct E references (at most 16).")
+            raise ValueError("Plan evidence_refs must be distinct E or S references (at most 16).")
     return copy.deepcopy(value)
 
 
@@ -315,8 +315,11 @@ COMPLETE_PLAN_STEP_TOOL = {
             "Mark one existing plan step completed. Supply its step_id. "
             "Prefer saving evidence for the result with agent__add_evidence first, "
             "wait for acceptance, then pass the current E-version references in "
-            "evidence_refs in a separate model response. Never invent E references or use S/C refs. "
+            "evidence_refs in a separate model response. For steps whose result is directly "
+            "contained in a tool response, use its registered S reference instead. "
+            "E and S references may be combined. Never invent references or use C refs. "
             "Example: {\"step_id\": \"calculate_energy\", \"evidence_refs\": [\"E2\"]}. "
+            "For a data retrieval step: {\"step_id\": \"fetch_history\", \"evidence_refs\": [\"S1\"]}. "
             "An empty list is accepted but evidence-backed completion is recommended. "
             "Call again for the same step to improve its evidence links; the supplied "
             "list replaces the previous list (omit it only for no evidence). "
@@ -334,9 +337,9 @@ COMPLETE_PLAN_STEP_TOOL = {
                 },
                 "evidence_refs": {
                     "type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
-                    "uniqueItems": True, "items": {"type": "string", "pattern": "^E[1-9][0-9]{0,4}$"},
+                    "uniqueItems": True, "items": {"type": "string", "pattern": "^[ES][1-9][0-9]{0,4}$"},
                     "default": [],
-                    "description": "Current accepted E references supporting the result. "
+                    "description": "Current accepted E references and/or registered successful tool-result S references. "
                     "Provide the complete replacement list; [] is accepted but evidence is recommended.",
                 },
             },

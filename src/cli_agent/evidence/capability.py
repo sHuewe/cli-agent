@@ -40,7 +40,8 @@ _INSTRUCTIONS = """Maintain concise source-linked working findings using agent__
 agent__update_evidence and agent__remove_evidence. Save significant derived findings
 during investigation; do not copy all raw sources. Use only host-issued S (tool),
 C (context or user prompt) and E (existing finding versions) references. Distinguish
-observations, calculations and hypotheses. Each finding needs its own supporting
+observations, calculations and hypotheses; explicitly specify the type when known
+(omitted type defaults to hypothesis). Each finding needs its own supporting
 sources. Prefer results directly supporting the claim, including deterministic
 analysis outputs with host-recorded lineage; cite other sources for necessary premises.
 If agent__get_source is offered, the compacted_sources catalog lists recoverable
@@ -425,9 +426,12 @@ class EvidenceCapability(AbstractCapability):
         self.session.sync_evidence_sources()
         return self._with_state(self.project_registered(messages), ctx.run_id)
 
-    async def _add(self, ctx: RunContext, id: str, type: EvidenceType,
-                   statement: str, source_refs: list[str]) -> dict:
-        """Save a new finding with one or more exact S/C/E source references."""
+    async def _add(self, ctx: RunContext, id: str, statement: str, source_refs: list[str],
+                   type: EvidenceType = "hypothesis") -> dict:
+        """Save a new finding with exact S/C/E source references. Specify observation
+        for direct facts, calculation for computed results or hypothesis for uncertain
+        interpretations. If omitted, type defaults to hypothesis.
+        """
         return await self._operation(ctx, "add_evidence", dict(id=id, type=type, statement=statement,
                                                                source_refs=source_refs))
 
