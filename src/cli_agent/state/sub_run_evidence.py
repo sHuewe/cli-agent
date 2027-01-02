@@ -49,7 +49,7 @@ def prepare_delegated_evidence(parent: ProductEvidenceSession, ids: list[str]) -
         if isinstance(entry.get("workspace_path"), str):
             artifact_refs.add(entry["workspace_path"])
         artifact_refs.update(item["artifact"] for item in entry.get("artifacts", []))
-    local = ProductEvidenceSession()
+    local = ProductEvidenceSession(compaction=parent.compaction)
     local._lineage_artifact_scope = artifact_refs
     # Inherited payloads are for validating delegated findings, not for
     # model-facing source recall. Only child-produced tool results qualify.

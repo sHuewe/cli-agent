@@ -283,7 +283,7 @@ def test_set_server_enabled_rejects_unknown_server(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("sub_run_enabled", [True, False])
 @pytest.mark.parametrize("tool_name", [
-    "update_evidence", "remove_evidence", "update_plan", "add_evidence",
+    "update_evidence", "remove_evidence", "update_plan", "complete_plan_step", "add_evidence",
     "publish_artifact", "start_sub_run", "request_image_extraction", "future_internal_tool",
 ])
 def test_start_server_rejects_collision_with_internal_tool(

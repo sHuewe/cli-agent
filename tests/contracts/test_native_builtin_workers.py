@@ -122,28 +122,19 @@ async def test_data_artifact_pipeline_without_os_access(contract, monkeypatch):
         assert not any('"v":2' in s["content"] for s in sources)
         return json.dumps({"status": "supported", "reason": "source lineage verified"})
 
-    def recall_ancestor(req):
-        assert contains(req, "supported")
-        assert "agent__get_source" in offered(req)
-        state_message = next(m["content"] for m in req["messages"]
-                             if "[cli-agent evidence state:" in str(m.get("content", "")))
-        state = json.loads(state_message.split("\n", 1)[1])
-        assert source_refs[0] in state["compacted_sources"]
-        return calls(call("agent__get_source", {"source_ref": source_refs[0]}))
-
     def reuse_ancestor(req):
-        recalled = last_tool(req)
-        assert recalled["source_ref"] == source_refs[0]
-        assert recalled["metadata_only"] is True
-        assert json.loads(recalled["content"])["workspace_path"] == artifact_refs[0]
-        assert '"v":2' not in recalled["content"]
         assert contains(req, "supported")
         calls_in_context = [c["function"]["name"] for m in req["messages"] for c in m.get("tool_calls") or []]
         assert "data__wrap_data" in calls_in_context
         assert "data__analyze_intervals" in calls_in_context
-        compacted = [json.loads(m["content"]) for m in req["messages"]
-                     if m.get("role") == "tool" and '"compacted":' in m.get("content", "")]
-        assert {item["source_ref"] for item in compacted} == set(source_refs[:2])
+        results = [json.loads(m["content"]) for m in req["messages"]
+                   if m.get("role") == "tool"]
+        retained = {item["source_ref"]: item for item in results if item.get("source_ref") in source_refs[:2]}
+        assert set(retained) == set(source_refs[:2])
+        for ref, path in zip(source_refs[:2], artifact_refs[:2]):
+            assert retained[ref]["workspace_path"] == path
+            assert retained[ref]["evidence_refs"] == ["E1"]
+            assert not retained[ref].get("compacted")
         assert "data__export_data" in calls_in_context
         state_message = next(m["content"] for m in req["messages"]
                              if "[cli-agent evidence state:" in str(m.get("content", "")))
@@ -176,7 +167,7 @@ async def test_data_artifact_pipeline_without_os_access(contract, monkeypatch):
         assert not contains(req, foreign_canary)
         return "done"
 
-    contract.provider.script(start, analyze, export, evidence, validate, recall_ancestor, reuse_ancestor, publish, deny_workspace, deny_foreign, verify)
+    contract.provider.script(start, analyze, export, evidence, validate, reuse_ancestor, publish, deny_workspace, deny_foreign, verify)
     try:
         async with contract.builder(with_data=True).build() as agent:
             result = await agent.ask("Analyze and export the dataset")
@@ -184,7 +175,7 @@ async def test_data_artifact_pipeline_without_os_access(contract, monkeypatch):
             assert len(artifact_refs) == 3
             assert "integral_value_seconds" in (contract.workspace / artifact_refs[-1]).read_text()
             assert any(t.name == "agent__publish_artifact" and t.status == "success" for t in result.tool_calls)
-            assert any(t.name == "agent__get_source" and t.status == "success" for t in result.tool_calls)
+            assert not any(t.name == "agent__get_source" for t in result.tool_calls)
             rejected = [t for t in result.tool_calls if t.name == "data__preview_data" and t.status == "error"]
             assert any(t.name == "data__preview_data" and t.status == "success" for t in result.tool_calls)
             assert len(rejected) == 2 and all(t.status == "error" for t in rejected)
@@ -192,3 +183,98 @@ async def test_data_artifact_pipeline_without_os_access(contract, monkeypatch):
         assert (contract.workspace / foreign_path).is_file()
     finally:
         foreign.cleanup()
+
+
+async def test_managed_select_data_repairs_sort_shape_and_limits_artifact(contract):
+    import json
+
+    paths = []
+
+    def last_tool(req):
+        return [m["content"] for m in req["messages"] if m["role"] == "tool"][-1]
+
+    def start(req):
+        schema = next(t["function"]["parameters"] for t in req["tools"]
+                      if t["function"]["name"] == "data__select_data")
+        assert schema["properties"]["sort_by"]["type"] == "array"
+        assert "anyOf" not in schema["properties"]["sort_by"]
+        return calls(call("data__wrap_data", {
+            "content": '[{"name":"a","value":2},{"name":"b","value":9},{"name":"c","value":7}]'
+        }))
+
+    def invalid(req):
+        paths.append(json.loads(last_tool(req))["workspace_path"])
+        return calls(call("data__select_data", {
+            "path": paths[0], "sort_by": {"column": "value", "order": "asc"}, "limit": 2,
+        }))
+
+    def retry(req):
+        assert "sort_by must be an array" in last_tool(req)
+        return calls(call("data__select_data", {
+            "path": paths[0], "sort_by": {"column": "value"}, "descending": True,
+            "records_path": None, "limit": 2,
+        }))
+
+    def verify(req):
+        meta = json.loads(last_tool(req))
+        paths.append(meta["workspace_path"])
+        assert meta["row_count"] == 2 and meta["summary"]["limit"] == 2
+        assert [row["name"] for row in meta["sample_rows"]] == ["b", "c"]
+        return "done"
+
+    contract.provider.script(start, invalid, retry, verify)
+    async with contract.builder(with_data=True).build() as agent:
+        result = await agent.ask("Find the two largest rows.")
+        assert result.answer == "done"
+        # Invalid input was rejected before dispatch (and was visible in retry()).
+        assert [t.status for t in result.tool_calls if t.name == "data__select_data"] == ["success"]
+        artifact = json.loads((contract.workspace / paths[1]).read_text())
+        assert [row["name"] for row in artifact["rows"]] == ["b", "c"]
+
+
+async def test_data_lineage_compacts_older_artifact_without_evidence_and_keeps_pointer(contract):
+    import json
+
+    contract.project(extra="[agent.evidence_compaction]\nvisible_result_budget_bytes = 1\n"
+                           "keep_recent_tool_results = 1\n")
+    root = {}
+
+    def tool_returns(req):
+        return [json.loads(message["content"]) for message in req["messages"] if message["role"] == "tool"]
+
+    def start(req):
+        rows = [{f"value_{column}": row + column for column in range(12)} for row in range(5)]
+        return calls(call("data__wrap_data", {"content": json.dumps(rows)}))
+
+    def select(req):
+        root.update(tool_returns(req)[-1])
+        return calls(call("data__select_data", {"path": root["workspace_path"],
+                                               "columns": ["value_0"], "limit": 2}))
+
+    def reuse(req):
+        results = tool_returns(req)
+        original = next(item for item in results if item["source_ref"] == root["source_ref"])
+        assert original["compacted"] is True
+        assert original["evidence_refs"] == []
+        assert results[-1].get("row_count") == 2, results[-1]  # latest derived result stays visible
+        context = next(message["content"] for message in req["messages"]
+                       if "[cli-agent evidence state:" in str(message.get("content", "")))
+        state = json.loads(context.split("\n", 1)[1])
+        assert not state["evidences"]
+        catalog = state["compacted_sources"][root["source_ref"]]
+        assert catalog["workspace_path"] == root["workspace_path"]
+        assert catalog["records_path"] == root["records_path"]
+        return calls(call("data__preview_data", {"path": catalog["workspace_path"],
+                                                "records_path": catalog["records_path"]}))
+
+    def done(req):
+        page = tool_returns(req)[-1]
+        if isinstance(page.get("result"), str):
+            page = json.loads(page["result"])
+        assert page.get("row_count") == 5, page
+        return "done"
+
+    contract.provider.script(start, select, reuse, done)
+    async with contract.builder(with_data=True).build() as agent:
+        result = await agent.ask("Select some rows and inspect the original data.")
+        assert result.answer == "done"

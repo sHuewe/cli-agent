@@ -11,12 +11,16 @@ from typing import Annotated, Any, Callable, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from cli_agent.native.builtin_toolsets import DataFunctionToolset, RAW_RESULT_METADATA, export_mcp_tools
 from cli_agent.security.mcp_path_policy import read_path_policy
 from cli_agent.settings.config import AppConfig, McpServerConfig, default_config_file, load_config
 from cli_agent.data.data_operations import DataOperationError, DataOperations, MAX_DATA_ROWS, MAX_SAMPLE_ROWS
+from cli_agent.data.select_arguments import (
+    normalize_columns, normalize_sort_by, normalize_filters, omit_null_default,
+)
 from cli_agent.data.dataframe_types import DataFrameInput, DataFrameSource, DerivedColumn, RecordsPath, ResampleAggregation
 from cli_agent.platform.logging_setup import configure_logging
 from cli_agent.platform.os_operations import AllowedPath, Workspace, WorkspaceError
@@ -48,6 +52,46 @@ class DataFilter:
     column: str
     op: FilterOperator
     value: FilterValue = None
+
+
+@dataclass(frozen=True)
+class SelectDataFilter(DataFilter):
+    """Select-only filter; reject unknown keys instead of silently ignoring them."""
+
+    __pydantic_config__ = ConfigDict(extra="forbid")
+
+
+# Keep null accepted by the worker for older clients, but advertise one
+# canonical non-null type per optional parameter. The product normalizes
+# explicit null and the narrowly supported shorthand before its schema guard.
+SelectColumns = Annotated[
+    Annotated[list[str], Field(min_length=1)] | SkipJsonSchema[None],
+    BeforeValidator(normalize_columns),
+    Field(description='Columns to keep, e.g. ["time", "value"]. Omit to keep all columns.',
+          json_schema_extra=omit_null_default),
+]
+SelectSortBy = Annotated[
+    Annotated[list[str], Field(min_length=1)] | SkipJsonSchema[None],
+    BeforeValidator(normalize_sort_by),
+    Field(description='Columns to sort by, e.g. ["integral_value_seconds"]. Use descending separately.',
+          json_schema_extra=omit_null_default),
+]
+SelectFilters = Annotated[
+    list[SelectDataFilter] | SkipJsonSchema[None],
+    BeforeValidator(normalize_filters),
+    Field(description='AND-combined filters, e.g. [{"column":"value","op":"gt","value":0}].',
+          json_schema_extra=omit_null_default),
+]
+SelectRecordsPath = Annotated[
+    str | SkipJsonSchema[None],
+    Field(description="Omit for a unique JSON table. Otherwise copy the exact records_path for this file.",
+          json_schema_extra=omit_null_default),
+]
+SelectLimit = Annotated[
+    Annotated[int, Field(strict=True, ge=1, le=MAX_DATA_ROWS)] | SkipJsonSchema[None],
+    Field(description="Maximum output rows after filtering and sorting. Omit to retain all matching rows.",
+          json_schema_extra=omit_null_default),
+]
 
 
 class DataAggregation(BaseModel):
@@ -324,32 +368,36 @@ def create_data_toolset(
 
     @tools.tool_plain(metadata=RAW_RESULT_METADATA)
     def select_data(
-        path: str,
-        table_index: int = 0,
-        columns: list[str] | None = None,
-        filters: list[DataFilter] | None = None,
-        sort_by: list[str] | None = None,
-        descending: bool = False,
-        records_path: RecordsPath = None,
+        path: Annotated[str, Field(min_length=1, description="Exact workspace_path of the source dataset.")],
+        table_index: Annotated[int, Field(strict=True, ge=0, description="Markdown table index (default 0).")] = 0,
+        columns: SelectColumns = None,
+        filters: SelectFilters = None,
+        sort_by: SelectSortBy = None,
+        descending: Annotated[bool, Field(strict=True, description="true sorts largest values first; default false.")] = False,
+        records_path: SelectRecordsPath = None,
+        limit: SelectLimit = None,
     ) -> CallToolResult:
         """Select columns, filter rows or sort a workspace dataset.
 
-        Use the source workspace_path as path; omit records_path for a unique
-        JSON table. Otherwise use that artifact's exact pointer (not always
-        '/rows'). Filters are column/op/value objects combined with AND.
+        For the three largest rows, use path from the source's workspace_path,
+        sort_by=["integral_value_seconds"], descending=true, limit=3.
+        Omit records_path for a unique JSON table; otherwise copy its exact pointer.
+        Filters are column/op/value objects combined with AND.
         Avoid a no-op copy: pass the original artifact directly to analysis
         tools when no selection, filtering or sorting is needed.
         Do not remove samples by value before time-series integration or
-        interval analysis. All matching rows are stored in the new artifact;
-        the model receives metadata and a bounded preview, not all rows.
+        interval analysis. limit applies after filtering and sorting and limits
+        the new artifact, not just its preview. Omit it to keep all matching rows.
+        The model receives metadata and a bounded preview, not all rows.
         """
         result_columns, result_rows = operations._select_records(
-            path, table_index=table_index, columns=columns,
-            filters=_serialize_filters(filters), sort_by=sort_by,
-            descending=descending, records_path=records_path,
+            path, table_index=table_index, columns=normalize_columns(columns),
+            filters=_serialize_filters(normalize_filters(filters)), sort_by=normalize_sort_by(sort_by),
+            descending=descending, records_path=records_path, limit=limit,
         )
         try:
-            return structured_table_result(result_columns, result_rows, operation="select_data")
+            return structured_table_result(result_columns, result_rows, operation="select_data",
+                                           summary={"limit": limit} if limit is not None else None)
         except (ValueError, TypeError, OverflowError) as exc:
             raise DataOperationError(str(exc)) from exc
 

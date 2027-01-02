@@ -25,7 +25,7 @@ class Coordinator:
         return [
             {"type": "function", "function": {"name": name}}
             for name in (
-                "agent__start_sub_run", "agent__create_plan", "agent__update_plan",
+                "agent__start_sub_run", "agent__create_plan", "agent__update_plan", "agent__complete_plan_step",
                 "agent__publish_artifact", "server__read",
             )
         ]
@@ -92,6 +92,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
         assert "agent__start_sub_run" not in names
         assert "agent__update_plan" not in names
         assert "agent__create_plan" not in names
+        assert "agent__complete_plan_step" not in names
         assert "agent__publish_artifact" not in names
         local.register_result("child-call", tool_name="server__read", content="Child calculation input")
         local.add_evidence({
@@ -123,7 +124,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
     assert parent.evidences[promoted_id]["statement"] == "Child calculation"
     assert "plan_step_id" not in parent.evidences[promoted_id]
     assert parent.evidences[promoted_id]["tool_calls"][0]["call_id"] == "child-call"
-    assert "child-call" in parent.compacted
+    assert "child-call" not in parent.compacted
     assert parent.tool_results["child-call"]["source_ref"] == "S3"
     assert agent._sub_runs[0]["status"] == "completed"
 

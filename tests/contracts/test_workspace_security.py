@@ -190,8 +190,11 @@ async def test_direct_sdk_tools_enforce_policy_and_do_not_mutate_dialogue(contra
 @pytest.mark.parametrize("path_case", ["ordinary", "parent", "sensitive"])
 async def test_native_utf8_read_through_real_sdk_and_os_server(contract, path_case):
     sentinel = "NATIVE-READ-EXCLUSIVE"
+    # contains() inspects the full model history (including system prompts).
+    # Use a unique marker so ordinary prompt wording cannot fake a data leak.
+    excluded_line = "NATIVE-READ-EXCLUDED-LINE"
     filename = {"ordinary": "native.txt", "parent": "../native.txt", "sensitive": ".env"}[path_case]
-    (contract.workspace / filename).write_text("first\n" + sentinel, encoding="utf-8")
+    (contract.workspace / filename).write_text(excluded_line + "\n" + sentinel, encoding="utf-8")
 
     def read(req):
         assert "os__read_text_file" in offered(req)
@@ -201,7 +204,7 @@ async def test_native_utf8_read_through_real_sdk_and_os_server(contract, path_ca
 
     def finish(req):
         assert contains(req, sentinel) is (path_case == "ordinary")
-        assert not contains(req, "first")
+        assert not contains(req, excluded_line)
         return "done"
 
     contract.provider.script(read, finish)

@@ -937,3 +937,16 @@ def test_invalid_phase_output_modes_are_rejected(tmp_path, section, value):
     path.write_text(f"[agent.{section}]\noutput_mode = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="output_mode"):
         load_config(path)
+
+
+def test_evidence_compaction_project_overrides_and_runtime_options(tmp_path):
+    from cli_agent.evidence.compaction import EvidenceCompactionConfig
+    from cli_agent.settings.project_config import agent_role_options
+
+    config_file = tmp_path / "global.toml"
+    config_file.write_text("[agent.evidence_compaction]\nimmediate_threshold_bytes = 4096\n"
+                           "visible_result_budget_bytes = 6000\nkeep_recent_tool_results = 5\n")
+    _project(tmp_path, "[agent.evidence_compaction]\nvisible_result_budget_bytes = 18000\n")
+    config = load_config(config_file, workspace=tmp_path)
+    assert config.agent.evidence_compaction == EvidenceCompactionConfig(4096, 18000, 5)
+    assert agent_role_options(tmp_path, config.agent)["evidence_compaction"] == config.agent.evidence_compaction

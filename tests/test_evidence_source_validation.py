@@ -21,7 +21,7 @@ def test_context_sources_are_stable_and_not_compacted():
     tool = state.register_result("call-1", tool_name="matches", content="Schmidt lost two matches")
     state.add_evidence({"id": "finding", "type": "observation",
                         "statement": "Schmidt lost two matches", "source_refs": [ref, tool]})
-    assert state.compacted == {"call-1"}
+    assert not state.compacted
     assert state.model_snapshot()["evidences"][0]["source_refs"] == [ref, tool]
     assert payload["local_reference_file"]["content"] == "Schmidt,1134"
 

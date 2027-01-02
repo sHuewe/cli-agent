@@ -667,3 +667,56 @@ def test_route_replaced_during_schema_validation_never_requests_approval(monkeyp
     assert agent.approvals == []
     assert not session.calls and not replacement.calls
     assert "no longer authorized" in messages[-1]["content"]
+
+
+def _select_schema():
+    from cli_agent.data.data_mcp_server import create_server
+    from cli_agent.data.data_operations import DataOperations
+    return create_server(DataOperations(None), access="read")._tool_manager.get_tool("select_data").parameters
+
+
+@pytest.mark.parametrize("sort_by", ["value", {"column": "value"}, ["value"]])
+def test_builtin_select_repairs_unambiguous_arguments_before_schema_validation(sort_by):
+    name = "data__select_data"
+    agent = ToolAgent(schemas={name: _select_schema()})
+    session = FakeSession()
+    config = McpServerConfig(name="data", command="unused", built_in=True)
+    raw = {"path": "source.json", "records_path": None, "sort_by": sort_by, "limit": 3,
+           "columns": "value", "filters": {"column": "value", "op": "gt", "value": 0}}
+    _, _, transient = _run(agent=agent, tool_calls=[_tool_call(name, raw)],
+                           routes={name: (session, "select_data", config)})
+    assert not transient
+    assert session.calls == [("select_data", {"path": "source.json", "sort_by": ["value"],
+                              "limit": 3, "columns": ["value"],
+                              "filters": [{"column": "value", "op": "gt", "value": 0}]})]
+    assert raw["sort_by"] == sort_by and raw["records_path"] is None
+
+
+@pytest.mark.parametrize("built_in,server_name,sort_by,expected_hint", [
+    (True, "data", {"column": "value", "order": "asc"}, True),
+    (True, "data", [{"column": "value"}], True),
+    (False, "data", "value", False),
+    (True, "other", "value", False),
+])
+def test_select_repair_is_scoped_and_invalid_forms_are_rejected(built_in, server_name, sort_by, expected_hint):
+    name = f"{server_name}__select_data"
+    agent = ToolAgent(schemas={name: _select_schema()})
+    session = FakeSession()
+    config = McpServerConfig(name=server_name, command="unused", built_in=built_in)
+    _, messages, transient = _run(agent=agent,
+        tool_calls=[_tool_call(name, {"path": "input.json", "sort_by": sort_by})],
+        routes={name: (session, "select_data", config)})
+    assert not session.calls and not agent.approvals and transient
+    assert ("sort_by must be an array" in messages[-1]["content"]) is expected_hint
+
+
+def test_builtin_select_repair_does_not_bypass_other_schema_checks():
+    name = "data__select_data"
+    agent = ToolAgent(schemas={name: _select_schema()})
+    session = FakeSession()
+    config = McpServerConfig(name="data", command="unused", built_in=True)
+    _, messages, transient = _run(agent=agent, tool_calls=[
+        _tool_call(name, {"path": "input.json", "sort_by": "value", "limit": -1})],
+        routes={name: (session, "select_data", config)})
+    assert not session.calls and transient
+    assert "limit must be an integer" in messages[-1]["content"]

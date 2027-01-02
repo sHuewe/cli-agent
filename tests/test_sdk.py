@@ -1375,3 +1375,36 @@ def test_sdk_phase_output_mode_overrides():
     assert agent._config.agent.sub_run.output_mode == "prompted"
     with pytest.raises(ValueError, match="output_mode"):
         AgentBuilder().with_project_config(planning_output_mode="text")
+
+
+def test_sdk_evidence_compaction_reaches_runtime_and_survives_reset(tmp_path):
+    from cli_agent.evidence.compaction import EvidenceCompactionConfig
+    from cli_agent.platform.execution import ExecutionDependencies, OneShotRunOptions, prepare_agent
+    from cli_agent.settings.admin_config import AdminConfig
+    from cli_agent.runtime.agent import CliAgent
+
+    built = AgentBuilder().with_project_config(workspace=tmp_path, evidence_compaction={
+        "immediate_threshold_bytes": 2048, "visible_result_budget_bytes": 12000,
+        "keep_recent_tool_results": 2,
+    }).build()
+    expected = EvidenceCompactionConfig(2048, 12000, 2)
+    assert built._config.agent.evidence_compaction == expected
+    captured = {}
+
+    class FakeAgent:
+        def __init__(self, _workspace, _client, _servers, **kwargs):
+            captured.update(kwargs)
+
+    deps = ExecutionDependencies(configure_logging=lambda *_: None,
+                                 create_model_client=lambda *_a, **_k: object(),
+                                 agent_type=FakeAgent)
+    prepare_agent(OneShotRunOptions(workspace=tmp_path, prompt="test"),
+                  dependencies=deps, project_config=built._config, admin_config=AdminConfig())
+    assert captured["evidence_compaction"] == expected
+    agent = CliAgent(tmp_path, object(), (), evidence_compaction=expected)
+    assert agent._evidence_state.compaction == expected
+    agent.reset_history()
+    assert agent._evidence_state.compaction == expected
+
+    with pytest.raises(ValueError, match="agent.evidence_compaction"):
+        AgentBuilder().with_project_config(evidence_compaction={"keep_recent_tool_results": True})

@@ -48,6 +48,9 @@ The separate Vision model inherits the effective retry policy.
 | `agent.evidence_enabled` | boolean; `true` | Enable Evidence and plan tools; false also disables sub-runs. |
 | `agent.sub_runs_enabled` | boolean; `true` | Enable bounded delegation when Evidence is enabled. |
 | `agent.evidence_validation_enabled` | boolean; `false` | Enable optional evidence validation phase. |
+| `agent.evidence_compaction.immediate_threshold_bytes` | nonnegative integer; `5120` | Compact recoverable evidence-linked results above this UTF-8 byte size immediately. |
+| `agent.evidence_compaction.visible_result_budget_bytes` | nonnegative integer; `32768` | Soft visible tool-result and recall-catalog byte budget. Zero disables budget-based compaction. |
+| `agent.evidence_compaction.keep_recent_tool_results` | nonnegative integer; `3` | Protect the newest registered source/recall returns from budget-based compaction. |
 | `agent.mcp_tool_timeout` | positive finite number; `600` | Per-tool MCP timeout (seconds), not total run timeout. |
 | `agent.planning_enabled` | boolean; `false` | Replace broad initial Knowledge retrieval with adaptive preparation. |
 | `agent.max_planning_tool_calls` | nonnegative integer; `10` | Planning tool-attempt budget. |

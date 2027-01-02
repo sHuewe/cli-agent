@@ -21,6 +21,9 @@ from cli_agent.runtime.tool_result_delivery import deliver_mcp_result
 from cli_agent.security.audit import record_security_event
 from cli_agent.security.mcp_limits import MCP_TOOL_CALL_TIMEOUT_SECONDS, await_mcp_operation
 from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments_async
+from cli_agent.data.select_arguments import (
+    is_builtin_select_data, normalize_select_data_arguments, select_data_validation_hint,
+)
 from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.state.agent_types import ToolRoute
 from cli_agent.state.product_sources import product_result_metadata
@@ -185,6 +188,9 @@ async def _admit_mcp_call(call, routes, enabled_server_names, arguments):
         raise RuntimeError(
             f"No registered input schema is available for MCP tool {exposed_name!r}."
         )
+    builtin_select = is_builtin_select_data(server_config, original_name)
+    if builtin_select:
+        arguments = normalize_select_data_arguments(arguments)
     validation_error = await validate_mcp_tool_arguments_async(
         tool_name=str(exposed_name), schema=input_schema, arguments=arguments,
     )
@@ -192,7 +198,8 @@ async def _admit_mcp_call(call, routes, enabled_server_names, arguments):
         record_security_event(agent, "tool_rejected", "schema_rejected", identifier=exposed_name)
         call.reject(
             "Tool arguments do not match the input schema provided "
-            f"by the MCP server: {validation_error}",
+            f"by the MCP server: {validation_error}"
+            + (" " + select_data_validation_hint(validation_error) if builtin_select else ""),
         )
         logger.info("tool_call_schema_rejected phase=%s name=%s", phase, exposed_name)
         return None

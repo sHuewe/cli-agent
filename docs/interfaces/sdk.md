@@ -178,6 +178,7 @@ correspond to `ModelConfig` in `cli_agent.settings.config`.
 | `context_length` | `int \| None` | Positive context size or `None` |
 | `retry` | `ModelRetryPolicy \| dict \| None` | Configured model retry policy, equivalent to `[model.retry]`; default `None` (no retries) |
 | `timezone` | `str \| None` | Agent's configured timezone |
+| `evidence_compaction` | `EvidenceCompactionConfig \| dict` | Configures immediate compaction threshold, soft tool-result byte budget and recent source protection (same fields as `[agent.evidence_compaction]`). |
 | `mcp_tool_timeout` | `float` | Per-MCP-tool timeout in seconds (including direct SDK calls and Knowledge reentry); default `600.0` |
 | `planning_enabled` | `bool` | Enable adaptive preparation before Main (default `false`) |
 | `max_planning_tool_calls` | `int` | Maximum read-only preparation tool calls (default `10`; zero disables tools in preparation) |
@@ -263,6 +264,7 @@ agent = (
             "knowledge_reentry__request_additional_knowledge",
             "agent__create_plan",
             "agent__update_plan",
+            "agent__complete_plan_step",
             "agent__add_evidence",
             "agent__update_evidence",
         ),

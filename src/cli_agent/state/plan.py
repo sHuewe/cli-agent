@@ -74,9 +74,9 @@ def validate_plan(value: Any) -> dict[str, Any]:
             raise ValueError("Invalid plan step status.")
         refs = step.get("evidence_refs", [])
         if (not isinstance(refs, list) or len(refs) > MAX_PLAN_EVIDENCE_REFS
-                or any(not isinstance(ref, str) or not re.fullmatch(r"E[1-9][0-9]{0,4}", ref)
+                or any(not isinstance(ref, str) or not re.fullmatch(r"[ES][1-9][0-9]{0,4}", ref)
                        for ref in refs) or len(refs) != len(set(refs))):
-            raise ValueError("Plan evidence_refs must be distinct E references (at most 16).")
+            raise ValueError("Plan evidence_refs must be distinct E or S references (at most 16).")
     return copy.deepcopy(value)
 
 
@@ -94,17 +94,23 @@ class PlanState:
             "goal": plan["goal"],
             "steps": [
                 {"id": step["id"], "status": step["status"],
-                 **({"evidence_refs": list(step["evidence_refs"])} if "evidence_refs" in step else {})}
+                 **{key: list(step[key]) for key in ("evidence_refs", "evidence_ids", "source_refs") if key in step}}
                 for step in plan["steps"]
             ],
         }
 
     @classmethod
-    def plan_response(cls, before: dict | None, after: dict) -> dict:
+    def plan_response(cls, before: dict | None, after: dict, *, project=None) -> dict:
         """Describe the committed plan change for the model."""
         kind = "created" if before is None else (
             "unchanged" if before == after else "updated"
         )
+        # Compare the committed versions for status, but describe links using
+        # the caller's model-facing projection when provided.
+        raw_old = {step["id"]: step for step in before["steps"]} if before else {}
+        raw_new = {step["id"]: step for step in after["steps"]}
+        if project is not None:
+            before, after = project(before), project(after)
         changes = []
         old_steps = {step["id"]: step for step in before["steps"]} if before else {}
         new_steps = {step["id"]: step for step in after["steps"]}
@@ -115,11 +121,14 @@ class PlanState:
             else:
                 fields = {
                     key: {"before": copy.deepcopy(previous.get(key)), "after": copy.deepcopy(step.get(key))}
-                    for key in ("description", "status", "evidence_refs")
+                    for key in ("description", "status", "evidence_refs", "evidence_ids", "source_refs")
                     if previous.get(key) != step.get(key)
                 }
                 if fields:
                     changes.append({"id": step_id, "action": "changed", "fields": fields})
+                elif raw_old[step_id].get("evidence_refs") != raw_new[step_id].get("evidence_refs"):
+                    # Re-completion can bind the same ID to a new human-edited version.
+                    changes.append({"id": step_id, "action": "changed", "evidence_version_changed": True})
         for step_id in old_steps:
             if step_id not in new_steps:
                 changes.append({"id": step_id, "action": "removed"})
@@ -147,6 +156,20 @@ class PlanState:
                 "No plan exists yet. Use agent__create_plan with goal and complete steps. "
                 "No changes were applied."
             )
+        if operation is not None and isinstance(args, dict) and {"evidence_refs", "evidence_ids", "source_refs"}.intersection(args):
+            raise PlanValidationError(
+                "Use agent__complete_plan_step with step_id, evidence_ids and source_refs "
+                "to complete or re-complete a step. No changes were applied."
+            )
+        if operation is not None and isinstance(args, dict) and isinstance(args.get("steps"), list):
+            if any(isinstance(step, dict) and (
+                step.get("status") == "completed" or {"evidence_refs", "evidence_ids", "source_refs"}.intersection(step)
+            ) for step in args["steps"]):
+                raise PlanValidationError(
+                    "Create/update plan cannot set completed or evidence links. "
+                    "Use agent__complete_plan_step with step_id, evidence_ids and source_refs "
+                    "after creating the step. No changes were applied."
+                )
         if operation == "create" and isinstance(args, dict) and set(args) - {"goal", "steps"}:
             raise ValueError("Create plan accepts only goal and steps; omit remove_step_ids.")
         if not isinstance(args, dict) or set(args) - {"goal", "steps", "remove_step_ids"}:
@@ -157,7 +180,7 @@ class PlanState:
             if missing or details:
                 raise PlanValidationError(
                     "No plan exists yet. Initial plan requires goal and complete steps. "
-                    "Every step, including completed steps, requires id, description and status. "
+                    "Every step requires id, description and status. "
                     "No changes were applied; retry with a complete plan.",
                     **({"missing_fields": missing} if missing else {}), **details,
                 )
@@ -203,6 +226,29 @@ class PlanState:
             candidate = self._validate_plan(candidate)
         return candidate
 
+    def propose_completion(self, args: dict) -> dict:
+        """Complete an existing step or replace its evidence links atomically."""
+        if self.plan is None:
+            raise PlanValidationError(
+                "No plan exists yet. Use agent__create_plan first. No changes were applied."
+            )
+        if not isinstance(args, dict) or set(args) - {"step_id", "evidence_refs"}:
+            raise PlanValidationError(
+                "complete_plan_step accepts only step_id and evidence_refs (a list, optionally empty)."
+            )
+        if "step_id" not in args:
+            raise PlanValidationError("complete_plan_step requires step_id.", missing_fields=["step_id"])
+        step_id = args["step_id"]
+        if not isinstance(step_id, str) or not _ID.fullmatch(step_id):
+            raise PlanValidationError("Invalid step_id. Use an existing plan step ID.")
+        candidate = copy.deepcopy(self.plan)
+        step = next((item for item in candidate["steps"] if item["id"] == step_id), None)
+        if step is None:
+            raise PlanValidationError("Unknown step_id. Use an existing plan step ID.")
+        step["status"] = "completed"
+        step["evidence_refs"] = args.get("evidence_refs", [])
+        return self._validate_plan(candidate)
+
     def update(self, args):
         candidate = self.propose(args)
         result = self.plan_response(self.plan, candidate)
@@ -212,14 +258,8 @@ class PlanState:
 
 CREATE_PLAN_TOOL_NAME = "agent__create_plan"
 PLAN_TOOL_NAME = "agent__update_plan"
-PLAN_TOOL_NAMES = frozenset({CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME})
-
-_COMPLETION_RULE = (
-    "To mark a step completed, first save supporting evidence and wait for acceptance "
-    "(validation if enabled). In a separate model response, supply its current E-version "
-    "references in evidence_refs. Never invent E references. "
-    "Referenced findings remain protected for the rest of the task. "
-)
+COMPLETE_PLAN_STEP_TOOL_NAME = "agent__complete_plan_step"
+PLAN_TOOL_NAMES = frozenset({CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME, COMPLETE_PLAN_STEP_TOOL_NAME})
 
 
 def _plan_parameters(*, create: bool) -> dict:
@@ -233,9 +273,7 @@ def _plan_parameters(*, create: bool) -> dict:
                 "properties": {
                     "id": {"type": "string", "maxLength": 80},
                     "description": {"type": "string", "maxLength": MAX_PLAN_DESCRIPTION_LENGTH},
-                    "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "skipped"]},
-                    "evidence_refs": {"type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
-                                      "uniqueItems": True, "items": {"type": "string", "pattern": "^E[1-9][0-9]{0,4}$"}},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "blocked", "skipped"]},
                 },
             },
         },
@@ -252,10 +290,10 @@ CREATE_PLAN_TOOL = {
         "name": CREATE_PLAN_TOOL_NAME,
         "description": (
             "Create the current task's plan only if no plan exists (plan is null). "
-            "Provide goal and every step with id, description and status, including completed steps. "
-            "If a plan already exists, use agent__update_plan instead. Errors do not change the plan. "
-            "Correct all reported missing fields before retrying. "
-            + _COMPLETION_RULE +
+            "Provide goal and every step with id, description and status. "
+            "If a plan already exists, use agent__update_plan instead. "
+            "Use agent__complete_plan_step to finish a step, not status=completed here. "
+            "Errors do not change the plan. Correct reported missing fields before retrying. "
             "Plan is reset for each new user task; evidences stay in this session."
         ),
         "parameters": _plan_parameters(create=True),
@@ -270,11 +308,59 @@ PLAN_TOOL = {
             "Modify an existing plan for the current task only. If plan is null, use "
             "agent__create_plan first. Partial updates are only allowed for existing steps: "
             "patch by id (e.g. id and status); new steps require id, description and status. "
-            "Use remove_step_ids to remove steps. Errors do not change the plan. "
-            "Correct all reported missing fields before retrying. "
-            + _COMPLETION_RULE +
+            "Use remove_step_ids to remove steps. To complete a step or link its evidence, "
+            "use agent__complete_plan_step instead. Errors do not change the plan. "
+            "Correct reported missing fields before retrying. "
             "Plan is reset for each new user task; evidences stay in this session."
         ),
         "parameters": _plan_parameters(create=False),
+    },
+}
+
+COMPLETE_PLAN_STEP_TOOL = {
+    "type": "function",
+    "function": {
+        "name": COMPLETE_PLAN_STEP_TOOL_NAME,
+        "description": (
+            "Mark one existing plan step completed. Supply its step_id. "
+            "Prefer saving evidence for the result with agent__add_evidence first, "
+            "wait for acceptance, then pass the evidence_id returned by that tool in "
+            "evidence_ids in a separate model response. Do not pass an E-version reference. "
+            "For steps whose result is directly contained in a tool response, pass its "
+            "registered S reference in source_refs instead. Both lists may be combined. "
+            "Example: {\"step_id\": \"calculate_energy\", \"evidence_ids\": [\"energy_calculation\"]}. "
+            "For a data retrieval step: {\"step_id\": \"fetch_history\", \"source_refs\": [\"S1\"]}. "
+            "Both lists may be omitted or empty, but evidence-backed completion is recommended. "
+            "Call again for the same step to improve its evidence links; the supplied "
+            "lists replace all previous links (maximum 16 links combined). "
+            "Referenced findings stay protected for the rest of the task. "
+            "Errors do not change the plan."
+        ),
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["step_id"],
+            "properties": {
+                "step_id": {
+                    "type": "string", "maxLength": 80,
+                    "description": "ID of an existing plan step.",
+                },
+                "evidence_ids": {
+                    "type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
+                    "uniqueItems": True, "items": {"type": "string", "maxLength": 80,
+                                                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$"},
+                    "default": [],
+                    "description": "IDs of saved, accepted findings (evidence_id from add/update_evidence), "
+                    "not E-version references. Omit or pass [] for no findings.",
+                },
+                "source_refs": {
+                    "type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
+                    "uniqueItems": True, "items": {"type": "string", "pattern": "^S[1-9][0-9]{0,4}$"},
+                    "default": [],
+                    "description": "Registered successful tool-result S references. "
+                    "Omit or pass [] for no direct tool results.",
+                },
+            },
+        },
     },
 }

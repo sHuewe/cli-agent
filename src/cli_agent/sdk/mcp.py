@@ -13,6 +13,9 @@ from cli_agent.security.mcp_limits import (
     enforce_mcp_tool_result_limit,
 )
 from cli_agent.security.mcp_schema_guard import validate_mcp_tool_arguments_async
+from cli_agent.data.select_arguments import (
+    is_builtin_select_data, normalize_select_data_arguments, select_data_validation_hint,
+)
 
 
 def _result_text(result: Any) -> str:
@@ -86,11 +89,15 @@ async def execute_direct_tool(runtime: Any, name: str, supplied: Any) -> DirectM
 
     call_id = uuid.uuid4().hex
     trace_event(runtime, "tool.requested", phase="sdk.direct", tool=name, call_id=call_id, arguments=args)
+    builtin_select = is_builtin_select_data(server, native_name)
+    if builtin_select:
+        args = normalize_select_data_arguments(args)
     validation_error = await validate_mcp_tool_arguments_async(
         tool_name=name, schema=schema, arguments=args,
     )
     if validation_error is not None:
-        raise ValueError(f"Invalid MCP tool arguments: {validation_error}")
+        raise ValueError(f"Invalid MCP tool arguments: {validation_error}"
+                         + (" " + select_data_validation_hint(validation_error) if builtin_select else ""))
     if runtime._requires_approval(server, native_name, exposed_name=name):
         # Keep trace correlation without changing the existing approval callback
         # protocol or exposing data to normal events.

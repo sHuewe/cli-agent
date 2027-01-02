@@ -43,7 +43,7 @@ CSV/TSV and JSON/JSONL column names must be nonempty and have no leading/trailin
 
 Dataset files are limited to **100 MB and 1,000,000 records**. `wrap_data` content is limited to **2,000,000 UTF-8 bytes and characters**. The Python CSV/TSV field limit is raised to the existing maximum file size; new text inputs still obey their separate 2,000,000-byte bound. Markdown checks the total number of rows to materialize **before** tokenization.
 
-Tool results also have size bounds. `select_data` and `aggregate_data` **never truncate rows**: if the complete result exceeds the current **16 MB** limit, the call fails. With workspace access, large results are exposed to the LLM as session paths and metadata rather than raw rows.
+Tool results also have size bounds. `select_data` and `aggregate_data` **never silently truncate rows**: if the requested result exceeds the current **16 MB** limit, the call fails. Select data may explicitly limit the output after filtering and sorting. With workspace access, large results are exposed to the LLM as session paths and metadata rather than raw rows.
 
 ## Source lineage for Evidences
 
@@ -96,11 +96,11 @@ If the user asks only a question about data, and no dataset needs delivery, **do
 | `inspect_json(path)` | Discover record arrays in nested workspace JSON without exposing individual measurements; needs file-read permission. |
 | `inspect_schema(...)` | Schema/profile metadata without records: rows, columns, inferred types, null/unique counts and complete low-cardinality distinct domains. |
 | `preview_data(path, sample_rows=5, offset=0, records_path=...)` | Schema metadata and at most **50 complete records** from zero-based `offset`; `next_offset` points to the next page or is `null` at end. Prefer `inspect_schema` for schema-only exploration. |
-| `select_data(path, ...)` | Filter, project and sort records without a row limit; structured artifact. |
+| `select_data(path, ...)` | Filter, project and sort records; optional limit after filtering and sorting restricts the structured artifact. Omit to retain all matching rows. |
 | `value_counts(column, path, ...)` | Count distinct values in a column; bounded result artifact. |
 | `aggregate_data(aggregations, path, ...)` | Deterministic grouped aggregations; structured artifact. |
 
-To inspect largest/longest events, first sort with `select_data(sort_by=[...], descending=true)`, then pass its `workspace_path` and `records_path` to `preview_data(sample_rows=50, offset=0)`. Continue using `next_offset` until `null`. Preview limits affect only model-visible rows, not the complete underlying artifact.
+To inspect the three largest/longest events, use `select_data(sort_by=["integral_value_seconds"], descending=true, limit=3)` (choose the appropriate ranking column). If more detail is needed, pass its `workspace_path` and `records_path` to `preview_data(sample_rows=50, offset=0)`. The optional limit restricts the actual output artifact; leave it out for a complete sorted dataset. The canonical schema uses arrays of strings for `columns` and `sort_by`, and an array of filter objects for `filters`. In the built-in select tool, a single column string, `sort_by={"column":"value"}` and a single filter object are normalized to their corresponding arrays. Explicit null for optional selection parameters is equivalent to omission. Unknown or ambiguous fields are still rejected, and paths/pointers are never rewritten. Continue using `next_offset` until `null`. Preview limits affect only model-visible rows, not the complete underlying artifact.
 
 ### Time series and DataFrames (Pandas)
 
@@ -198,7 +198,7 @@ For `analyze_intervals`, a sample holds from its timestamp until the next point;
 **Time-series workflows:**
 
 - For signed net energy, call `integrate_data` directly on the full series for the requested period, retaining positive, negative and zero values. Filtering by value first removes contributions and can bridge nonconsecutive samples. Select the integration method to match the measurement semantics. For W inputs, divide a result in Wh by 1,000 or a result in W·s by 3,600,000 for kWh.
-- To find contiguous positive-value intervals, call `analyze_intervals` on the original series with `condition="gt"` and `threshold=0`. Do not filter the source to positive rows first: that can merge separate intervals and distort their durations. To find the largest integrals, sort the interval artifact with `select_data(sort_by=["integral_value_seconds"], descending=true)`; for peak or longest events use `max_value` or `duration_seconds`. Preview the sorted artifact only if its metadata is insufficient.
+- To find contiguous positive-value intervals, call `analyze_intervals` on the original series with `condition="gt"` and `threshold=0`. Do not filter the source to positive rows first: that can merge separate intervals and distort their durations. To find the three largest integrals, sort the interval artifact with `select_data(sort_by=["integral_value_seconds"], descending=true, limit=3)`; for peak or longest events use `max_value` or `duration_seconds`. Preview the sorted artifact only if its metadata is insufficient.
 - Choose `max_gap_seconds` to match expected sample cadence and report actual coverage and skipped gaps/nulls rather than assuming the entire requested period was observed. For a maximum without a timestamp, reuse existing source statistics when available; use `describe_data` when extrema timestamps are needed.
 
 Joins reconcile timestamp precision (e.g. microseconds versus nanoseconds) losslessly. Nanoseconds remain intact even for timezone-aware timestamps. A source may contain ISO timestamps with varying fractional precision. Explicit timezone offsets are normalized to UTC, allowing multiple offsets together; naive and aware sources may **not** be mixed.

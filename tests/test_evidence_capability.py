@@ -53,6 +53,43 @@ def test_source_snapshot_api_is_plan_independent_and_does_not_reregister():
         session.get_source_snapshot("S999")
 
 
+@pytest.mark.parametrize("bad_type", [None, "", "fact"])
+def test_default_evidence_type_does_not_accept_explicit_invalid_values(bad_type):
+    state = EvidenceSession()
+    ref = state.register_result("call", tool_name="read", content="5")
+    args = {"id": "finding", "statement": "Capacity might be 5", "source_refs": [ref]}
+    with pytest.raises(EvidenceInputError, match="Invalid evidence type"):
+        state.add_evidence({**args, "type": bad_type})
+    assert not state.evidences
+    state.add_evidence(args)
+    assert state.evidences["finding"]["type"] == "hypothesis"
+
+
+async def test_native_add_evidence_omitted_type_defaults_and_is_validated():
+    state = EvidenceSession()
+    ref = state.add_context(kind="knowledge", label="spec", content="Capacity may be 5")
+
+    def save(messages, info):
+        tool = next(tool for tool in info.function_tools if tool.name == "agent__add_evidence")
+        schema = tool.parameters_json_schema
+        assert "type" not in schema["required"]
+        assert schema["properties"]["type"]["default"] == "hypothesis"
+        return ToolCallPart("agent__add_evidence", {"id": "finding", "statement": "Capacity may be 5",
+                                                   "source_refs": [ref]}, "add")
+
+    def validate(messages, info):
+        payload = json.loads(messages[-1].parts[-1].content)
+        assert payload["evidence"]["type"] == "hypothesis"
+        return verdict("supported")
+
+    agent = Agent(scripted(save, TextPart("done")), capabilities=[
+        EvidenceCapability(session=state, validation_enabled=True, validation_model=scripted(validate))
+    ])
+    await agent.run("Check capacity")
+    assert state.evidences["finding"]["type"] == "hypothesis"
+    assert state.evidences["finding"]["validation_status"] == "supported"
+
+
 async def test_native_sources_validation_projection_and_plan_independence():
     session = EvidenceSession()
     assert session.add_context(kind="knowledge", label="spec", content="Capacity is 5") == "C1"
@@ -65,6 +102,7 @@ async def test_native_sources_validation_projection_and_plan_independence():
         assert "plan_step_id" not in str(info.function_tools)
         assert "agent__update_plan" not in str(info.function_tools)
         assert "agent__create_plan" not in str(info.function_tools)
+        assert "agent__complete_plan_step" not in str(info.function_tools)
         return ToolCallPart("read", {}, "read-call")
 
     def save(messages, _):
@@ -81,8 +119,7 @@ async def test_native_sources_validation_projection_and_plan_independence():
         return verdict("supported")
 
     def finish(messages, _):
-        assert any(p.content == {"source_ref": "S1", "status": "success", "compacted": True,
-                                 "evidence_refs": ["E1"], "retrievable": True}
+        assert any(p.content == {"capacity": 5, "source_ref": "S1", "evidence_refs": ["E1"]}
                    for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
         assert "E1" in text(messages)
         return TextPart("done")
@@ -118,8 +155,8 @@ async def test_rejection_technical_retry_and_successful_correction():
 
     def corrected(messages, _):
         assert "Superseded evidence rejection" in text(messages)
-        assert any(p.content == {"source_ref": "S1", "status": "success", "compacted": True,
-                                 "evidence_refs": ["E1"], "retrievable": True}
+        assert any(p.tool_name == "read" and '"evidence_refs": ["E1"]' in p.model_response_str()
+                   and "5" in p.model_response_str()
                    for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
         return TextPart("ok")
 
@@ -468,3 +505,50 @@ async def test_cleanup_rejects_delta_touching_user_evidence_before_validation():
     assert state.evidences["human-0"]["statement"] == "x" * 1100
     assert state.evidences["human-0"]["validation_status"] == "user_provided"
     assert cap._validation_calls == 0
+
+
+async def test_successful_evidence_mutations_return_exact_current_version_reference():
+    state = EvidenceSession()
+    ref = state.add_context(kind="knowledge", label="spec", content="Capacity is 5")
+
+    def returned(messages, call_id):
+        return next(p.content for m in messages for p in m.parts
+                    if isinstance(p, ToolReturnPart) and p.tool_call_id == call_id)
+
+    seen = {}
+
+    def revise(messages, _):
+        result = returned(messages, "add")
+        assert result["evidence_id"] == "finding"
+        assert result["evidence_ref"] == state.evidence_source_refs["finding"]
+        seen["first"] = result["evidence_ref"]
+        return ToolCallPart("agent__update_evidence", {"id": "finding", "statement": "Capacity is 5 units"}, "update")
+
+    def remove(messages, _):
+        result = returned(messages, "update")
+        assert result["evidence_id"] == "finding"
+        assert result["evidence_ref"] == state.evidence_source_refs["finding"]
+        assert result["evidence_ref"] != seen["first"]
+        return ToolCallPart("agent__update_evidence", {"id": "finding", "remove": True}, "remove")
+
+    def finish(messages, _):
+        result = returned(messages, "remove")
+        assert result["status"] == "success"
+        assert result["evidence_ref"] is None
+        assert "finding" not in state.evidence_source_refs
+        return TextPart("done")
+
+    agent = Agent(scripted(add([ref]), revise, remove, finish),
+                  capabilities=[EvidenceCapability(session=state)])
+    await agent.run("Check the capacity")
+
+
+def test_evidence_tool_descriptions_prefer_direct_analysis_results():
+    tools = {tool.name: tool.description for tool in EvidenceCapability.tool_definitions()}
+    for name in ("agent__add_evidence", "agent__update_evidence"):
+        description = " ".join(tools[name].split())
+        assert "Prefer analysis outputs over their inputs" in description
+        assert "cite upstream sources only when needed beyond recorded lineage" in description
+    instructions = " ".join(EvidenceCapability().get_instructions().split())
+    assert "Prefer analysis outputs over their inputs" in instructions
+    assert "cite upstream sources only when needed beyond recorded lineage" in instructions

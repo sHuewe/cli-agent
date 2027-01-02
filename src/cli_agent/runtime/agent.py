@@ -27,6 +27,7 @@ from cli_agent.state.agent_types import ApprovalCallback, ServerConfig, UserMess
 from cli_agent.settings.config import LoggingConfig, TelemetryConfig, McpServerConfig, SkillsConfig, ModelConfig, KnowledgeConfig, validate_output_mode
 from cli_agent.security.mcp_result_artifacts import McpResultArtifacts
 from cli_agent.state.product_evidence import ProductEvidenceSession
+from cli_agent.evidence.compaction import EvidenceCompactionConfig, parse_evidence_compaction
 from cli_agent.models.model import ModelClient
 from cli_agent.security.network_policy import NetworkConfig
 from cli_agent.platform.workspace_access import normalize_workspace_access
@@ -92,6 +93,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         evidence_enabled: bool = True,
         sub_runs_enabled: bool = True,
         evidence_validation_enabled: bool = False,
+        evidence_compaction: EvidenceCompactionConfig = EvidenceCompactionConfig(),
         skills: SkillsConfig | None = None,
         initial_skills: tuple[str, ...] = (),
         automatic_skills: bool = True,
@@ -110,7 +112,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
         self._initialize_skills(
             skills, initial_skills, automatic_skills, sandbox_policy, skill_resources,
         )
-        self._initialize_evidence(evidence_enabled, sub_runs_enabled, evidence_validation_enabled)
+        self._initialize_evidence(evidence_enabled, sub_runs_enabled, evidence_validation_enabled, evidence_compaction)
         self.model_client = model_client
         self._initialize_vision(vision_enabled, vision_model_config)
         self.mcp_servers = mcp_servers
@@ -185,6 +187,7 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
 
     def _initialize_evidence(
         self, evidence_enabled: bool, sub_runs_enabled: bool, evidence_validation_enabled: bool,
+        evidence_compaction: EvidenceCompactionConfig = EvidenceCompactionConfig(),
     ) -> None:
         for name, value in (("evidence_enabled", evidence_enabled), ("sub_runs_enabled", sub_runs_enabled),
                             ("evidence_validation_enabled", evidence_validation_enabled)):
@@ -192,7 +195,8 @@ class CliAgent(McpLifecycleMixin, ConversationMixin, AgentToolsMixin, McpAuthori
                 raise ValueError(f"{name} must be a boolean.")
         self._evidence_enabled = evidence_enabled
         self._evidence_validation_enabled = evidence_validation_enabled
-        self._evidence_state = ProductEvidenceSession() if evidence_enabled else None
+        compaction = parse_evidence_compaction(evidence_compaction)
+        self._evidence_state = ProductEvidenceSession(compaction=compaction) if evidence_enabled else None
         self._sub_runs = []
         # Delegation requires the existing source-backed evidence handoff.
         self._sub_run_enabled = evidence_enabled and sub_runs_enabled

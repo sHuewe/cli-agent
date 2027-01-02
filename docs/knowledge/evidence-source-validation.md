@@ -25,7 +25,9 @@ remain valid whenever the corresponding source is available.
 Use the same `source_refs` field for mixed sources. Do not save raw context
 facts redundantly. Context sources are never compacted; tool results and
 their registered lineage ancestors may be compacted only after a successful
-evidence operation. The original snapshots remain available within their limits. Resource-mode skill
+evidence operation and when their visible tool result exceeds 5 KiB.
+Short results stay visible and show the current evidence references when cited.
+The original snapshots remain available within their limits. Resource-mode skill
 files become S references when read via a tool; metadata-only catalogs are
 not source content. Existing trust levels and skill permissions are unchanged.
 
@@ -72,17 +74,26 @@ rewrites and merges pass the same gate when enabled.
 
 ### Evidence-backed plan completion
 
-With evidence enabled, a completed plan step references one or more current
-E-version references with `evidence_refs`. Missing, unknown or stale
-references and (with validation enabled) unvalidated findings reject the
-entire plan update. Human-provided findings are accepted without a validator.
-Use a separate model response for completing the step after evidence
-mutations have resolved; mixed evidence-mutation and completion batches
-cannot complete a step. Referenced findings are protected from model updates,
-removal and cleanup until the final answer or next task. Authorized human
-edits remain possible during an interruption and do not reopen the plan.
-The check establishes existence and acceptance, not semantic coverage of
-all requirements of the step. The standalone capability needs no planning.
+Use `agent__complete_plan_step` to complete an existing plan step. Its
+`evidence_ids` should contain the IDs returned by successful evidence saves;
+`source_refs` can contain registered successful tool-result S references for
+steps whose result is directly in the tool response. The backend resolves IDs
+to exact current E-version references and pins them in the internal plan.
+Both lists can be combined (16 links total); S references establish provenance,
+not validated findings. Both lists may be empty or omitted, with a recommendation
+to create and link supporting evidence. Unknown IDs, unavailable evidence
+versions, invalid S references and (with validation enabled) unvalidated findings
+reject the entire completion rather than silently dropping links. Human-provided findings are accepted without a validator. Use a separate
+model response for completing the step after evidence mutations have resolved;
+mixed evidence-mutation and completion batches cannot complete a step.
+The tool can be called again for the same step with full replacement lists
+of IDs and S references. All previously protected findings remain protected
+from model updates, removal and cleanup until the final answer or next task,
+even when replaced in the step's list. Authorized human edits remain possible
+during an interruption and do not reopen the plan. Referencing evidence checks
+existence and acceptance, not semantic coverage of all requirements of the
+step. A completed step without evidence is not a verified finding.
+The standalone capability needs no planning.
 
 The validator assesses grounding, not the correctness of the original
 source. Previously supported findings can be cited as premises; hypotheses

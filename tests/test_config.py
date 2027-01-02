@@ -548,3 +548,25 @@ def test_default_log_dir_is_dedicated(tmp_path, monkeypatch):
     config_file = tmp_path / "config.toml"
     config_file.write_text("")
     assert load_config(config_file).logging.file == tmp_path.resolve() / "state/logs/cli-agent.log"
+
+
+def test_evidence_compaction_defaults_and_config(tmp_path):
+    from cli_agent.evidence.compaction import EvidenceCompactionConfig
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("")
+    assert load_config(config_file).agent.evidence_compaction == EvidenceCompactionConfig(5120, 32768, 3)
+    config_file.write_text("[agent.evidence_compaction]\nimmediate_threshold_bytes = 1234\n"
+                           "visible_result_budget_bytes = 0\nkeep_recent_tool_results = 0\n")
+    assert load_config(config_file).agent.evidence_compaction == EvidenceCompactionConfig(1234, 0, 0)
+
+
+@pytest.mark.parametrize("line", [
+    "immediate_threshold_bytes = -1", "visible_result_budget_bytes = true",
+    "keep_recent_tool_results = 1.5", 'keep_recent_tool_results = "3"', "typo = 1",
+])
+def test_evidence_compaction_rejects_bad_options(tmp_path, line):
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("[agent.evidence_compaction]\n" + line)
+    with pytest.raises(ValueError, match="agent.evidence_compaction"):
+        load_config(config_file)

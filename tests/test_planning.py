@@ -12,7 +12,7 @@ from cli_agent.runtime.planning import (
     planning_context_snapshot, run_planning,
 )
 from cli_agent.state.product_evidence import ProductEvidenceSession
-from cli_agent.state.plan import CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME
+from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL_NAME, CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME
 
 
 def _tool(name, properties=None):
@@ -103,7 +103,7 @@ class PlanningHarness:
             _tool(REENTRY, {"question": {"type": "string"}}),
             _tool("agent__activate_skill", {"name": {"type": "string"}}),
             _tool("os__write_file"), _tool("agent__execute_code"),
-            _tool("agent__add_evidence"), _tool(CREATE_PLAN_TOOL_NAME), _tool(PLAN_TOOL_NAME),
+            _tool("agent__add_evidence"), _tool(CREATE_PLAN_TOOL_NAME), _tool(PLAN_TOOL_NAME), _tool(COMPLETE_PLAN_STEP_TOOL_NAME),
         ]
         if self._skills.active:
             tools.append(_tool("agent__read_skill_resource", {
@@ -531,9 +531,10 @@ def test_planning_handoff_preserves_initial_plan_when_evidence_state_rejects_it(
     assert state.model_snapshot() == before
 
 
-def test_planning_handoff_installs_plan_for_update_only_policy():
+@pytest.mark.parametrize("name", [PLAN_TOOL_NAME, COMPLETE_PLAN_STEP_TOOL_NAME])
+def test_planning_handoff_installs_plan_for_update_or_completion_only_policy(name):
     agent = PlanningHarness([])
-    agent._flow_tool_allowlist = frozenset({PLAN_TOOL_NAME})
+    agent._flow_tool_allowlist = frozenset({name})
     payload = json.loads(build_planning_handoff(
         agent, PlanningResult(plan=PLAN),
     ).split("\n", 1)[1])

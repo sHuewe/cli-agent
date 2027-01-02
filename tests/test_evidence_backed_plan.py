@@ -8,8 +8,8 @@ import pytest
 from cli_agent.capabilities import EvidenceCapability, EvidenceSession
 from cli_agent.evidence.core import EvidenceInputError
 from cli_agent.native.evidence import EvidenceProductBridge
-from cli_agent.runtime.product_phase import _create_plan, _update_plan, run_product_phase
-from cli_agent.state.plan import CREATE_PLAN_TOOL, MAX_PLAN_STEPS, PLAN_TOOL, PlanState
+from cli_agent.runtime.product_phase import _complete_plan_step, _create_plan, _update_plan, run_product_phase
+from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL, CREATE_PLAN_TOOL, MAX_PLAN_STEPS, PLAN_TOOL, PlanState
 from cli_agent.state.product_evidence import ProductEvidenceSession
 
 
@@ -76,7 +76,7 @@ async def test_initial_plan_missing_fields_feedback_and_retry():
         return status, json.loads(content)
 
     proposed = {"goal": "Analyze phase L2", "steps": [
-        {"id": "fetch_history", "status": "completed"},
+        {"id": "fetch_history", "status": "pending"},
         {"id": "calculate_energy", "status": "pending"},
         {"id": "find_max_power", "status": "pending"},
         {"id": "identify_load_intervals", "status": "pending"},
@@ -84,14 +84,14 @@ async def test_initial_plan_missing_fields_feedback_and_retry():
     status, result = await call(proposed)
     assert status == result["status"] == "error"
     assert "No plan exists yet" in result["error"]
-    assert "including completed steps" in result["error"]
+    assert "Every step requires id, description and status" in result["error"]
     assert result["step_errors"] == [
         {"step_index": i, "step_id": step["id"], "missing_fields": ["description"]}
         for i, step in enumerate(proposed["steps"])
     ]
     assert result["plan"] is state.plan is None
 
-    # Reproduce the partial correction: the already-completed step is still missing.
+    # Reproduce the partial correction: the first step is still missing its description.
     for step in proposed["steps"][1:]:
         step["description"] = "Analyze " + step["id"]
     status, result = await call(proposed)
@@ -103,22 +103,10 @@ async def test_initial_plan_missing_fields_feedback_and_retry():
 
     proposed["steps"][0]["description"] = "Fetch the history"
     status, result = await call(proposed)
-    assert status == "error"
-    assert result["step_errors"] == [
-        {"step_id": "fetch_history", "missing_fields": ["evidence_refs"]},
-    ]
-    assert "wait for acceptance" in result["error"]
-    assert "separate model response" in result["error"]
-    assert result["plan"] is state.plan is None
-    assert not state.protected_evidence_ids
-
-    ref = finding(state, status="supported")
-    proposed["steps"][0]["evidence_refs"] = [ref]
-    status, result = await call(proposed)
     assert status == "success"
     assert result["status"] == "created"
     assert state.plan == proposed
-    assert state.protected_evidence_ids == {"fact"}
+    assert not state.protected_evidence_ids
 
 
 @pytest.mark.asyncio
@@ -176,12 +164,20 @@ async def test_plan_feedback_missing_top_level_fields_and_bounded_safe_step_erro
 def test_plan_tool_description_explains_initial_creation_and_patch_semantics():
     create = CREATE_PLAN_TOOL["function"]
     update = PLAN_TOOL["function"]
-    assert "including completed steps" in create["description"]
     assert "agent__update_plan" in create["description"]
     assert "agent__create_plan" in update["description"]
     assert "Partial updates are only allowed for existing steps" in update["description"]
     for function in (create, update):
-        assert "Never invent E references" in function["description"]
+        assert "agent__complete_plan_step" in function["description"]
+        step_fields = function["parameters"]["properties"]["steps"]["items"]["properties"]
+        assert "completed" not in step_fields["status"]["enum"]
+        assert "evidence_refs" not in step_fields
+    completion = COMPLETE_PLAN_STEP_TOOL["function"]
+    assert "evidence-backed completion is recommended" in completion["description"]
+    assert "step_id" in completion["parameters"]["required"]
+    assert completion["parameters"]["properties"]["evidence_ids"]["default"] == []
+    assert completion["parameters"]["properties"]["source_refs"]["default"] == []
+    assert set(completion["parameters"]["properties"]) == {"step_id", "evidence_ids", "source_refs"}
     assert create["parameters"]["required"] == ["goal", "steps"]
     assert create["parameters"]["properties"]["steps"]["items"]["required"] == ["id", "description", "status"]
     assert "remove_step_ids" not in create["parameters"]["properties"]
@@ -227,20 +223,212 @@ async def test_create_and_update_tools_enforce_distinct_lifecycle():
 
 
 @pytest.mark.asyncio
-async def test_create_plan_cannot_complete_step_in_evidence_mutation_batch():
+async def test_only_complete_tool_can_set_completed_or_evidence_refs():
     state = ProductEvidenceSession()
     ref = finding(state, status="supported")
     owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True)
     proposal = plan()
     proposal["steps"][0].update(status="completed", evidence_refs=[ref])
-    status, raw = await _create_plan(owner, proposal, [], "early", allow_completion=False)
+    status, raw = await _create_plan(owner, proposal, [], "invalid-create")
     assert status == "error"
-    assert "separate model response" in json.loads(raw)["error"]
+    assert "agent__complete_plan_step" in json.loads(raw)["error"]
     assert state.plan is None
     assert not state.protected_evidence_ids
-    status, raw = await _create_plan(owner, proposal, [], "later")
+
+    assert (await _create_plan(owner, plan(), [], "create"))[0] == "success"
+    before = copy.deepcopy(state.plan)
+    for patch in (
+        {"id": "read", "status": "completed"},
+        {"id": "read", "evidence_refs": [ref]},
+        {"id": "read", "evidence_ids": ["fact"]},
+        {"id": "read", "source_refs": ["S1"]},
+        {"id": "new", "description": "New", "status": "completed"},
+    ):
+        status, raw = await _update_plan(owner, {"steps": [patch]}, [], "invalid-update")
+        assert status == "error"
+        assert "agent__complete_plan_step" in json.loads(raw)["error"]
+        assert state.plan == before
+        assert not state.protected_evidence_ids
+
+    # Recover the specific error pattern from smaller models placing refs
+    # at the top level of the update request.
+    status, raw = await _update_plan(owner, {"steps": [{"id": "read", "status": "completed"}],
+                                             "evidence_refs": [ref]}, [], "wrong-level")
+    assert status == "error"
+    assert "agent__complete_plan_step" in json.loads(raw)["error"]
+    assert state.plan == before
+
+
+@pytest.mark.asyncio
+async def test_completion_without_evidence_then_refinement_and_replacement():
+    state = ProductEvidenceSession()
+    owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True)
+
+    async def call(args):
+        status, raw = await _complete_plan_step(owner, args, [], "complete")
+        return status, json.loads(raw)
+
+    assert (await call({"step_id": "read", "evidence_ids": []}))[0] == "error"
+    assert state.plan is None
+    state.update_plan(plan())
+    # Both an explicit empty list and an omitted list are accepted.
+    for args in ({"step_id": "read", "evidence_ids": []}, {"step_id": "answer"}):
+        status, response = await call(args)
+        assert status == "success"
+        assert response["status"] == "updated"
+        assert "recommended" in response["message"]
+        step = next(s for s in state.plan["steps"] if s["id"] == args["step_id"])
+        assert step["status"] == "completed"
+        assert step["evidence_refs"] == []
+        assert not state.protected_evidence_ids
+    status, response = await call({"step_id": "read", "evidence_ids": []})
     assert status == "success"
-    assert state.protected_evidence_ids == {"fact"}
+    assert response["status"] == "unchanged"
+    assert "recommended" in response["message"]
+
+    first = finding(state, "first", status="supported")
+    second = finding(state, "second", status="supported")
+    for ids, refs in ((["first"], [first]), (["first", "second"], [first, second]), (["second"], [second])):
+        status, response = await call({"step_id": "read", "evidence_ids": ids})
+        assert status == "success"
+        assert response["status"] == "updated"
+        assert state.plan["steps"][0]["evidence_refs"] == refs
+        assert response["plan"]["steps"][0]["evidence_ids"] == ids
+        assert response["plan"]["steps"][0]["source_refs"] == []
+        assert "evidence_refs" not in response["plan"]["steps"][0]
+        assert state.model_snapshot()["plan"]["steps"][0]["evidence_ids"] == ids
+        assert state.snapshot()["plan"]["steps"][0]["evidence_refs"] == refs
+        assert "message" not in response
+    assert state.protected_evidence_ids == {"first", "second"}
+    status, response = await call({"step_id": "read", "evidence_ids": ["second"]})
+    assert status == "success" and response["status"] == "unchanged"
+    assert state.protected_evidence_ids == {"first", "second"}
+
+    # An already completed unbacked step can be edited without revalidation.
+    status, raw = await _update_plan(owner, {"steps": [
+        {"id": "answer", "description": "More precise answer"},
+    ]}, [], "update")
+    assert status == "success"
+    assert state.plan["steps"][1]["evidence_refs"] == []
+
+    # Removing a link does not release the previously protected findings.
+    status, response = await call({"step_id": "read", "evidence_ids": []})
+    assert status == "success"
+    assert "recommended" in response["message"]
+    assert state.protected_evidence_ids == {"first", "second"}
+    state.begin_task()
+    assert not state.protected_evidence_ids
+    assert state.plan is None
+
+
+@pytest.mark.asyncio
+async def test_complete_plan_step_accepts_registered_sources_and_mixed_references():
+    state = ProductEvidenceSession()
+    owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True)
+    ref = state.register_result("read-call", tool_name="sensor__read", content="21 C")
+    assert ref == "S1"
+    failed = state.register_result("failed", tool_name="sandbox__execute_code",
+                                   content="error", sandbox_exit_code=1)
+    context = state.register_context("knowledge", "reading", "21 C")
+    accepted = finding(state, "supported", status="supported")
+    unchecked = finding(state, "unchecked")
+    state.update_plan(plan())
+
+    async def close(sources, ids=()):
+        status, raw = await _complete_plan_step(owner, {"step_id": "read", "source_refs": sources,
+                                                       "evidence_ids": list(ids)}, [], "complete")
+        return status, json.loads(raw)
+
+    status, response = await close([ref])
+    assert status == "success"
+    assert "not validated evidence" in response["message"]
+    assert state.plan["steps"][0]["evidence_refs"] == [ref]
+    assert not state.protected_evidence_ids
+
+    # Every reference must pass its own checks before any change is applied.
+    for sources, ids in (([ref, "S999"], []), ([ref], ["unchecked"]), ([context], []),
+                         ([failed], []), ([ref, ref], []), ([ref], [accepted])):
+        before = copy.deepcopy(state.plan)
+        assert (await close(sources, ids))[0] == "error"
+        assert state.plan == before
+        assert not state.protected_evidence_ids
+
+    state.update_plan({"steps": [{"id": "read", "description": "Retrieve reading"}]},
+                      operation="update", validation_required=True)
+    status, response = await close([ref], ["supported"])
+    assert status == "success"
+    assert "message" not in response
+    assert state.plan["steps"][0]["evidence_refs"] == [ref, accepted]
+    assert response["plan"]["steps"][0]["evidence_ids"] == ["supported"]
+    assert response["plan"]["steps"][0]["source_refs"] == [ref]
+    assert state.protected_evidence_ids == {"supported"}
+
+    status, response = await close([ref])
+    assert status == "success"
+    assert state.plan["steps"][0]["evidence_refs"] == [ref]
+    assert state.protected_evidence_ids == {"supported"}
+    assert (await close([ref]))[1]["status"] == "unchanged"
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"step_id": "missing"}, {"step_id": []}, {"step_id": "bad id"},
+    {"step_id": "read", "status": "pending"},
+    {"step_id": "read", "evidence_refs": ["E1"]},  # obsolete input
+    {"step_id": "read", "evidence_ids": None},
+    {"step_id": "read", "evidence_ids": ["E999"]},
+    {"step_id": "read", "source_refs": ["S1"]},
+    {"step_id": "read", "evidence_ids": ["first", "first"]},
+    {"step_id": "read", "evidence_ids": [123]},
+    {"step_id": "read", "evidence_ids": "first"},
+    {"step_id": "read", "source_refs": ["E1"]},
+    {"step_id": "read", "source_refs": "S1"},
+    {"step_id": "read", "source_refs": None},
+    {"step_id": "read", "evidence_ids": [f"fact{i}" for i in range(1, 18)]},
+    {"step_id": "read", "evidence_ids": [f"fact{i}" for i in range(16)], "source_refs": ["S1"]},
+])
+def test_complete_plan_step_rejects_bad_inputs_atomically(args):
+    state = ProductEvidenceSession()
+    first = finding(state, "first", status="supported")
+    state.update_plan(plan())
+    state.complete_plan_step({"step_id": "read", "evidence_ids": ["first"]})
+    before = copy.deepcopy(state.plan)
+    protection = state.protected_evidence_ids
+    with pytest.raises(ValueError):
+        state.complete_plan_step(args)
+    assert state.plan == before
+    assert state.protected_evidence_ids == protection
+
+
+def test_recompletion_checks_current_accepted_version_and_batch_barrier():
+    state = ProductEvidenceSession()
+    current = finding(state, "first", status="supported")
+    rejected = finding(state, "rejected", status="contradicted")
+    unchecked = finding(state, "unchecked")
+    state.update_plan(plan())
+    state.complete_plan_step({"step_id": "read"}, validation_required=True)
+    before = copy.deepcopy(state.plan)
+    for evidence_id in ("rejected", "unchecked"):
+        with pytest.raises(ValueError, match="accepted evidence"):
+            state.complete_plan_step({"step_id": "read", "evidence_ids": [evidence_id]}, validation_required=True)
+    with pytest.raises(ValueError, match="separate model response"):
+        state.complete_plan_step({"step_id": "read", "evidence_ids": ["first"]}, allow_completion=False)
+    assert state.plan == before
+    assert not state.protected_evidence_ids
+    state.complete_plan_step({"step_id": "read", "evidence_ids": ["first"]}, validation_required=True)
+    state.set_user_evidence({"id": "first", "type": "observation",
+                             "statement": "Human corrected", "source_refs": []}, create=False)
+    state.sync_evidence_sources()
+    before = copy.deepcopy(state.plan)
+    with pytest.raises(ValueError, match="Unknown evidence ID"):
+        state.complete_plan_step({"step_id": "read", "evidence_ids": [current]}, validation_required=True)
+    assert state.plan == before
+    assert state.model_snapshot()["plan"]["steps"][0]["evidence_ids"] == ["first"]
+    human = state.evidence_source_refs["first"]
+    assert human != current
+    result = state.complete_plan_step({"step_id": "read", "evidence_ids": ["first"]}, validation_required=True)
+    assert result["status"] == "updated"
+    assert result["changes"] == [{"id": "read", "action": "changed", "evidence_version_changed": True}]
+    assert state.plan["steps"][0]["evidence_refs"] == [human]
 
 
 @pytest.mark.parametrize("refs", [[], ["E999"], ["S1"], ["E1", "E1"], [123], "E1"])
@@ -378,7 +566,7 @@ async def test_mixed_model_batch_cannot_complete_plan_and_preserves_rejection(pl
     good_args = {**bad_args, "id": "good", "statement": "Temperature 21 C"}
     rejected = tool("bad", "agent__add_evidence", bad_args)
     accepted = tool("good", "agent__add_evidence", good_args)
-    closing = tool("close-early", "agent__update_plan", complete([valid]))
+    closing = tool("close-early", "agent__complete_plan_step", {"step_id": "read", "evidence_ids": ["fact"]})
     batch = [closing, rejected, accepted] if plan_first else [rejected, accepted, closing]
     projections = []
 
@@ -411,7 +599,7 @@ async def test_mixed_model_batch_cannot_complete_plan_and_preserves_rejection(pl
                 args = calls["good"]
                 assert (json.loads(args) if isinstance(args, str) else args) == good_args
                 return {"role": "assistant", "content": "", "tool_calls": [
-                    tool("close", "agent__update_plan", complete([state.evidence_source_refs["good"]]))]}
+                    tool("close", "agent__complete_plan_step", {"step_id": "read", "evidence_ids": [feedback["good"]["evidence_id"]]})]}
             assert state.plan["steps"][0]["status"] == "completed"
             assert state.protected_evidence_ids == {"good"}
             return {"role": "assistant", "content": "done"}
@@ -432,7 +620,7 @@ async def test_override_bridge_tracks_unsplit_native_response():
     phase = SimpleNamespace(allow_plan_completion=True)
     bridge = EvidenceProductBridge(phase, override=True)
     mixed = ModelResponse(parts=[ToolCallPart("agent__add_evidence", {}, "add"),
-                                 ToolCallPart("agent__update_plan", {}, "plan")])
+                                 ToolCallPart("agent__complete_plan_step", {}, "plan")])
     assert await bridge.after_model_request(None, request_context=None, response=mixed) is mixed
     assert not phase.allow_plan_completion
     await bridge.after_model_request(None, request_context=None,
@@ -500,3 +688,29 @@ def test_evidence_argument_feedback_is_bounded_even_for_many_invalid_fields():
     generic = _evidence_argument_error("agent__add_evidence", ModelRetry("ATTACKER-CONTROLLED"))
     assert "JSON object matching the tool schema" in generic["reason"]
     assert "ATTACKER-CONTROLLED" not in json.dumps(generic)
+
+
+def test_plan_completion_separates_same_spelled_evidence_id_and_tool_source():
+    state = ProductEvidenceSession()
+    source = state.register_result("read", tool_name="sensor__read", content="21 C")
+    assert source == "S1"
+    version = finding(state, "S1", status="supported")
+    state.update_plan(plan())
+    result = state.complete_plan_step({"step_id": "read", "evidence_ids": ["S1"], "source_refs": ["S1"]})
+    assert result["plan"]["steps"][0]["evidence_ids"] == ["S1"]
+    assert result["plan"]["steps"][0]["source_refs"] == ["S1"]
+    assert state.plan["steps"][0]["evidence_refs"] == ["S1", version]
+    assert state.protected_evidence_ids == {"S1"}
+
+
+def test_plan_completion_unavailable_version_fails_without_modifying_plan(monkeypatch):
+    state = ProductEvidenceSession()
+    finding(state, "fact", status="supported")
+    state.update_plan(plan())
+    before = copy.deepcopy(state.plan)
+    state.evidence_source_refs.clear()
+    monkeypatch.setattr(state, "sync_evidence_sources", lambda: None)
+    with pytest.raises(ValueError, match="Current evidence version unavailable"):
+        state.complete_plan_step({"step_id": "read", "evidence_ids": ["fact"]})
+    assert state.plan == before
+    assert not state.protected_evidence_ids

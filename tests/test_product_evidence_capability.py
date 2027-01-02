@@ -67,10 +67,7 @@ async def test_native_managed_capability_owns_evidence_and_plan_is_independent(m
                 })
             assert state.evidences["temperature"]["validation_status"] == "supported"
             result = next(m for m in messages if m.get("tool_call_id") == "read")
-            assert json.loads(result["content"]) == {
-                "source_ref": "S1", "status": "success", "compacted": True,
-                "evidence_refs": ["E1"], "retrievable": True,
-            }
+            assert result["content"] == '[Quelle S1: sensor__read]\n{"evidence_refs": ["E1"]}\nTemperature was 21 C.'
             assert any("[cli-agent evidence state:" in m.get("content", "") for m in messages)
             return {"role": "assistant", "content": "21 C"}
 
@@ -167,7 +164,7 @@ async def test_host_native_results_capture_once_and_only_after_authorized_return
     ctx = SimpleNamespace(run_id="run", model=None)
     good = {"role": "tool", "tool_call_id": "read", "content": '{"summary":"compressed"}'}
     bad = {"role": "tool", "tool_call_id": "bad", "content": "denied"}
-    original = "Full authorized result"
+    original = "Full authorized result " * 300
     record_tool_result(owner, good, "sensor__read", source=True, snapshot=original,
                        attributes=product_result_metadata(artifact_metadata={"workspace_path": "mcp-data/result.json"}))
     record_tool_result(owner, bad, "sensor__read", success=False, source=True, snapshot="forbidden")
@@ -197,6 +194,15 @@ async def test_host_native_results_capture_once_and_only_after_authorized_return
     assert state.source_payloads["read"] == original
     assert not state._pending_native_results
     assert good["content"] == '{"summary":"compressed"}'
+    state.add_evidence({"id": "compressed", "statement": "Result available", "source_refs": ["S1"]})
+    state.sync_evidence_sources()
+    assert state.tool_results["read"]["visible_result_bytes"] == len(good["content"].encode("utf-8"))
+    assert not state.compacted  # a large validation snapshot does not hide a small visible response
+    projected = cap.project_registered_preview(native)
+    tool_messages = [m for m in product_messages(projected) if m["role"] == "tool"]
+    assert json.loads(tool_messages[0]["content"]) == {"summary": "compressed", "source_ref": "S1",
+                                                         "evidence_refs": ["E1"]}
+
     assert native[3].parts[0].outcome == "failed"
     await cap.project_registered_request(ctx, native)
     assert state._next_source_number == 2

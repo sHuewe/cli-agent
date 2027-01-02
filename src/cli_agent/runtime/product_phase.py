@@ -21,7 +21,7 @@ from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.knowledge_diagnostics import knowledge_stage
 from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
-from cli_agent.state.plan import CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME, PLAN_TOOL_NAMES, PlanValidationError
+from cli_agent.state.plan import COMPLETE_PLAN_STEP_TOOL_NAME, CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME, PLAN_TOOL_NAMES, PlanValidationError
 from cli_agent.evidence.capability import (
     ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME,
 )
@@ -90,15 +90,23 @@ async def _update_plan(agent, raw_arguments, messages, call_id, *, allow_complet
 async def _create_plan(agent, raw_arguments, messages, call_id, *, allow_completion=True):
     return await _apply_plan(agent, raw_arguments, operation="create", allow_completion=allow_completion)
 
+async def _complete_plan_step(agent, raw_arguments, messages, call_id, *, allow_completion=True):
+    return await _apply_plan(agent, raw_arguments, operation="complete", allow_completion=allow_completion)
+
 
 async def _apply_plan(agent, raw_arguments, *, operation, allow_completion):
     evidence = agent._evidence_state
     try:
         args = parse_tool_arguments(raw_arguments)
-        return "success", json.dumps(evidence.update_plan(
-            args, validation_required=getattr(agent, "_evidence_validation_enabled", False),
-            allow_completion=allow_completion, operation=operation,
-        ), ensure_ascii=False)
+        options = {
+            "validation_required": getattr(agent, "_evidence_validation_enabled", False),
+            "allow_completion": allow_completion,
+        }
+        if operation == "complete":
+            result = evidence.complete_plan_step(args, **options)
+        else:
+            result = evidence.update_plan(args, operation=operation, **options)
+        return "success", json.dumps(result, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         details = exc.details if isinstance(exc, PlanValidationError) else {}
         return "error", json.dumps({"status": "error", "error": str(exc)[:1800],
@@ -165,7 +173,7 @@ async def _run_internal_effect(agent, call, messages, phase, handler, *, allow_p
         (name == PLAN_TOOL_NAME and status == "success") or not _bounded_plan_args(raw_args)
     ):
         # Successful patches are reflected in current plan state. Keep the
-        # bounded original creation call as a schema-valid example.
+        # bounded creation and completion calls as schema-valid examples.
         function["arguments"] = {}
     result = {"role": "tool", "tool_call_id": call_id, "content": content}
     record_tool_result(agent, result, name, success=status == "success")
@@ -182,6 +190,7 @@ def _partition_effects(agent, phase, tool_calls, *, internal_handlers=None):
     if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None:
         handlers[CREATE_PLAN_TOOL_NAME] = _create_plan
         handlers[PLAN_TOOL_NAME] = _update_plan
+        handlers[COMPLETE_PLAN_STEP_TOOL_NAME] = _complete_plan_step
     if phase == "main":
         handlers.update({START_SUB_RUN: _start_sub_run, PUBLISH_TOOL_NAME: _publish_artifact})
     handlers.update(internal_handlers or {})
@@ -200,7 +209,7 @@ def _partition_effects(agent, phase, tool_calls, *, internal_handlers=None):
         name = function["name"]
         if name in handlers:
             if name in PLAN_TOOL_NAMES:
-                # The two plan operations are order-dependent. Preserve
+                # Plan operations are order-dependent. Preserve
                 # their relative order while keeping plans before delegation.
                 plan_calls.append((handlers[name], [call]))
             else:

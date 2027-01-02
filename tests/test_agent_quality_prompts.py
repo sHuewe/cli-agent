@@ -34,7 +34,7 @@ def test_capability_flags_control_tools_and_generated_prompt(tmp_path, evidence,
     agent._server_tools = {"example": [{"function": {"name": "example__history"}}]}
     names = {tool["function"]["name"] for tool in agent._model_tools()}
     prompt = agent._build_system_prompt()
-    for name in ("agent__create_plan", "agent__update_plan", "agent__add_evidence",
+    for name in ("agent__create_plan", "agent__update_plan", "agent__complete_plan_step", "agent__add_evidence",
                  "agent__update_evidence", "agent__remove_evidence"):
         assert (name in names) is evidence
         assert (name in prompt) is evidence
@@ -107,7 +107,7 @@ def test_evidence_rules_apply_without_mcp_tools(tmp_path: Path) -> None:
     assert "arbitrary file inventory" not in prompt
 
 
-def test_simple_planless_work_preserves_evidence_requirements_for_completed_steps(tmp_path: Path) -> None:
+def test_simple_planless_work_encourages_evidence_for_completed_steps(tmp_path: Path) -> None:
     agent = _agent(tmp_path)
     agent._active_servers = {"example"}
     agent._server_tools = {"example": [{"function": {"name": "example__get_values"}}]}
@@ -116,8 +116,12 @@ def test_simple_planless_work_preserves_evidence_requirements_for_completed_step
     assert "plan_required=false" in prompt
     assert "number of tool calls alone is not a reason to plan" in prompt
     assert "evidence merely to restate those results" in prompt
-    assert "with its current E-version references in evidence_refs" in prompt
+    assert "Prefer analysis outputs over their inputs" in prompt
+    assert "cite upstream sources only when needed beyond recorded lineage" in " ".join(prompt.split())
+    assert "with its evidence_id in evidence_ids" in prompt
     assert "cannot justify completion" in prompt
+    assert "evidence is recommended" in prompt
+    assert "Status updates are optional" in prompt
 
 
 def test_tool_reuse_rule_only_applies_when_tools_exist(tmp_path: Path) -> None:

@@ -19,10 +19,16 @@
 # system_prompt = "system.md"  # UTF-8 file directly under <workspace>/.cli-agent/
 # Evidence State is always available when the agent has tools.
 
+# Optional evidence source visibility budget (bytes, not tokens).
+# [agent.evidence_compaction]
+# immediate_threshold_bytes = 5120
+# visible_result_budget_bytes = 32768  # 0 disables budget-based compaction
+# keep_recent_tool_results = 3
+
 # Optional on-demand tool discovery (disabled by default).
 # [agent.main]
 # tool_deferring = true
-# always_visible_tools = ["agent__start_sub_run", "agent__create_plan", "agent__update_plan"]
+# always_visible_tools = ["agent__start_sub_run", "agent__create_plan", "agent__update_plan", "agent__complete_plan_step"]
 # [agent.sub_run]
 # tool_deferring = true
 # always_visible_tools = ["agent__add_evidence"]

@@ -200,6 +200,21 @@ at runtime, not merely omitted from the tool list. Existing MCP permissions
 and Flow tool policies still apply. Custom system prompts and external MCP
 instructions are not rewritten.
 
+Configure the deterministic Evidence visibility policy (also available in the
+user config; project values override individual keys):
+
+```toml
+[agent.evidence_compaction]
+immediate_threshold_bytes = 5120
+visible_result_budget_bytes = 32768
+keep_recent_tool_results = 3
+```
+
+The budget prioritizes older lineage ancestors, then evidence-linked results.
+Only recoverable sources are compacted, and recent source/recall returns stay
+visible during budget-based compaction. A budget of zero disables the second
+stage. See [Evidence capability](../knowledge/evidence-capability.md).
+
 ### Agent Skills
 
 The project may restrict, but never expand, globally configured skills:

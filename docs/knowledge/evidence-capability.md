@@ -69,12 +69,22 @@ or knowledge repositories.
   attachments. The host must authorize the reader, select the correct session
   and bound any remote response; the capability has no UI or planning knowledge.
 - The capability contributes `agent__add_evidence`, `agent__update_evidence`,
-  `agent__remove_evidence`, and the read-only `agent__get_source`. No
+  `agent__remove_evidence`, and the read-only `agent__get_source`.
+  On creation, an omitted evidence `type` defaults to `hypothesis`; explicitly
+  choose `observation`, `calculation` or `hypothesis` when known. Invalid explicit
+  types are rejected; normal validation still applies. No
   `plan_step_id` or plan tool is present. It displays the latest state before
   model requests.
 - After storing an accepted finding, cited tool returns and their registered
   transitive ancestor tool returns are compacted in the model-facing
-  projection regardless of the result size. Every original tool call keeps its
+  projection immediately if the visible tool result exceeds the configurable
+  threshold (default 5 KiB / 5,120 UTF-8 bytes). Short returns initially keep
+  their data and show the current `evidence_refs` (including
+  indirect references via registered lineage). JSON objects retain their fields;
+  if a tool itself returns an `evidence_refs` field, its original object is nested
+  under `result` to distinguish tool data from host-assigned references.
+  Plain text retains its source label and lists linked evidence when present.
+  Every original tool call keeps its
   arguments, ID and chronological position; only the corresponding tool return
   payload is replaced with a JSON object such as
   `{"source_ref":"S1","status":"success","compacted":true,"evidence_refs":["E1"],"retrievable":true}`.
@@ -85,7 +95,29 @@ or knowledge repositories.
   intact. Only recoverable textual snapshots
   are compacted; missing snapshots, binary tool results and sources that
   cannot fit in the bounded recall catalog remain visible. This is
-  reversible evidence-directed compaction, not destructive history pruning.
+  reversible compaction, not destructive history pruning.
+- Before a model request, if visible textual tool returns plus the recall
+  catalog exceed the configurable soft budget (default 32 KiB), first compact
+  recoverable older ancestors of visible successful results with known lineage,
+  even without a finding. Then compact older recoverable evidence-linked
+  results. Keep the most recent source/recall returns (default 3) during this
+  budget pass. A candidate must save more bytes than its placeholder and
+  added catalog metadata cost. Unrelated, failed, unavailable and binary
+  sources are not compacted merely to meet the budget. The budget counts
+  UTF-8 bytes, not tokens; it can remain exceeded when no safe candidate exists.
+  The request projection changes, not canonical history or validation snapshots.
+  Configure in `[agent.evidence_compaction]` in user/project TOML:
+
+  ```toml
+  [agent.evidence_compaction]
+  immediate_threshold_bytes = 5120
+  visible_result_budget_bytes = 32768
+  keep_recent_tool_results = 3
+  ```
+
+  Set `visible_result_budget_bytes = 0` to disable budget-based compaction.
+  For standalone use, pass `EvidenceCompactionConfig` from
+  `cli_agent.evidence.compaction` as `EvidenceSession(compaction=...)`.
 - The model-facing `compacted_sources` catalog (up to 16 KiB) describes
   compacted source references. `agent__get_source(source_ref, offset=0)`
   returns a page of at most 8,192 Unicode characters, with `next_offset`
@@ -176,7 +208,8 @@ be invented; an incomplete chain cannot establish an unsupported premise.
 
 `get_source_snapshot(ref)` also exposes the optional lineage fields.
 In cli-agent, live, already-authorized artifact pointers of compacted
-ancestors remain visible in the product evidence state; delegating a
+sources remain visible in `compacted_sources` even without a finding.
+Evidence-linked pointers also remain in `source_artifacts`; delegating a
 finding does not grant access to ancestor artifacts. Sub-runs may only
 recall their own compacted tool results, not inherited validation snapshots. Original snapshots
 and direct citations are unchanged by compaction.
@@ -229,39 +262,74 @@ flow allowlists, tool enablement and tool-call budgets apply to evidence tools t
 A `ProductEvidenceSession` extends the standalone `EvidenceSession` with
 trusted artifact provenance and a separate product `PlanState`. Evidence no
 longer has a required or optional `plan_step_id`; removing a plan step does
-not remove or invalidate a finding. Instead, product plan steps must cite
-current E versions in `evidence_refs` when marked completed. The product
-checks these deterministically, requires them to be supported (or
-user-provided) when validation is enabled, and protects them for the current
-task. With validation disabled, saved unvalidated findings also qualify.
-Completing a step must be a separate model response from evidence mutations,
-including when a rejected mutation occurs in the same response. Protected
-findings survive pause/resume, JSON repair and removal of the plan step;
-the final answer or new task releases the protection. A trusted human edit
-at an authorized checkpoint may override protection without reopening the
-step. Planning without evidence remains unchanged. Sub-run assignments may still identify a
-coordinator plan step, but promoted findings are independent of it. The saved
-session format is retained; obsolete plan links are discarded on restore.
+not remove or invalidate a finding. Model-facing plans use finding IDs in
+`evidence_ids` and registered successful S references in `source_refs`. The
+backend resolves finding IDs to the current immutable evidence versions when
+completing a step, retaining those exact E references in the internal plan.
+Completion without evidence is permitted and returns an explicit recommendation
+to add it. S-only completion records provenance, not a validated finding.
+Provided links are checked deterministically: when validation is enabled,
+findings must be supported or user-provided; when disabled, saved unvalidated
+findings also qualify. Unknown IDs, unavailable versions and unknown S references
+are rejected. Completing or re-completing a step must be a separate
+model response from evidence mutations, including when a rejected mutation
+occurs in the same response. Protected findings survive pause/resume, JSON
+repair, replacement of the step's links and removal of the plan step; the
+final answer or new task releases the protection. A trusted human edit at an
+authorized checkpoint may override protection without reopening the step.
+Sub-run assignments may still identify a coordinator plan step, but promoted
+findings are independent of it. The saved session format is retained; obsolete
+plan links are discarded on restore.
 
-The Main agent has two separate plan tools. `agent__create_plan` creates a
-plan only when no plan exists; its JSON schema requires `goal` and `steps`,
-with `id`, `description` and `status` for every step. `agent__update_plan`
-patches an existing plan and never creates one implicitly. New steps still
-require all three fields; only existing steps support partial updates by ID.
-Creating a second plan or updating a missing plan is rejected. Planning
-remains optional, and the Planning phase can still install its plan for Main.
-Explicit Flow/SDK tool allowlists or always-visible tool lists that previously
-listed only `agent__update_plan` should also list `agent__create_plan` if
-the model is to create plans. Sub-runs receive neither tool.
+The Main agent has three separate plan tools:
 
-Rejected calls do not change the plan. Missing fields are reported in
-the tool's error result: `missing_fields` for top-level properties and
+- `agent__create_plan` creates a plan only when no plan exists. Supply `goal`
+  and `steps`, with `id`, `description` and `status` for every step.
+- `agent__update_plan` patches an existing plan and never creates one
+  implicitly. New steps still require all three fields; only existing steps
+  support partial updates by ID. Both create and update accept the statuses
+  `pending`, `in_progress`, `blocked` and `skipped`; neither sets `completed`
+  nor accepts evidence links.
+- `agent__complete_plan_step(step_id, evidence_ids=[], source_refs=[])` marks one
+  existing step completed. Save supporting evidence first when possible, then
+  link the returned `evidence_id` (not its version reference). If the result is
+  directly contained in a tool response, link its S reference in `source_refs`
+  instead; both lists may be combined (at most 16 links total).
+  Both lists are optional; an unbacked completion is accepted with a
+  recommendation to create and link evidence. Call again for the same step to
+  improve its links, providing the full replacement lists rather than only
+  newly added links. Repeating a completion with identical bound versions
+  returns an unchanged result.
+
+For example, after computing a result and saving accepted evidence with ID
+`energy_calculation`:
+
+```json
+{"step_id": "calculate_energy", "evidence_ids": ["energy_calculation"]}
+```
+
+For direct tool results, use e.g. `{"step_id":"fetch_history","source_refs":["S1"]}`.
+The model-facing plan and completion response show these same two fields;
+the internal plan/saved state still use pinned E/S versions in `evidence_refs`.
+Successful add/update returns also expose `evidence_ref` for evidence-as-source
+use when available (null if unavailable or removed).
+
+Creating a second plan, updating a missing plan or completing a missing step
+is rejected. Planning and progress updates remain optional, and the final
+answer does not require every step to be marked completed. Significant
+findings should still be saved as evidence independent of plan tracking.
+The Planning phase can still install its plan for Main. Explicit Flow/SDK
+tool allowlists or always-visible tool lists that include the plan tools should
+also list `agent__complete_plan_step` if the model should complete steps.
+Sub-runs receive none of the three plan tools.
+
+Rejected calls do not change the plan. Missing fields are reported in the
+tool's error result: `missing_fields` for top-level properties and
 `step_errors` for affected steps, with their IDs (when valid), indices in
-the submitted step array (zero-based) when applicable, and missing fields. Reports are
-bounded to 16 step errors; `more_step_errors` indicates truncation.
-A completed product step without evidence references is also reported as
-missing `evidence_refs`. Save supporting evidence and wait for acceptance
-before marking the step completed in a separate model response.
+the submitted step array (zero-based) when applicable, and missing fields.
+Reports are bounded to 16 step errors; `more_step_errors` indicates truncation.
+Completion with invalid, stale or unaccepted evidence is rejected, not
+silently treated as completion without evidence.
 
 The product explicitly registers original user prompts, Knowledge and image
 extraction as C sources, because its multi-phase handoffs are not ordinary

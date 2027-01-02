@@ -12,6 +12,12 @@
 # evidence_enabled = true  # false also disables sub-runs
 # sub_runs_enabled = true  # false disables delegation only
 
+# Optional evidence source visibility budget (bytes, not tokens).
+# [agent.evidence_compaction]
+# immediate_threshold_bytes = 5120
+# visible_result_budget_bytes = 32768  # 0 disables budget-based compaction
+# keep_recent_tool_results = 3
+
 # Optional structured output modes for managed phases (default: "tool").
 # "prompted": schema in prompt; "native": provider JSON Schema response format.
 # [agent.planning]

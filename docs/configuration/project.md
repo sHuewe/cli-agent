@@ -57,6 +57,9 @@ effective model retry policy.
 | `agent.evidence_enabled` | boolean; `true` | Overrides the user value. Enable Evidence and plan tools; false also disables sub-runs. |
 | `agent.sub_runs_enabled` | boolean; `true` | Overrides the user value. Enable bounded delegation when Evidence is enabled. |
 | `agent.evidence_validation_enabled` | boolean; `false` | Overrides the user value. Enable optional evidence validation phase. |
+| `agent.evidence_compaction.immediate_threshold_bytes` | nonnegative integer; `5120` | Compact recoverable evidence-linked results above this UTF-8 byte size immediately. |
+| `agent.evidence_compaction.visible_result_budget_bytes` | nonnegative integer; `32768` | Soft visible tool-result and recall-catalog byte budget. Zero disables budget-based compaction. |
+| `agent.evidence_compaction.keep_recent_tool_results` | nonnegative integer; `3` | Protect the newest registered source/recall returns from budget-based compaction. |
 | `agent.mcp_tool_timeout` | positive finite number; `600` | Overrides the user value. Per-tool MCP timeout (seconds), not total run timeout. |
 | `agent.planning_enabled` | boolean; `false` | Overrides the user value. Replace broad initial Knowledge retrieval with adaptive preparation. |
 | `agent.max_planning_tool_calls` | nonnegative integer; `10` | Overrides the user value. Planning tool-attempt budget. |
@@ -70,7 +73,7 @@ coordinator and workers independently (exact exposed tool names):
 ```toml
 [agent.main]
 tool_deferring = true
-always_visible_tools = ["agent__start_sub_run", "agent__create_plan", "agent__update_plan"]
+always_visible_tools = ["agent__start_sub_run", "agent__create_plan", "agent__update_plan", "agent__complete_plan_step"]
 
 [agent.sub_run]
 tool_deferring = true

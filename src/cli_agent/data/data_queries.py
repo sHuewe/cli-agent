@@ -498,11 +498,12 @@ class DataQueryMixin:
         sort_by: list[str] | None = None,
         descending: bool = False,
         records_path: str | None = None,
+        limit: int | None = None,
     ) -> str:
         selected_columns, ordered = self._select_records(
             path, data=data, data_format=data_format,
             table_index=table_index, columns=columns, filters=filters,
-            sort_by=sort_by, descending=descending, records_path=records_path,
+            sort_by=sort_by, descending=descending, records_path=records_path, limit=limit,
         )
         return self._result(
             selected_columns, ordered, total_rows=len(ordered), limit=len(ordered),
@@ -520,7 +521,10 @@ class DataQueryMixin:
         sort_by: list[str] | None = None,
         descending: bool = False,
         records_path: str | None = None,
+        limit: int | None = None,
     ) -> tuple[list[str], list[Record]]:
+        if limit is not None:
+            limit = self._validate_limit(limit, maximum=MAX_DATA_ROWS)
         source_columns, rows = self._read_records(
             path,
             data=data,
@@ -536,7 +540,7 @@ class DataQueryMixin:
             sort_by,
             descending=descending,
         )
-        return selected_columns, ordered
+        return selected_columns, ordered if limit is None else ordered[:limit]
 
     @staticmethod
     def _aggregation_value(

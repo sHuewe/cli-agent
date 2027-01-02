@@ -297,7 +297,7 @@ def _standalone_task(runtime, prompt):
         runtime._last_working_messages = []
         runtime._last_working_tools = []
         if runtime._evidence_state is not None:
-            runtime._evidence_state = ProductEvidenceSession()
+            runtime._evidence_state = ProductEvidenceSession(compaction=runtime._evidence_state.compaction)
             runtime._evidence_state.begin_task()
         clear_knowledge_contexts(runtime)
         clear_planning_context(runtime)

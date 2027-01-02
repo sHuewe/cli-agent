@@ -237,6 +237,7 @@ async def test_exported_sub_run_has_no_coordinator_tools(contract):
         assert 'agent__start_sub_run' not in names
         assert 'agent__update_plan' not in names
         assert 'agent__create_plan' not in names
+        assert 'agent__complete_plan_step' not in names
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
             'status': 'partial', 'summary': 'no finding needed', 'evidence_ids': [],
             'confidence': 'low', 'uncertainties': [],
@@ -439,7 +440,7 @@ async def _exercise_plan_evidence_completion(contract, *, exported):
             value = returns[call_id]
             return json.loads(value) if isinstance(value, str) else value
 
-        completion = {"steps": [{"id": "read", "status": "completed", "evidence_refs": ["E1"]}]}
+        completion = {"step_id": "read", "evidence_ids": ["premise"]}
         if calls == 1:
             return ModelResponse(parts=[
                 ToolCallPart("agent__add_evidence", {"id": "premise", "type": "observation",
@@ -449,17 +450,20 @@ async def _exercise_plan_evidence_completion(contract, *, exported):
             ])
         if calls == 2:
             assert payload("add")["status"] == "success"
+            assert payload("add")["evidence_id"] == "premise"
+            assert payload("add")["evidence_ref"] == "E1"
             return ModelResponse(parts=[
-                ToolCallPart("agent__update_plan", completion, "early"),
+                ToolCallPart("agent__complete_plan_step", completion, "early"),
                 ToolCallPart("agent__add_evidence", {"id": "bad", "type": "observation",
                              "statement": "Unknown", "source_refs": ["S999"]}, "bad"),
             ])
         if calls == 3:
             assert "separate model response" in str(returns["early"])
             assert payload("bad")["status"] == "error"
-            return ModelResponse(parts=[ToolCallPart("agent__update_plan", completion, "complete")])
+            return ModelResponse(parts=[ToolCallPart("agent__complete_plan_step", completion, "complete")])
         if calls == 4:
             assert payload("complete")["status"] == "updated"
+            assert payload("complete")["plan"]["steps"][0]["evidence_ids"] == ["premise"]
             return ModelResponse(parts=[ToolCallPart("agent__remove_evidence",
                                                     {"evidence_ids": ["premise"]}, "remove")])
         assert payload("remove")["status"] == "error"

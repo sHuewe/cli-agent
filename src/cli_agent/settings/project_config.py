@@ -116,12 +116,16 @@ def read_project_system_prompt(workspace: Path, filename: str | None) -> str | N
 
 
 def agent_role_options(workspace: Path, agent_config) -> dict:
-    """Resolve phase output settings and optional private role prompts."""
+    """Resolve optional agent runtime/phase settings and private role prompts."""
     from cli_agent.settings.config import AgentRoleConfig, SubRunRoleConfig
+    from cli_agent.evidence.compaction import EvidenceCompactionConfig
 
     main = getattr(agent_config, "main", AgentRoleConfig())
     sub = getattr(agent_config, "sub_run", SubRunRoleConfig())
     options = {}
+    compaction = getattr(agent_config, "evidence_compaction", EvidenceCompactionConfig())
+    if compaction != EvidenceCompactionConfig():
+        options["evidence_compaction"] = compaction
     if main.system_prompt is not None:
         options["main_system_prompt"] = read_project_system_prompt(workspace, main.system_prompt)
     if sub.system_prompt is not None:
