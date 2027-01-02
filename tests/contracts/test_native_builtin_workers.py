@@ -139,8 +139,11 @@ async def test_data_artifact_pipeline_without_os_access(contract, monkeypatch):
         assert '"v":2' not in recalled["content"]
         assert contains(req, "supported")
         calls_in_context = [c["function"]["name"] for m in req["messages"] for c in m.get("tool_calls") or []]
-        assert "data__wrap_data" not in calls_in_context
-        assert "data__analyze_intervals" not in calls_in_context
+        assert "data__wrap_data" in calls_in_context
+        assert "data__analyze_intervals" in calls_in_context
+        compacted = [json.loads(m["content"]) for m in req["messages"]
+                     if m.get("role") == "tool" and '"compacted":' in m.get("content", "")]
+        assert {item["source_ref"] for item in compacted} == set(source_refs[:2])
         assert "data__export_data" in calls_in_context
         state_message = next(m["content"] for m in req["messages"]
                              if "[cli-agent evidence state:" in str(m.get("content", "")))

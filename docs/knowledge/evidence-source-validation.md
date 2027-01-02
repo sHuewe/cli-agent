@@ -52,13 +52,16 @@ evidence and its source tool projection unchanged. The agent gets concise feedba
 For a semantic rejection (contradicted or insufficient_sources), the tool
 response includes the original evidence ID, validation status, reason and
 an instruction to reuse that ID for a correction. Only the latest semantic
-rejection for that ID remains visible in the model projection; after a
-successfully validated and committed correction it is hidden as well.
+rejection for that ID retains its detailed response in the model projection.
+Earlier rejections, including the last one after an accepted correction, keep
+their tool call and return pair with a short superseded-rejection marker.
+They are never represented as successfully compacted source results.
 Different IDs are independent, and technical failures, invalid arguments,
 plan-only changes and deletion do not supersede rejection feedback.
-Failed evidence and plan proposals retain their bounded original arguments
-in the main working history for correction; successful proposals can be
-compacted because the committed state is projected. Malformed or oversized
+Evidence proposals (successful and failed) retain their bounded original
+arguments in the main working history. Failed plan proposals continue to retain
+their bounded arguments for correction; successful plan updates can still be
+compacted because the committed plan state is projected. Malformed or oversized
 arguments are not retained by this exception.
 No rejection is registered as a source. The raw tool-response transcript
 and bounded validator diagnostics retain the attempts; the tracking resets

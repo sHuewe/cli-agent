@@ -66,7 +66,11 @@ async def test_native_managed_capability_owns_evidence_and_plan_is_independent(m
                     "source_refs": ["S1"],
                 })
             assert state.evidences["temperature"]["validation_status"] == "supported"
-            assert not any(m.get("tool_call_id") == "read" for m in messages)
+            result = next(m for m in messages if m.get("tool_call_id") == "read")
+            assert json.loads(result["content"]) == {
+                "source_ref": "S1", "status": "success", "compacted": True,
+                "evidence_refs": ["E1"], "retrievable": True,
+            }
             assert any("[cli-agent evidence state:" in m.get("content", "") for m in messages)
             return {"role": "assistant", "content": "21 C"}
 

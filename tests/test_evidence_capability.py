@@ -80,7 +80,9 @@ async def test_native_sources_validation_projection_and_plan_independence():
         return verdict("supported")
 
     def finish(messages, _):
-        assert "saved as evidence" in text(messages)
+        assert any(p.content == {"source_ref": "S1", "status": "success", "compacted": True,
+                                 "evidence_refs": ["E1"], "retrievable": True}
+                   for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
         assert "E1" in text(messages)
         return TextPart("done")
 
@@ -95,7 +97,8 @@ async def test_native_sources_validation_projection_and_plan_independence():
     assert "plan_step_id" not in session.evidences["finding"]
     assert any(p.content == {"capacity": 5} for m in result.all_messages()
                for p in m.parts if isinstance(p, ToolReturnPart))
-    assert "saved as evidence" not in text(result.all_messages())
+    assert not any(isinstance(p.content, dict) and p.content.get("compacted") is True
+                   for m in result.all_messages() for p in m.parts if isinstance(p, ToolReturnPart))
     assert session.model_snapshot()["evidence_source_refs"] == {"finding": "E1"}
 
 
@@ -107,13 +110,16 @@ async def test_rejection_technical_retry_and_successful_correction():
 
     def rejected(messages, _):
         assert "contradicted" in text(messages)
-        assert "saved as evidence" not in text(messages)
+        assert not any(isinstance(p.content, dict) and p.content.get("compacted") is True
+                       for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
         assert not state.evidences and not state.compacted
         return add(["S1"], "Capacity is 5", call_id="correction")
 
     def corrected(messages, _):
         assert "Superseded evidence rejection" in text(messages)
-        assert "saved as evidence" in text(messages)
+        assert any(p.content == {"source_ref": "S1", "status": "success", "compacted": True,
+                                 "evidence_refs": ["E1"], "retrievable": True}
+                   for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
         return TextPart("ok")
 
     validator = scripted(verdict("contradicted"), TextPart("invalid JSON"), verdict("supported"))

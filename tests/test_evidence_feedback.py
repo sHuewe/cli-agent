@@ -153,11 +153,12 @@ def test_validation_rejection_tracking_is_task_local_and_preserves_protocol():
     projected = state.project(messages)
     assert state.compacted == {"reject-1"}
     assert [m["tool_call_id"] for m in projected if m["role"] == "tool"] == [
-        "source", "reject-2", "other",
+        "source", "reject-1", "reject-2", "other",
     ]
     assert [c["id"] for m in projected for c in m.get("tool_calls", [])] == [
-        "source", "reject-2", "other",
+        "source", "reject-1", "reject-2", "other",
     ]
+    assert next(m["content"] for m in projected if m.get("tool_call_id") == "reject-1") == "Superseded evidence rejection."
     assert state.source_payloads["source"] == "17 W"
     assert state._resolve_refs([ref])[0]["call_id"] == "source"
     assert messages == original
@@ -165,7 +166,7 @@ def test_validation_rejection_tracking_is_task_local_and_preserves_protocol():
     assert state.compacted == {"reject-1", "reject-2"}
     assert state.rejected_evidence_calls == {"different": "other"}
     assert [m["tool_call_id"] for m in state.project(messages) if m["role"] == "tool"] == [
-        "source", "other",
+        "source", "reject-1", "reject-2", "other",
     ]
     state.begin_task()
     assert state.rejected_evidence_calls == {}
@@ -246,17 +247,19 @@ def test_model_loop_compacts_only_same_id_semantic_rejections_after_revalidation
     assert first["validation_status"] == "contradicted"
     assert first["reason"] == "first reason"
     assert "same id" in first["retry_instruction"]
-    assert set(feedback(2)) == {"attempt-1"}
+    assert set(feedback(2)) == {"attempt-0", "attempt-1"}
+    assert feedback(2)["attempt-0"] == "Superseded evidence rejection."
     assert json.loads(feedback(2)["attempt-1"])["validation_status"] == "insufficient_sources"
-    assert set(feedback(3)) == {"attempt-1", "attempt-2"}
-    assert set(feedback(4)) == {"attempt-1", "attempt-2", "attempt-3"}
+    assert set(feedback(3)) == {"attempt-0", "attempt-1", "attempt-2"}
+    assert set(feedback(4)) == {"attempt-0", "attempt-1", "attempt-2", "attempt-3"}
     assert "Technical retry exhausted" in feedback(4)["attempt-3"]
-    assert set(feedback(5)) == {"attempt-2", "attempt-3", "attempt-4"}
+    assert set(feedback(5)) == {"attempt-0", "attempt-1", "attempt-2", "attempt-3", "attempt-4"}
+    assert feedback(5)["attempt-1"] == "Superseded evidence rejection."
     assert "new" not in observed_states[4]
     assert observed_states[5]["new"]["validation_status"] == "supported"
     assert observed_states[6]["existing"]["statement"] == "Schmidt 1134"
     assert observed_states[6]["existing"]["validation_status"] == "supported"
-    assert "attempt-5" not in feedback(7)
+    assert feedback(7)["attempt-5"] == "Superseded evidence rejection."
     assert observed_states[7]["existing"]["statement"] == "correct revision"
     assert observed_states[7]["existing"]["validation_status"] == "supported"
     assert state.rejected_evidence_calls == {"different": "attempt-2"}

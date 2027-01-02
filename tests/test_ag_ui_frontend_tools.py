@@ -1005,7 +1005,7 @@ async def _project_resumed_evidence(agent, messages):
     from cli_agent.native.provider import native_messages, product_messages
     from cli_agent.native.tool_results import take_trusted_tool_result
     state = agent._evidence_state
-    capability = EvidenceCapability(session=state, registered_sources=True, drop_compacted_pairs=True,
+    capability = EvidenceCapability(session=state, registered_sources=True, product_state_message=True,
                                     trusted_tool_result=lambda part: take_trusted_tool_result(state, part))
     return product_messages(await capability.project_registered_request(
         SimpleNamespace(run_id="resumed", model=None), native_messages(messages, trusted_tool_results=True)))
@@ -1050,6 +1050,7 @@ async def test_frontend_evidence_source_registered_on_resume():
                 "statement": "Frontend reports that the view was opened.",
                 "source_refs": [self._evidence_state.tool_results["front-1"]["source_ref"]],
             })
+            self._evidence_state.sync_evidence_sources()
             self.projection = self._evidence_state.project(kwargs["messages"])
             return "done"
 
@@ -1063,7 +1064,10 @@ async def test_frontend_evidence_source_registered_on_resume():
     assert answer == "done"
     assert agent._evidence_state.tool_results["front-1"]["tool_name"] == "show_view"
     assert agent._evidence_state.compacted == {"front-1"}
-    assert not any(m.get("tool_call_id") == "front-1" for m in agent.projection)
+    assert json.loads(next(m["content"] for m in agent.projection if m.get("tool_call_id") == "front-1")) == {
+        "source_ref": "S1", "status": "success", "compacted": True,
+        "evidence_refs": ["E1"], "retrievable": True,
+    }
     assert "view_open" in str(agent.projection)
 
 

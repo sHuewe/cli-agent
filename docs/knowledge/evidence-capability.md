@@ -74,8 +74,15 @@ or knowledge repositories.
   model requests.
 - After storing an accepted finding, cited tool returns and their registered
   transitive ancestor tool returns are compacted in the model-facing
-  projection. Native call/return pairing and canonical
-  `result.all_messages()` remain intact. Only recoverable textual snapshots
+  projection regardless of the result size. Every original tool call keeps its
+  arguments, ID and chronological position; only the corresponding tool return
+  payload is replaced with a JSON object such as
+  `{"source_ref":"S1","status":"success","compacted":true,"evidence_refs":["E1"],"retrievable":true}`.
+  `evidence_refs` lists current evidence versions citing the source directly or
+  via registered lineage (empty if no current finding references it); `status`
+  describes the original tool call, not the validation status of the finding.
+  Native call/return pairing and canonical `result.all_messages()` remain
+  intact. Only recoverable textual snapshots
   are compacted; missing snapshots, binary tool results and sources that
   cannot fit in the bounded recall catalog remain visible. This is
   reversible evidence-directed compaction, not destructive history pruning.

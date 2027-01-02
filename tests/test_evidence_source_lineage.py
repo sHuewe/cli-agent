@@ -198,9 +198,17 @@ def test_transitive_compaction_preserves_snapshots_context_and_unrelated_results
     add_finding(state, mean)
     assert state.compacted == {"read", "mean"}
     assert state.source_payloads == snapshots
+    state.sync_evidence_sources()
     projection = state.project(original)
     assert original == canonical
-    assert [m["tool_call_id"] for m in projection if m["role"] == "tool"] == ["unused"]
+    returns = {m["tool_call_id"]: m["content"] for m in projection if m["role"] == "tool"}
+    assert list(returns) == ["read", "unused", "mean"]
+    for key, ref in [("read", root), ("mean", mean)]:
+        assert json.loads(returns[key]) == {
+            "source_ref": ref, "status": "success", "compacted": True,
+            "evidence_refs": ["E1"], "retrievable": True,
+        }
+    assert "unrelated" in returns["unused"]
     assert state.model_snapshot()["source_artifacts"] == {
         root: {"workspace_path": ".cli-agent/data/root.json", "records_path": "/rows"}}
     assert [s["source_ref"] for s in build_validation_payload(state, state.evidences["finding"])[2]] == [
