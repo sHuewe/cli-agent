@@ -13,7 +13,7 @@ from typing import Any
 from cli_agent.evidence.capability import EvidenceCapability, EvidenceSession
 from cli_agent.evidence.core import EvidenceInputError, visible_evidence_state
 from cli_agent.state.product_sources import ProductSourceRegistry
-from cli_agent.state.plan import PLAN_TOOL, PlanState
+from cli_agent.state.plan import PLAN_TOOL, PlanState, PlanValidationError
 
 
 def source_artifacts_from_evidences(entries: dict) -> dict[str, dict[str, Any]]:
@@ -86,12 +86,20 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
         # revalidate otherwise untouched completed steps.
         if completing and not allow_completion:
             raise ValueError("Complete plan steps in a separate model response after evidence changes.")
+        missing_refs = [step["id"] for step in completing if not step.get("evidence_refs", [])]
+        if missing_refs:
+            raise PlanValidationError(
+                f"Completed plan step {missing_refs[0]} requires evidence_refs containing "
+                "at least one current E-version reference. "
+                "First save supporting evidence and wait for acceptance; then in a separate "
+                "model response use its current E-version references in evidence_refs. "
+                "Otherwise keep the step in progress. No changes were applied.",
+                step_errors=[{"step_id": step_id, "missing_fields": ["evidence_refs"]}
+                             for step_id in missing_refs],
+            )
         refs = set()
         for step in completing:
-            step_refs = step.get("evidence_refs", [])
-            if not step_refs:
-                raise ValueError(f"Completed plan step {step['id']} requires evidence_refs.")
-            refs.update(step_refs)
+            refs.update(step["evidence_refs"])
         if refs:
             resolved = self.resolve_current_evidence_refs(sorted(refs))
             accepted = {"supported", "user_provided"}

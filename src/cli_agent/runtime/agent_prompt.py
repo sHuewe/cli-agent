@@ -37,6 +37,9 @@ plan; otherwise create a short one. Simple questions, several independent lookup
 and straightforward calculations need no plan unless requested. If
 plan_required=false, start without a plan; add one only if complexity emerges
 or the user requests it. The number of tool calls alone is not a reason to plan.
+If plan is null, provide goal and complete steps (id, description, status),
+including completed steps. Only existing steps may be patched by ID.
+If an update fails, the plan is unchanged; correct all reported missing fields.
 Update existing step IDs; do not repeat unchanged plan updates. The plan is reset for each new user task.
 
 Use agent__add_evidence as source-linked working memory. Save significant

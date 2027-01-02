@@ -21,7 +21,7 @@ from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.knowledge_diagnostics import knowledge_stage
 from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
-from cli_agent.state.plan import PLAN_TOOL_NAME
+from cli_agent.state.plan import PLAN_TOOL_NAME, PlanValidationError
 from cli_agent.evidence.capability import (
     ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME,
 )
@@ -92,7 +92,9 @@ async def _update_plan(agent, raw_arguments, messages, call_id, *, allow_complet
             allow_completion=allow_completion,
         ), ensure_ascii=False)
     except (TypeError, ValueError) as exc:
+        details = exc.details if isinstance(exc, PlanValidationError) else {}
         return "error", json.dumps({"status": "error", "error": str(exc)[:1800],
+                                    **details,
                                     "plan": evidence.compact_plan(evidence.plan)}, ensure_ascii=False)
 
 

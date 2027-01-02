@@ -8,8 +8,8 @@ import pytest
 from cli_agent.capabilities import EvidenceCapability, EvidenceSession
 from cli_agent.evidence.core import EvidenceInputError
 from cli_agent.native.evidence import EvidenceProductBridge
-from cli_agent.runtime.product_phase import run_product_phase
-from cli_agent.state.plan import PlanState
+from cli_agent.runtime.product_phase import _update_plan, run_product_phase
+from cli_agent.state.plan import MAX_PLAN_STEPS, PLAN_TOOL, PlanState
 from cli_agent.state.product_evidence import ProductEvidenceSession
 
 
@@ -64,6 +64,121 @@ def test_initial_plan_with_empty_remove_list_still_requires_accepted_evidence():
         state.update_plan({**invalid, "remove_step_ids": []}, validation_required=True)
     assert state.plan is None
     assert not state.protected_evidence_ids
+
+
+@pytest.mark.asyncio
+async def test_initial_plan_missing_fields_feedback_and_retry():
+    state = ProductEvidenceSession()
+    owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True)
+
+    async def call(args):
+        status, content = await _update_plan(owner, json.dumps(args), [], "plan-call")
+        return status, json.loads(content)
+
+    proposed = {"goal": "Analyze phase L2", "steps": [
+        {"id": "fetch_history", "status": "completed"},
+        {"id": "calculate_energy", "status": "pending"},
+        {"id": "find_max_power", "status": "pending"},
+        {"id": "identify_load_intervals", "status": "pending"},
+    ]}
+    status, result = await call(proposed)
+    assert status == result["status"] == "error"
+    assert "No plan exists yet" in result["error"]
+    assert "including completed steps" in result["error"]
+    assert result["step_errors"] == [
+        {"step_index": i, "step_id": step["id"], "missing_fields": ["description"]}
+        for i, step in enumerate(proposed["steps"])
+    ]
+    assert result["plan"] is state.plan is None
+
+    # Reproduce the partial correction: the already-completed step is still missing.
+    for step in proposed["steps"][1:]:
+        step["description"] = "Analyze " + step["id"]
+    status, result = await call(proposed)
+    assert status == "error"
+    assert result["step_errors"] == [
+        {"step_index": 0, "step_id": "fetch_history", "missing_fields": ["description"]},
+    ]
+    assert result["plan"] is state.plan is None
+
+    proposed["steps"][0]["description"] = "Fetch the history"
+    status, result = await call(proposed)
+    assert status == "error"
+    assert result["step_errors"] == [
+        {"step_id": "fetch_history", "missing_fields": ["evidence_refs"]},
+    ]
+    assert "wait for acceptance" in result["error"]
+    assert "separate model response" in result["error"]
+    assert result["plan"] is state.plan is None
+    assert not state.protected_evidence_ids
+
+    ref = finding(state, status="supported")
+    proposed["steps"][0]["evidence_refs"] = [ref]
+    status, result = await call(proposed)
+    assert status == "success"
+    assert result["status"] == "created"
+    assert state.plan == proposed
+    assert state.protected_evidence_ids == {"fact"}
+
+
+@pytest.mark.asyncio
+async def test_plan_patch_missing_fields_feedback_does_not_change_existing_plan():
+    state = ProductEvidenceSession()
+    state.update_plan(plan())
+    owner = SimpleNamespace(_evidence_state=state)
+    before = copy.deepcopy(state.plan)
+    status, raw = await _update_plan(owner, {"steps": [
+        {"id": "read", "status": "pending"},  # Valid patch, omitted description is fine.
+        {"id": "new-1", "status": "pending"},
+        {"id": "new-2"},
+        {"description": "Unidentified step", "status": "pending"},
+    ]}, [], "patch")
+    result = json.loads(raw)
+    assert status == result["status"] == "error"
+    assert "Only existing steps can be patched" in result["error"]
+    assert result["step_errors"] == [
+        {"step_index": 1, "step_id": "new-1", "missing_fields": ["description"]},
+        {"step_index": 2, "step_id": "new-2", "missing_fields": ["description", "status"]},
+        {"step_index": 3, "missing_fields": ["id"]},
+    ]
+    assert state.plan == before
+    assert result["plan"] == state.compact_plan(before)
+    status, raw = await _update_plan(owner, {"steps": [
+        {"id": "read", "status": "pending"},
+        {"id": "new-1", "description": "New", "status": "pending"},
+    ]}, [], "patch-corrected")
+    assert status == "success"
+    assert json.loads(raw)["status"] == "updated"
+    assert state.plan["steps"][0]["description"] == before["steps"][0]["description"]
+
+
+@pytest.mark.asyncio
+async def test_plan_feedback_missing_top_level_fields_and_bounded_safe_step_errors():
+    state = ProductEvidenceSession()
+    owner = SimpleNamespace(_evidence_state=state)
+    status, raw = await _update_plan(owner, {}, [], "empty")
+    assert status == "error"
+    assert json.loads(raw)["missing_fields"] == ["goal", "steps"]
+    state.update_plan(plan())
+    unsafe_id = "do not echo this invalid identifier\n" * 100
+    status, raw = await _update_plan(owner, {"steps": [
+        {"id": unsafe_id}, *[{"id": f"new-{i}"} for i in range(MAX_PLAN_STEPS)],
+    ]}, [], "many")
+    result = json.loads(raw)
+    assert status == "error"
+    assert result["more_step_errors"] is True
+    assert len(result["step_errors"]) == MAX_PLAN_STEPS
+    assert "step_id" not in result["step_errors"][0]
+    assert unsafe_id[:30] not in raw
+    assert state.plan == plan()
+
+
+def test_plan_tool_description_explains_initial_creation_and_patch_semantics():
+    description = PLAN_TOOL["function"]["description"]
+    assert "If plan is null" in description
+    assert "including completed steps" in description
+    assert "Partial updates are only allowed for existing steps" in description
+    assert "Never invent E references" in description
 
 
 @pytest.mark.parametrize("refs", [[], ["E999"], ["S1"], ["E1", "E1"], [123], "E1"])
@@ -149,6 +264,44 @@ async def test_standalone_opt_in_protection_and_release():
 def tool(call_id, name, args):
     return {"id": call_id, "type": "function",
             "function": {"name": name, "arguments": args}}
+
+
+@pytest.mark.asyncio
+async def test_main_model_receives_structured_plan_repair_feedback():
+    state = ProductEvidenceSession()
+
+    class Model:
+        def __init__(self):
+            self.requests = 0
+
+        async def chat(self, *, messages, tools):
+            self.requests += 1
+            if self.requests == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    tool("bad-plan", "agent__update_plan", {
+                        "goal": "Check temperature",
+                        "steps": [{"id": "read", "status": "in_progress"}],
+                    }),
+                ]}
+            if self.requests == 2:
+                result = json.loads(next(m["content"] for m in messages
+                                         if m.get("tool_call_id") == "bad-plan"))
+                assert result["status"] == "error"
+                assert result["plan"] is None
+                assert result["step_errors"] == [
+                    {"step_index": 0, "step_id": "read", "missing_fields": ["description"]},
+                ]
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    tool("corrected-plan", "agent__update_plan", plan()),
+                ]}
+            assert state.plan == plan()
+            return {"role": "assistant", "content": "done"}
+
+    owner = SimpleNamespace(_evidence_state=state, model_client=Model(), _agui_frontend_tools={})
+    assert await run_product_phase(owner, messages=[{"role": "system", "content": "rules"}],
+                                   tools=state.tool_definitions(), routes={}, enabled_server_names=set(),
+                                   max_tool_calls=4, phase="main") == "done"
+    assert owner.model_client.requests == 3
 
 
 @pytest.mark.asyncio

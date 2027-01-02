@@ -243,6 +243,18 @@ step. Planning without evidence remains unchanged. Sub-run assignments may still
 coordinator plan step, but promoted findings are independent of it. The saved
 session format is retained; obsolete plan links are discarded on restore.
 
+`agent__update_plan` accepts a complete `goal` and `steps` when no plan has
+been created yet. Every new step requires `id`, `description` and `status`,
+even when marked completed. Only existing steps support partial updates by
+ID. Rejected calls do not change the plan. Missing fields are reported in
+the tool's error result: `missing_fields` for top-level properties and
+`step_errors` for affected steps, with their IDs (when valid), indices in
+the submitted step array (zero-based) when applicable, and missing fields. Reports are
+bounded to 16 step errors; `more_step_errors` indicates truncation.
+A completed product step without evidence references is also reported as
+missing `evidence_refs`. Save supporting evidence and wait for acceptance
+before marking the step completed in a separate model response.
+
 The product explicitly registers original user prompts, Knowledge and image
 extraction as C sources, because its multi-phase handoffs are not ordinary
 native user prompts. For S sources the capability itself captures completed

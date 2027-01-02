@@ -11,6 +11,40 @@ MAX_PLAN_DESCRIPTION_LENGTH = 320
 MAX_PLAN_EVIDENCE_REFS = 16
 _PLAN_STATUSES = frozenset({"pending", "in_progress", "completed", "blocked", "skipped"})
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
+_STEP_FIELDS = ("id", "description", "status")
+
+
+class PlanValidationError(ValueError):
+    """A rejected plan proposal with bounded, model-facing repair information."""
+
+    def __init__(self, message: str, **details: Any):
+        super().__init__(message)
+        self.details = details
+
+
+def _missing_step_fields(steps: Any, existing_ids: set[str]) -> dict[str, Any]:
+    """Report all missing fields up to the plan's step limit, without echoing raw input."""
+    if not isinstance(steps, list):
+        return {}
+    errors = []
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue  # The existing shape validator handles malformed entries.
+        step_id = step.get("id")
+        valid_id = isinstance(step_id, str) and _ID.fullmatch(step_id) is not None
+        required = ("id",) if valid_id and step_id in existing_ids else _STEP_FIELDS
+        missing = [field for field in required if field not in step]
+        if not missing:
+            continue
+        if len(errors) == MAX_PLAN_STEPS:
+            return {"step_errors": errors, "more_step_errors": True}
+        errors.append({
+            "step_index": index,
+            **({"step_id": step_id} if valid_id else {}),
+            "missing_fields": missing,
+        })
+    return {"step_errors": errors} if errors else {}
+
 
 def validate_plan(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != {"goal", "steps"}:
@@ -22,7 +56,7 @@ def validate_plan(value: Any) -> dict[str, Any]:
         raise ValueError("Plan requires between 1 and 16 steps.")
     seen: set[str] = set()
     for step in steps:
-        required = {"id", "description", "status"}
+        required = set(_STEP_FIELDS)
         if not isinstance(step, dict) or not required <= set(step) <= required | {"evidence_refs"}:
             raise ValueError("Plan step requires id, description and status; evidence_refs is optional.")
         step_id, description, status = (
@@ -102,15 +136,32 @@ class PlanState:
         return result
 
     def propose(self, args: dict) -> dict:
-        if not isinstance(args, dict) or not args or set(args) - {"goal", "steps", "remove_step_ids"}:
+        if not isinstance(args, dict) or set(args) - {"goal", "steps", "remove_step_ids"}:
             raise ValueError("update_plan erwartet goal, steps oder remove_step_ids.")
         if self.plan is None:
-            if not {"goal", "steps"} <= set(args):
-                raise ValueError("Initial plan requires goal and complete steps.")
+            missing = [field for field in ("goal", "steps") if field not in args]
+            details = _missing_step_fields(args.get("steps"), set())
+            if missing or details:
+                raise PlanValidationError(
+                    "No plan exists yet. Initial plan requires goal and complete steps. "
+                    "Every step, including completed steps, requires id, description and status. "
+                    "No changes were applied; retry with a complete plan.",
+                    **({"missing_fields": missing} if missing else {}), **details,
+                )
             if args.get("remove_step_ids", []) != []:
                 raise ValueError("Initial plan cannot remove steps; omit remove_step_ids or pass [].")
             candidate = self._validate_plan({"goal": args["goal"], "steps": args["steps"]})
         else:
+            if not args:
+                raise ValueError("update_plan erwartet goal, steps oder remove_step_ids.")
+            details = _missing_step_fields(args.get("steps"), {step["id"] for step in self.plan["steps"]})
+            if details:
+                raise PlanValidationError(
+                    "New plan steps require id, description and status. "
+                    "Only existing steps can be patched by id. "
+                    "No changes were applied; retry with the missing fields.",
+                    **details,
+                )
             candidate = copy.deepcopy(self.plan)
             if "goal" in args:
                 candidate["goal"] = args["goal"]
@@ -153,13 +204,16 @@ PLAN_TOOL = {
     "function": {
         "name": PLAN_TOOL_NAME,
         "description": (
-            "Create or patch only the current task's plan. Initially provide goal and "
-            "complete steps (id, description, status); omit remove_step_ids or pass []. "
-            "On later calls patch steps by id "
-            "(e.g. id and status); new steps need description and status. "
-            "To mark a step completed when evidence is enabled, supply current E-version "
-            "references in evidence_refs. First save and validate the findings in a separate "
-            "model response. Referenced findings remain protected for the rest of the task. "
+            "Create or patch only the current task's plan. If plan is null, create a complete "
+            "plan: provide goal and every step with id, description and status, including "
+            "completed steps. Omit remove_step_ids or pass []. Partial updates are only "
+            "allowed for existing steps: patch by id (e.g. id and status); new steps "
+            "require id, description and status. Errors do not change the plan. "
+            "Correct all reported missing fields before retrying. "
+            "To mark a step completed, first save supporting evidence and wait for acceptance "
+            "(validation if enabled). In a separate model response, supply its current E-version "
+            "references in evidence_refs. Never invent E references. "
+            "Referenced findings remain protected for the rest of the task. "
             "Plan is reset for each new user task; evidences stay in this session."
         ),
         "parameters": {
