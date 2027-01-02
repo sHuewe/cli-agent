@@ -52,7 +52,9 @@ Simple planless answers need not create evidence merely to restate those results
 Rejected findings cannot justify completion. Completed steps protect referenced
 findings against model updates, deletion and cleanup until the final answer.
 Keep each evidence concise, independently verifiable and qualified by scope,
-numbers, limitations and uncertainty. Cite all necessary sources.
+numbers, limitations and uncertainty. Cite results that directly support the finding.
+Prefer analysis outputs over their inputs; cite upstream sources only when needed
+beyond recorded lineage.
 
 Use agent__remove_evidence for outdated/duplicate evidence and
 agent__update_evidence when new data refute or refine it. Evidence persists throughout the session.

@@ -541,3 +541,14 @@ async def test_successful_evidence_mutations_return_exact_current_version_refere
     agent = Agent(scripted(add([ref]), revise, remove, finish),
                   capabilities=[EvidenceCapability(session=state)])
     await agent.run("Check the capacity")
+
+
+def test_evidence_tool_descriptions_prefer_direct_analysis_results():
+    tools = {tool.name: tool.description for tool in EvidenceCapability.tool_definitions()}
+    for name in ("agent__add_evidence", "agent__update_evidence"):
+        description = " ".join(tools[name].split())
+        assert "Prefer analysis outputs over their inputs" in description
+        assert "cite upstream sources only when needed beyond recorded lineage" in description
+    instructions = " ".join(EvidenceCapability().get_instructions().split())
+    assert "Prefer analysis outputs over their inputs" in instructions
+    assert "cite upstream sources only when needed beyond recorded lineage" in instructions

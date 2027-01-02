@@ -116,6 +116,8 @@ def test_simple_planless_work_encourages_evidence_for_completed_steps(tmp_path: 
     assert "plan_required=false" in prompt
     assert "number of tool calls alone is not a reason to plan" in prompt
     assert "evidence merely to restate those results" in prompt
+    assert "Prefer analysis outputs over their inputs" in prompt
+    assert "cite upstream sources only when needed beyond recorded lineage" in " ".join(prompt.split())
     assert "with its evidence_id in evidence_ids" in prompt
     assert "cannot justify completion" in prompt
     assert "evidence is recommended" in prompt

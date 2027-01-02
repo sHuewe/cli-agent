@@ -42,8 +42,8 @@ during investigation; do not copy all raw sources. Use only host-issued S (tool)
 C (context or user prompt) and E (existing finding versions) references. Distinguish
 observations, calculations and hypotheses; explicitly specify the type when known
 (omitted type defaults to hypothesis). Each finding needs its own supporting
-sources. Prefer results directly supporting the claim, including deterministic
-analysis outputs with host-recorded lineage; cite other sources for necessary premises.
+sources. Cite results that directly support the finding. Prefer analysis outputs
+over their inputs; cite upstream sources only when needed beyond recorded lineage.
 If agent__get_source is offered, the compacted_sources catalog lists recoverable
 tool results. A compacted return retains its tool call and contains source_ref,
 compacted=true, current evidence_refs and retrievable=true. Short tool returns
@@ -445,8 +445,10 @@ class EvidenceCapability(AbstractCapability):
                    type: EvidenceType = "hypothesis") -> dict:
         """Save a new finding with exact S/C/E source references. Specify observation
         for direct facts, calculation for computed results or hypothesis for uncertain
-        interpretations. If omitted, type defaults to hypothesis. Success returns
-        evidence_id and the available current evidence_ref (for derived sources).
+        interpretations. If omitted, type defaults to hypothesis. Cite results that
+        directly support the finding. Prefer analysis outputs over their inputs;
+        cite upstream sources only when needed beyond recorded lineage.
+        Success returns evidence_id and the available current evidence_ref (for derived sources).
         """
         return await self._operation(ctx, "add_evidence", dict(id=id, type=type, statement=statement,
                                                                source_refs=source_refs))
@@ -455,6 +457,8 @@ class EvidenceCapability(AbstractCapability):
                       statement: str | None = None, source_refs: list[str] | None = None,
                       remove: bool | None = None) -> dict:
         """Revise an existing finding by ID; omit fields that should stay unchanged.
+        Cite results that directly support the finding. Prefer analysis outputs over
+        their inputs; cite upstream sources only when needed beyond recorded lineage.
         Success returns evidence_id and the available current evidence_ref.
         """
         args = {"id": id}
