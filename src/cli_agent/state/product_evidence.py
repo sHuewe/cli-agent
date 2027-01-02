@@ -200,6 +200,6 @@ class ProductEvidenceSession(ProductSourceRegistry, EvidenceSession):
 
     def project(self, messages):
         from cli_agent.native.provider import native_messages, product_messages
-        capability = EvidenceCapability(session=self, registered_sources=True, drop_compacted_pairs=True)
+        capability = EvidenceCapability(session=self, registered_sources=True, product_state_message=True)
         return product_messages(capability.project_registered_preview(
             native_messages(messages, trusted_tool_results=True)))

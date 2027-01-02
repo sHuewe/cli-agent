@@ -330,14 +330,18 @@ async def record_evidence_tool(phase, call_id, name, operation, *, deps=None):
     try:
         result = await operation()
         status = "success" if result.get("status") == "success" else "error"
+        if status == "success" and name != GET_SOURCE_TOOL_NAME:
+            # Make the committed E versions available even to a debug export
+            # taken before the next model request.
+            owner._evidence_state.sync_evidence_sources()
         content = json.dumps(result, ensure_ascii=False)
         phase.results[call_id] = content
         phase.messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
-        # Successful changes are reflected in the current evidence snapshot.
-        # Keep bounded failed proposals for the model to correct. Never retain
+        # Preserve bounded evidence proposals (including successful calls) so
+        # the model can follow the source-to-finding sequence. Never retain
         # arbitrary malformed/oversized payloads in the working transcript.
         matching = next(c for c in phase.pending["tool_calls"] if c["id"] == call_id)
-        if status == "success" or not _retainable_failed_evidence_args(raw_args):
+        if not _retainable_failed_evidence_args(raw_args):
             matching["function"]["arguments"] = {}
         phase.state.tool_calls += 1
         if deps is not None and phase.phase == "sub":
@@ -384,7 +388,7 @@ def evidence_capabilities(phase, *, override=False, deps=None):
     return [
         EvidenceProductBridge(phase, override=override, deps=deps),
         EvidenceCapability(
-            session=state, registered_sources=True, drop_compacted_pairs=not override,
+            session=state, registered_sources=True, product_state_message=not override,
             trusted_tool_result=lambda part: take_trusted_tool_result(state, part),
             validation_enabled=getattr(owner, "_evidence_validation_enabled", False),
             cleanup_enabled=phase.phase == "main",

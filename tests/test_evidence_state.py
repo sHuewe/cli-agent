@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import pytest
 
 from cli_agent.state.product_evidence import ProductEvidenceSession
@@ -45,19 +46,26 @@ def test_source_artifacts_are_attached_and_reference_is_auto_compacted():
     assert evidence["tool_calls"][0]["workspace_path"] == "mcp-data-123/r-1.json"
     assert evidence["tool_calls"][0]["records_path"] == "/rows"
     assert evidence["tool_calls"][0]["tool_name"] == "data__select_data"
+    state.sync_evidence_sources()
     original = _history()
+    original[2]["tool_calls"][0]["function"]["name"] = "data__select_data"
     saved = copy.deepcopy(original)
     projection = state.project(original)
     assert original == saved
     calls = [m for m in projection if m["role"] == "assistant"][0]["tool_calls"]
-    assert [c["id"] for c in calls] == ["call-2", "evidence-call"]
-    assert [m["tool_call_id"] for m in projection if m["role"] == "tool"] == ["call-2"]
+    assert calls == saved[2]["tool_calls"]
+    returns = {m["tool_call_id"]: m["content"] for m in projection if m["role"] == "tool"}
+    assert list(returns) == ["call-1", "call-2"]
+    assert json.loads(returns["call-1"]) == {
+        "source_ref": "S1", "status": "success", "compacted": True,
+        "evidence_refs": ["E1"], "retrievable": True,
+    }
+    assert "data 2" in returns["call-2"]
     assert sum("evidence state" in str(m.get("content")) for m in projection) == 1
     assert state.model_snapshot()["source_artifacts"] == {
         "S1": {"workspace_path": "mcp-data-123/r-1.json",
                "records_path": "/rows"}
     }
-    import json
     projected_state = json.loads(projection[-1]["content"].split("\n", 1)[1])
     assert projected_state["source_artifacts"] == state.model_snapshot()["source_artifacts"]
 
@@ -167,7 +175,7 @@ def test_no_evidence_has_no_added_context():
     assert [c["id"] for c in visible[2]["tool_calls"]] == ["call-1", "call-2", "evidence-call"]
 
 
-def test_internal_evidence_tool_call_is_transient_in_main_loop():
+def test_internal_evidence_tool_call_retains_arguments_in_main_loop():
     import asyncio
     from types import SimpleNamespace
     from cli_agent.runtime.product_phase import run_product_phase
@@ -220,7 +228,10 @@ def test_internal_evidence_tool_call_is_transient_in_main_loop():
     ))
     assert answer == "Final answer"
     assert len(model.seen) == 2
-    assert [m.get("tool_call_id") for m in model.seen[1] if m.get("role") == "tool"] == ["internal-1"]
+    returns = {m["tool_call_id"]: m["content"] for m in model.seen[1] if m["role"] == "tool"}
+    assert list(returns) == ["old-1", "internal-1"]
+    assert json.loads(returns["old-1"]) == {"source_ref": "S1", "status": "success", "compacted": True,
+                                          "evidence_refs": ["E1"], "retrievable": True}
     assert "fact-1" in str(model.seen[1])
     assert "S1" in str(model.seen[1])
     internal = [
@@ -228,7 +239,11 @@ def test_internal_evidence_tool_call_is_transient_in_main_loop():
         if c.get("function", {}).get("name") == ADD_EVIDENCE_TOOL_NAME
     ]
     assert len(internal) == 1
-    assert internal[0]["function"]["arguments"] == {}
+    from cli_agent.security.tool_arguments import parse_tool_arguments
+    assert parse_tool_arguments(internal[0]["function"]["arguments"]) == {
+        "id": "fact-1", "type": "observation", "statement": "Sensor value was 100 W.",
+        "source_refs": ["S1"],
+    }
     assert any(
         m.get("tool_call_id") == internal[0]["id"]
         and "successfully updated" in m.get("content", "")
@@ -290,11 +305,15 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
                         "source_refs": ["S1"],
                     }}}
                 ]}
-            assert [m.get("tool_call_id") for m in messages if m.get("role") == "tool"] == [
+            returns = {m["tool_call_id"]: m["content"] for m in messages if m.get("role") == "tool"}
+            assert list(returns) == [self.saw_ids[0],
                 next(c["id"] for m in messages if m.get("role") == "assistant"
                      for c in m.get("tool_calls", [])
-                     if c["function"]["name"] == ADD_EVIDENCE_TOOL_NAME)
-            ]
+                     if c["function"]["name"] == ADD_EVIDENCE_TOOL_NAME)]
+            assert json.loads(returns[self.saw_ids[0]]) == {
+                "source_ref": "S1", "status": "success", "compacted": True,
+                "evidence_refs": ["E1"], "retrievable": True,
+            }
             assert "reading" in str(messages)
             return {"role": "assistant", "content": "100 W"}
 
@@ -416,7 +435,10 @@ def test_evidence_updates_use_regular_tool_activity_events():
         }
     ]
     assert len(internal) == 2
-    assert internal[0]["function"]["arguments"] == {}
+    from cli_agent.security.tool_arguments import parse_tool_arguments
+    assert parse_tool_arguments(internal[0]["function"]["arguments"]) == {
+        "id": "a", "type": "observation", "statement": "Observed value.", "source_refs": ["S1"],
+    }
     assert "missing" in str(internal[1]["function"]["arguments"])
     assert evidence.evidences["a"]["statement"] == "Observed value."
     assert any(
@@ -587,11 +609,14 @@ def test_compaction_ids_are_excluded_from_model_projection_but_in_debug_snapshot
     payload = json.loads(note.split("\n", 1)[1])
     assert payload == model_state
     assert "compacted_tool_call_ids" not in note
-    assert not any(m.get("tool_call_id") == "call-1" for m in projection)
+    assert json.loads(next(m["content"] for m in projection if m.get("tool_call_id") == "call-1")) == {
+        "source_ref": "S1", "status": "success", "compacted": True,
+        "evidence_refs": [], "retrievable": True,
+    }
     assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
 
     assert [m["tool_call_id"] for m in state.project(_history())
-            if m["role"] == "tool"] == ["call-2"]
+            if m["role"] == "tool"] == ["call-1", "call-2"]
 
 
 
@@ -621,3 +646,45 @@ def test_current_evidence_projection_does_not_mutate_original_history():
     original = copy.deepcopy(messages)
     state.project(messages)
     assert messages == original
+
+
+@pytest.mark.parametrize("content", ["x", "long source " * 1000])
+def test_compacted_response_is_size_independent_and_recallable(content):
+    state = ProductEvidenceSession()
+    ref = state.register_result("read", tool_name="sensor__read", content=content)
+    state.add_evidence(_entry(ref, "first"))
+    state.add_evidence(_entry(ref, "second"))
+    state.sync_evidence_sources()
+    calls = [{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "read", "type": "function", "function": {"name": "sensor__read",
+                                                  "arguments": '{"name":"L2"}'}}]},
+             {"role": "tool", "tool_call_id": "read", "content": content}]
+    original = copy.deepcopy(calls)
+    projected = state.project(calls)
+    assert projected[0] == original[0]
+    assert json.loads(projected[1]["content"]) == {
+        "source_ref": ref, "status": "success", "compacted": True,
+        "evidence_refs": ["E1", "E2"], "retrievable": True,
+    }
+    assert calls == original
+    assert state.get_source_snapshot(ref)["content"] == content
+    recalled = state.recall_source(ref, recall_call_id="recall")
+    assert recalled["content"] == content[:8192]
+    recall_history = [*calls, {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "recall", "type": "function", "function": {"name": "agent__get_source",
+                                                      "arguments": json.dumps({"source_ref": ref})}}]},
+                      {"role": "tool", "tool_call_id": "recall", "content": json.dumps(recalled)}]
+    # The fresh recall is visible until another finding cites the source.
+    assert json.loads(state.project(recall_history)[3]["content"]) == recalled
+    state.add_evidence(_entry(ref, "third"))
+    state.sync_evidence_sources()
+    projected = state.project(recall_history)
+    assert projected[2] == recall_history[2]
+    placeholder = json.loads(projected[1]["content"])
+    assert placeholder["evidence_refs"] == ["E1", "E2", "E3"]
+    assert json.loads(projected[3]["content"]) == placeholder
+    # A host that disables recall must expose the original results again.
+    state.set_source_recall_enabled(False)
+    projected = state.project(recall_history)
+    assert content in projected[1]["content"]
+    assert json.loads(projected[3]["content"]) == recalled

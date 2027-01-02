@@ -218,11 +218,17 @@ async def test_native_agent_can_recall_result_and_recompact_recall_without_new_s
             return ModelResponse(parts=[ToolCallPart("agent__add_evidence", {
                 "id": f"finding-{step}", "type": "observation", "statement": "finding", "source_refs": ["S1"]}, f"add-{step}")])
         if step == 3:
-            assert any("saved as evidence" in p.model_response_str() for p in returns if p.tool_name == "read")
+            assert next(p.content for p in returns if p.tool_name == "read") == {
+                "source_ref": "S1", "status": "success", "compacted": True,
+                "evidence_refs": ["E1"], "retrievable": True,
+            }
             assert "S1" in state.model_snapshot()["compacted_sources"]
             return ModelResponse(parts=[ToolCallPart("agent__get_source", {"source_ref": "S1"}, "recall")])
         assert step == 5
-        assert any("Source recall compacted" in p.model_response_str() for p in returns if p.tool_name == "agent__get_source")
+        expected = {"source_ref": "S1", "status": "success", "compacted": True,
+                    "evidence_refs": ["E1", "E2"], "retrievable": True}
+        assert next(p.content for p in returns if p.tool_name == "agent__get_source") == expected
+        assert next(p.content for p in returns if p.tool_name == "read") == expected
         return ModelResponse(parts=[TextPart("done")])
 
     agent = Agent(FunctionModel(request), tools=[read], capabilities=[EvidenceCapability(session=state)])

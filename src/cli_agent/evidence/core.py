@@ -222,7 +222,7 @@ class EvidenceStore:
 
 
     def note_evidence_validation_result(self, evidence_id: str, rejected_call_id: str | None) -> None:
-        """Hide superseded rejection pairs only; keep sources and diagnostics intact."""
+        """Mark superseded rejection returns for compaction; keep diagnostics intact."""
         previous = self.rejected_evidence_calls.pop(evidence_id, None)
         if previous is not None:
             self.compacted.add(previous)
@@ -252,6 +252,32 @@ class EvidenceStore:
         return {source["source_ref"]: self._source_catalog_entry(call_id)
                 for call_id, source in self.tool_results.items()
                 if call_id in self.compacted and self._source_recallable(call_id)}
+
+    def compacted_result_placeholders(self) -> dict[str, dict[str, Any]]:
+        """Describe recoverable source returns and recalls without changing history."""
+        if not self._source_recall_enabled:
+            return {}
+        catalog = self.compacted_source_catalog()
+        by_call = {call_id: source["source_ref"] for call_id, source in self.tool_results.items()
+                   if source["source_ref"] in catalog}
+        evidence_refs: dict[str, list[str]] = {call_id: [] for call_id in by_call}
+        if not by_call:
+            return {}
+        for evidence_id, record in self.evidences.items():
+            ref = self.evidence_source_refs.get(evidence_id)
+            if ref is None:
+                continue
+            for source in self.lineage_sources(record["tool_calls"]):
+                if source["call_id"] in evidence_refs:
+                    evidence_refs[source["call_id"]].append(ref)
+        placeholders = {}
+        for call_id, source_ref in by_call.items():
+            placeholder = {"source_ref": source_ref, "status": "success", "compacted": True,
+                           "evidence_refs": evidence_refs[call_id], "retrievable": True}
+            placeholders[call_id] = placeholder
+            for recall_id in self._source_recall_calls.get(call_id, set()) & self.compacted:
+                placeholders[recall_id] = placeholder
+        return placeholders
 
     def recall_source(self, ref: str, offset: int = 0, *, recall_call_id: str | None = None) -> dict:
         """Read a page of a hidden textual tool result, never re-run a tool."""
