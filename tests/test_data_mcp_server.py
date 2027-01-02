@@ -181,7 +181,7 @@ def test_write_mode_reuses_read_mode_tools_and_metadata(monkeypatch) -> None:
     assert "path" in inspect.signature(server.tools["preview_data"]).parameters
     assert "wrap_data(content)" in server.instructions
     assert "no normal tabular tool accepts inline data" in server.instructions.lower()
-    assert "limit" not in inspect.signature(server.tools["select_data"]).parameters
+    assert "limit" in inspect.signature(server.tools["select_data"]).parameters
     assert "limit" not in inspect.signature(server.tools["aggregate_data"]).parameters
 
     result = server.tools["select_data"](path="raw.csv", columns=["x"])
@@ -198,6 +198,7 @@ def test_write_mode_reuses_read_mode_tools_and_metadata(monkeypatch) -> None:
                 "sort_by": None,
                 "descending": False,
                 "records_path": None,
+                "limit": None,
             },
         )
     ]
@@ -228,7 +229,7 @@ async def test_real_read_only_mcp_chains_complete_select_and_aggregate_via_artif
         assert server._tool_manager.get_tool(tool_name) is not None
     assert server._tool_manager.get_tool("select_data_to_file") is None
     assert server._tool_manager.get_tool("aggregate_data_to_file") is None
-    assert "limit" not in server._tool_manager.get_tool("select_data").parameters["properties"]
+    assert "limit" in server._tool_manager.get_tool("select_data").parameters["properties"]
     assert "limit" not in server._tool_manager.get_tool("aggregate_data").parameters["properties"]
     preview_schema = server._tool_manager.get_tool("preview_data").parameters["properties"]
     assert preview_schema["sample_rows"]["minimum"] == 1
@@ -487,7 +488,7 @@ def test_select_data_exposes_structured_filter_schema(monkeypatch) -> None:
 
     function = server.tools["select_data"]
     tool = Tool.from_function(function)
-    filter_schema = tool.parameters["$defs"]["DataFilter"]
+    filter_schema = tool.parameters["$defs"]["SelectDataFilter"]
 
     assert set(filter_schema["required"]) == {"column", "op"}
     assert filter_schema["properties"]["column"]["type"] == "string"
@@ -513,7 +514,7 @@ def test_select_data_exposes_structured_filter_schema(monkeypatch) -> None:
         }
     )
     assert validated.filters == [
-        data_mcp_server.DataFilter(column="a", op="eq", value=1)
+        data_mcp_server.SelectDataFilter(column="a", op="eq", value=1)
     ]
 
     with pytest.raises(ValueError):
@@ -778,7 +779,10 @@ async def test_time_series_tools_retry_wrong_pointer_and_document_correct_usage(
         schema = manager.get_tool(name).parameters
         assert "records_path" not in schema.get("required", [])
         pointer = schema["properties"]["records_path"]
-        assert pointer["default"] is None
+        if name == "select_data":
+            assert "default" not in pointer and pointer["type"] == "string"
+        else:
+            assert pointer["default"] is None
         assert "Omit for a unique JSON table" in pointer["description"]
     assert "Avoid a no-op copy" in manager.get_tool("select_data").description
     assert "positive, negative" in manager.get_tool("integrate_data").description
@@ -858,3 +862,54 @@ def test_derived_schema_documents_diff_and_resample_inference(tmp_path):
             })
 
 
+
+
+def test_select_data_advertises_single_canonical_type_and_accepts_safe_shorthand():
+    from pydantic import ValidationError
+
+    server = data_mcp_server.create_server(DataOperations(None), access="read")
+    tool = server._tool_manager.get_tool("select_data")
+    props = tool.parameters["properties"]
+    assert tool.parameters["required"] == ["path"]
+    assert tool.parameters["additionalProperties"] is False
+    for field in ("columns", "filters", "sort_by"):
+        assert props[field]["type"] == "array"
+        assert "anyOf" not in props[field] and "default" not in props[field]
+        assert "e.g." in props[field]["description"]
+    assert props["records_path"]["type"] == "string"
+    assert props["limit"]["type"] == "integer"
+    assert (props["limit"]["minimum"], props["limit"]["maximum"]) == (1, 1_000_000)
+    assert tool.parameters["$defs"]["SelectDataFilter"]["additionalProperties"] is False
+    model = tool.fn_metadata.arg_model
+    for sort_by in ("value", {"column": "value"}, ["value"]):
+        validated = model.model_validate({
+            "path": "input.json", "sort_by": sort_by, "columns": "value",
+            "filters": {"column": "value", "op": "gt", "value": 0}, "limit": 3,
+        })
+        assert validated.sort_by == validated.columns == ["value"]
+        assert validated.filters == [data_mcp_server.SelectDataFilter("value", "gt", 0)]
+        assert validated.limit == 3
+    nulls = model.model_validate({"path": "input.json", **dict.fromkeys(
+        ("columns", "filters", "sort_by", "records_path", "limit"))})
+    assert nulls.sort_by is nulls.columns is nulls.filters is nulls.records_path is nulls.limit is None
+    for bad in ({"sort_by": {"column": "value", "order": "asc"}}, {"sort_by": []},
+                {"sort_by": [{"column": "value"}]}, {"limit": True}, {"limit": "3"},
+                {"limit": 0}, {"filters": [{"column": "value", "op": "gt", "ignore": True}]}):
+        with pytest.raises(ValidationError):
+            model.model_validate({"path": "input.json", **bad})
+
+
+@pytest.mark.asyncio
+async def test_select_data_limit_applies_to_artifact_after_filter_and_sort(tmp_path):
+    (tmp_path / "input.csv").write_text("name,value\na,2\nb,9\nc,1\nd,7\ne,0\n", encoding="utf-8")
+    workspace = Workspace.from_directory(tmp_path, McpServerConfig(name="data", built_in=True))
+    server = data_mcp_server.create_server(DataOperations(workspace), access="read")
+    args = {"path": "input.csv", "columns": ["name"], "sort_by": {"column": "value"},
+            "descending": True, "filters": {"column": "value", "op": "gt", "value": 1}}
+    bounded = await server._tool_manager.call_tool("select_data", {**args, "limit": 2}, convert_result=True)
+    assert bounded.structuredContent["rows"] == [{"name": "b"}, {"name": "d"}]
+    meta = bounded.meta[METADATA_FOR_LLM_KEY]
+    assert meta["row_count"] == 2 and meta["summary"]["limit"] == 2
+    complete = await server._tool_manager.call_tool("select_data", args, convert_result=True)
+    assert complete.structuredContent["rows"] == [{"name": "b"}, {"name": "d"}, {"name": "a"}]
+    assert complete.meta[METADATA_FOR_LLM_KEY]["row_count"] == 3

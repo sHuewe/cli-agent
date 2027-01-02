@@ -17,7 +17,7 @@ _SINGLE_DEFAULTS: dict[str, dict[str, Any]] = {
     "inspect_json": {},
     "inspect_schema": {"table_index": 0, "distinct_values_limit": 20},
     "preview_data": {"table_index": 0, "sample_rows": 5, "offset": 0},
-    "select_data": {"table_index": 0, "columns": None, "filters": None, "sort_by": None, "descending": False},
+    "select_data": {"table_index": 0, "columns": None, "filters": None, "sort_by": None, "descending": False, "limit": None},
     "value_counts": {"table_index": 0, "filters": None, "limit": 50},
     "aggregate_data": {"table_index": 0, "group_by": None, "filters": None, "sort_by": None, "descending": False},
     "export_data": {"table_index": 0},

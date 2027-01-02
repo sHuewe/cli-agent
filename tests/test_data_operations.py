@@ -585,7 +585,9 @@ def test_limits_are_validated(tmp_path: Path) -> None:
     for invalid_offset in (-1, True, 1.5, 1_000_001):
         with pytest.raises(DataOperationError, match="offset"):
             operations.inspect_data("sales.csv", offset=invalid_offset)
-    assert "limit" not in operations.select_data.__code__.co_varnames
+    for invalid_limit in (0, -1, True, 1.5, 1_000_001, "3"):
+        with pytest.raises(DataOperationError, match="limit"):
+            operations.select_data("sales.csv", limit=invalid_limit)
 
 
 

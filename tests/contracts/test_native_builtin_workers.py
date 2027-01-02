@@ -183,3 +183,50 @@ async def test_data_artifact_pipeline_without_os_access(contract, monkeypatch):
         assert (contract.workspace / foreign_path).is_file()
     finally:
         foreign.cleanup()
+
+
+async def test_managed_select_data_repairs_sort_shape_and_limits_artifact(contract):
+    import json
+
+    paths = []
+
+    def last_tool(req):
+        return [m["content"] for m in req["messages"] if m["role"] == "tool"][-1]
+
+    def start(req):
+        schema = next(t["function"]["parameters"] for t in req["tools"]
+                      if t["function"]["name"] == "data__select_data")
+        assert schema["properties"]["sort_by"]["type"] == "array"
+        assert "anyOf" not in schema["properties"]["sort_by"]
+        return calls(call("data__wrap_data", {
+            "content": '[{"name":"a","value":2},{"name":"b","value":9},{"name":"c","value":7}]'
+        }))
+
+    def invalid(req):
+        paths.append(json.loads(last_tool(req))["workspace_path"])
+        return calls(call("data__select_data", {
+            "path": paths[0], "sort_by": {"column": "value", "order": "asc"}, "limit": 2,
+        }))
+
+    def retry(req):
+        assert "sort_by must be an array" in last_tool(req)
+        return calls(call("data__select_data", {
+            "path": paths[0], "sort_by": {"column": "value"}, "descending": True,
+            "records_path": None, "limit": 2,
+        }))
+
+    def verify(req):
+        meta = json.loads(last_tool(req))
+        paths.append(meta["workspace_path"])
+        assert meta["row_count"] == 2 and meta["summary"]["limit"] == 2
+        assert [row["name"] for row in meta["sample_rows"]] == ["b", "c"]
+        return "done"
+
+    contract.provider.script(start, invalid, retry, verify)
+    async with contract.builder(with_data=True).build() as agent:
+        result = await agent.ask("Find the two largest rows.")
+        assert result.answer == "done"
+        # Invalid input was rejected before dispatch (and was visible in retry()).
+        assert [t.status for t in result.tool_calls if t.name == "data__select_data"] == ["success"]
+        artifact = json.loads((contract.workspace / paths[1]).read_text())
+        assert [row["name"] for row in artifact["rows"]] == ["b", "c"]

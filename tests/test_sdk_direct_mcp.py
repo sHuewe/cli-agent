@@ -170,3 +170,31 @@ def test_direct_sdk_mcp_respects_configured_timeout():
         with pytest.raises(RuntimeError, match="exceeded the timeout of 0\\.01 seconds"):
             await execute_direct_tool(runtime, "os__read_file", "Datei.txt")
     asyncio.run(scenario())
+
+
+def test_direct_builtin_select_normalizes_before_guard_and_preserves_approval():
+    from cli_agent.data.data_mcp_server import create_server
+    from cli_agent.data.data_operations import DataOperations
+
+    async def scenario():
+        runtime = Runtime()
+        name = "data__select_data"
+        runtime._active_servers.add("data")
+        runtime._tool_routes[name] = (
+            runtime.session, "select_data", SimpleNamespace(name="data", built_in=True),
+        )
+        schema = create_server(DataOperations(None), access="read")._tool_manager.get_tool("select_data").parameters
+        runtime._tool_input_schema = lambda *a, **k: schema
+        args = {"path": "data.json", "sort_by": {"column": "value"}, "limit": 3}
+        await execute_direct_tool(runtime, name, args)
+        assert runtime.session.calls == [("select_data", {"path": "data.json", "sort_by": ["value"], "limit": 3})]
+        assert args["sort_by"] == {"column": "value"}
+        runtime.approval = True
+        with pytest.raises(ValueError, match="sort_by must be an array"):
+            await execute_direct_tool(runtime, name, {"path": "data.json", "sort_by": {"column": "value", "order": "asc"}})
+        assert not runtime.approval_calls
+        with pytest.raises(PermissionError):
+            await execute_direct_tool(runtime, name, args)
+        assert runtime.approval_calls == [(name, {"path": "data.json", "sort_by": ["value"], "limit": 3})]
+        assert len(runtime.session.calls) == 1
+    asyncio.run(scenario())
