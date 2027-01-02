@@ -267,7 +267,7 @@ PLAN_TOOL = {
     "function": {
         "name": PLAN_TOOL_NAME,
         "description": (
-            "Update only an existing plan for the current task. If plan is null, use "
+            "Modify an existing plan for the current task only. If plan is null, use "
             "agent__create_plan first. Partial updates are only allowed for existing steps: "
             "patch by id (e.g. id and status); new steps require id, description and status. "
             "Use remove_step_ids to remove steps. Errors do not change the plan. "
