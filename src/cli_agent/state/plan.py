@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Any
+from typing import Any, Literal
 
 MAX_PLAN_STEPS = 16
 MAX_PLAN_GOAL_LENGTH = 300
@@ -135,7 +135,20 @@ class PlanState:
             result["message"] = "Plan unchanged. Do not repeat the same call."
         return result
 
-    def propose(self, args: dict) -> dict:
+    def propose(self, args: dict, *, operation: Literal["create", "update"] | None = None) -> dict:
+        # The trusted host can still install/patch a plan through the shared
+        # API. Model-facing tools always select an explicit operation.
+        if operation == "create" and self.plan is not None:
+            raise PlanValidationError(
+                "A plan already exists. Use agent__update_plan to modify it. No changes were applied."
+            )
+        if operation == "update" and self.plan is None:
+            raise PlanValidationError(
+                "No plan exists yet. Use agent__create_plan with goal and complete steps. "
+                "No changes were applied."
+            )
+        if operation == "create" and isinstance(args, dict) and set(args) - {"goal", "steps"}:
+            raise ValueError("Create plan accepts only goal and steps; omit remove_step_ids.")
         if not isinstance(args, dict) or set(args) - {"goal", "steps", "remove_step_ids"}:
             raise ValueError("update_plan erwartet goal, steps oder remove_step_ids.")
         if self.plan is None:
@@ -197,47 +210,71 @@ class PlanState:
         return result
 
 
+CREATE_PLAN_TOOL_NAME = "agent__create_plan"
 PLAN_TOOL_NAME = "agent__update_plan"
+PLAN_TOOL_NAMES = frozenset({CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME})
+
+_COMPLETION_RULE = (
+    "To mark a step completed, first save supporting evidence and wait for acceptance "
+    "(validation if enabled). In a separate model response, supply its current E-version "
+    "references in evidence_refs. Never invent E references. "
+    "Referenced findings remain protected for the rest of the task. "
+)
+
+
+def _plan_parameters(*, create: bool) -> dict:
+    properties = {
+        "goal": {"type": "string", "maxLength": MAX_PLAN_GOAL_LENGTH},
+        "steps": {
+            "type": "array", "minItems": 1, "maxItems": MAX_PLAN_STEPS,
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "required": list(_STEP_FIELDS) if create else ["id"],
+                "properties": {
+                    "id": {"type": "string", "maxLength": 80},
+                    "description": {"type": "string", "maxLength": MAX_PLAN_DESCRIPTION_LENGTH},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "skipped"]},
+                    "evidence_refs": {"type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
+                                      "uniqueItems": True, "items": {"type": "string", "pattern": "^E[1-9][0-9]{0,4}$"}},
+                },
+            },
+        },
+    }
+    if not create:
+        properties["remove_step_ids"] = {"type": "array", "items": {"type": "string"}}
+    return {"type": "object", "additionalProperties": False,
+            "required": ["goal", "steps"] if create else [], "properties": properties}
+
+
+CREATE_PLAN_TOOL = {
+    "type": "function",
+    "function": {
+        "name": CREATE_PLAN_TOOL_NAME,
+        "description": (
+            "Create the current task's plan only if no plan exists (plan is null). "
+            "Provide goal and every step with id, description and status, including completed steps. "
+            "If a plan already exists, use agent__update_plan instead. Errors do not change the plan. "
+            "Correct all reported missing fields before retrying. "
+            + _COMPLETION_RULE +
+            "Plan is reset for each new user task; evidences stay in this session."
+        ),
+        "parameters": _plan_parameters(create=True),
+    },
+}
 
 PLAN_TOOL = {
     "type": "function",
     "function": {
         "name": PLAN_TOOL_NAME,
         "description": (
-            "Create or patch only the current task's plan. If plan is null, create a complete "
-            "plan: provide goal and every step with id, description and status, including "
-            "completed steps. Omit remove_step_ids or pass []. Partial updates are only "
-            "allowed for existing steps: patch by id (e.g. id and status); new steps "
-            "require id, description and status. Errors do not change the plan. "
+            "Update only an existing plan for the current task. If plan is null, use "
+            "agent__create_plan first. Partial updates are only allowed for existing steps: "
+            "patch by id (e.g. id and status); new steps require id, description and status. "
+            "Use remove_step_ids to remove steps. Errors do not change the plan. "
             "Correct all reported missing fields before retrying. "
-            "To mark a step completed, first save supporting evidence and wait for acceptance "
-            "(validation if enabled). In a separate model response, supply its current E-version "
-            "references in evidence_refs. Never invent E references. "
-            "Referenced findings remain protected for the rest of the task. "
+            + _COMPLETION_RULE +
             "Plan is reset for each new user task; evidences stay in this session."
         ),
-        "parameters": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": [],
-            "properties": {
-                "goal": {"type": "string", "maxLength": MAX_PLAN_GOAL_LENGTH},
-                "steps": {
-                    "type": "array", "minItems": 1, "maxItems": MAX_PLAN_STEPS,
-                    "items": {
-                        "type": "object", "additionalProperties": False,
-                        "required": ["id"],
-                        "properties": {
-                            "id": {"type": "string", "maxLength": 80},
-                            "description": {"type": "string", "maxLength": MAX_PLAN_DESCRIPTION_LENGTH},
-                            "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "skipped"]},
-                            "evidence_refs": {"type": "array", "maxItems": MAX_PLAN_EVIDENCE_REFS,
-                                              "uniqueItems": True, "items": {"type": "string", "pattern": "^E[1-9][0-9]{0,4}$"}},
-                        },
-                    },
-                },
-                "remove_step_ids": {"type": "array", "items": {"type": "string"}},
-            },
-        },
+        "parameters": _plan_parameters(create=False),
     },
 }

@@ -236,6 +236,7 @@ async def test_exported_sub_run_has_no_coordinator_tools(contract):
         assert 'os__read_text_file' in names
         assert 'agent__start_sub_run' not in names
         assert 'agent__update_plan' not in names
+        assert 'agent__create_plan' not in names
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
             'status': 'partial', 'summary': 'no finding needed', 'evidence_ids': [],
             'confidence': 'low', 'uncertainties': [],
@@ -443,7 +444,7 @@ async def _exercise_plan_evidence_completion(contract, *, exported):
             return ModelResponse(parts=[
                 ToolCallPart("agent__add_evidence", {"id": "premise", "type": "observation",
                              "statement": "User said 21 C", "source_refs": ["C1"]}, "add"),
-                ToolCallPart("agent__update_plan", {"goal": "Check temperature", "steps": [
+                ToolCallPart("agent__create_plan", {"goal": "Check temperature", "steps": [
                     {"id": "read", "description": "Check", "status": "in_progress"}]}, "start"),
             ])
         if calls == 2:

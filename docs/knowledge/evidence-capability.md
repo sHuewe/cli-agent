@@ -243,10 +243,18 @@ step. Planning without evidence remains unchanged. Sub-run assignments may still
 coordinator plan step, but promoted findings are independent of it. The saved
 session format is retained; obsolete plan links are discarded on restore.
 
-`agent__update_plan` accepts a complete `goal` and `steps` when no plan has
-been created yet. Every new step requires `id`, `description` and `status`,
-even when marked completed. Only existing steps support partial updates by
-ID. Rejected calls do not change the plan. Missing fields are reported in
+The Main agent has two separate plan tools. `agent__create_plan` creates a
+plan only when no plan exists; its JSON schema requires `goal` and `steps`,
+with `id`, `description` and `status` for every step. `agent__update_plan`
+patches an existing plan and never creates one implicitly. New steps still
+require all three fields; only existing steps support partial updates by ID.
+Creating a second plan or updating a missing plan is rejected. Planning
+remains optional, and the Planning phase can still install its plan for Main.
+Explicit Flow/SDK tool allowlists or always-visible tool lists that previously
+listed only `agent__update_plan` should also list `agent__create_plan` if
+the model is to create plans. Sub-runs receive neither tool.
+
+Rejected calls do not change the plan. Missing fields are reported in
 the tool's error result: `missing_fields` for top-level properties and
 `step_errors` for affected steps, with their IDs (when valid), indices in
 the submitted step array (zero-based) when applicable, and missing fields. Reports are

@@ -64,6 +64,7 @@ async def test_native_sources_validation_projection_and_plan_independence():
         assert "C1" in text(messages) and "C2" in text(messages)
         assert "plan_step_id" not in str(info.function_tools)
         assert "agent__update_plan" not in str(info.function_tools)
+        assert "agent__create_plan" not in str(info.function_tools)
         return ToolCallPart("read", {}, "read-call")
 
     def save(messages, _):

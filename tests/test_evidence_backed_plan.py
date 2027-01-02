@@ -8,8 +8,8 @@ import pytest
 from cli_agent.capabilities import EvidenceCapability, EvidenceSession
 from cli_agent.evidence.core import EvidenceInputError
 from cli_agent.native.evidence import EvidenceProductBridge
-from cli_agent.runtime.product_phase import _update_plan, run_product_phase
-from cli_agent.state.plan import MAX_PLAN_STEPS, PLAN_TOOL, PlanState
+from cli_agent.runtime.product_phase import _create_plan, _update_plan, run_product_phase
+from cli_agent.state.plan import CREATE_PLAN_TOOL, MAX_PLAN_STEPS, PLAN_TOOL, PlanState
 from cli_agent.state.product_evidence import ProductEvidenceSession
 
 
@@ -72,7 +72,7 @@ async def test_initial_plan_missing_fields_feedback_and_retry():
     owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True)
 
     async def call(args):
-        status, content = await _update_plan(owner, json.dumps(args), [], "plan-call")
+        status, content = await _create_plan(owner, json.dumps(args), [], "plan-call")
         return status, json.loads(content)
 
     proposed = {"goal": "Analyze phase L2", "steps": [
@@ -156,7 +156,7 @@ async def test_plan_patch_missing_fields_feedback_does_not_change_existing_plan(
 async def test_plan_feedback_missing_top_level_fields_and_bounded_safe_step_errors():
     state = ProductEvidenceSession()
     owner = SimpleNamespace(_evidence_state=state)
-    status, raw = await _update_plan(owner, {}, [], "empty")
+    status, raw = await _create_plan(owner, {}, [], "empty")
     assert status == "error"
     assert json.loads(raw)["missing_fields"] == ["goal", "steps"]
     state.update_plan(plan())
@@ -174,11 +174,73 @@ async def test_plan_feedback_missing_top_level_fields_and_bounded_safe_step_erro
 
 
 def test_plan_tool_description_explains_initial_creation_and_patch_semantics():
-    description = PLAN_TOOL["function"]["description"]
-    assert "If plan is null" in description
-    assert "including completed steps" in description
-    assert "Partial updates are only allowed for existing steps" in description
-    assert "Never invent E references" in description
+    create = CREATE_PLAN_TOOL["function"]
+    update = PLAN_TOOL["function"]
+    assert "including completed steps" in create["description"]
+    assert "agent__update_plan" in create["description"]
+    assert "agent__create_plan" in update["description"]
+    assert "Partial updates are only allowed for existing steps" in update["description"]
+    for function in (create, update):
+        assert "Never invent E references" in function["description"]
+    assert create["parameters"]["required"] == ["goal", "steps"]
+    assert create["parameters"]["properties"]["steps"]["items"]["required"] == ["id", "description", "status"]
+    assert "remove_step_ids" not in create["parameters"]["properties"]
+    assert update["parameters"]["required"] == []
+    assert update["parameters"]["properties"]["steps"]["items"]["required"] == ["id"]
+    assert "remove_step_ids" in update["parameters"]["properties"]
+
+
+@pytest.mark.asyncio
+async def test_create_and_update_tools_enforce_distinct_lifecycle():
+    state = ProductEvidenceSession()
+    owner = SimpleNamespace(_evidence_state=state)
+    status, raw = await _update_plan(owner, plan(), [], "update-without-plan")
+    assert status == "error"
+    assert "agent__create_plan" in json.loads(raw)["error"]
+    assert state.plan is None
+
+    status, raw = await _create_plan(owner, {**plan(), "remove_step_ids": []}, [], "bad-create")
+    assert status == "error"
+    assert state.plan is None
+    status, raw = await _create_plan(owner, plan(), [], "create")
+    assert status == "success"
+    assert json.loads(raw)["status"] == "created"
+    before = copy.deepcopy(state.plan)
+
+    replacement = {"goal": "Replace", "steps": [
+        {"id": "replacement", "description": "Replacement", "status": "pending"},
+    ]}
+    status, raw = await _create_plan(owner, replacement, [], "duplicate-create")
+    assert status == "error"
+    assert "agent__update_plan" in json.loads(raw)["error"]
+    assert state.plan == before
+
+    status, raw = await _update_plan(owner, {"steps": [
+        {"id": "read", "status": "pending"},
+    ]}, [], "update")
+    assert status == "success"
+    assert json.loads(raw)["status"] == "updated"
+    assert state.plan["steps"][0] == {**before["steps"][0], "status": "pending"}
+    state.begin_task()
+    assert state.plan is None
+    assert (await _create_plan(owner, replacement, [], "next-task"))[0] == "success"
+
+
+@pytest.mark.asyncio
+async def test_create_plan_cannot_complete_step_in_evidence_mutation_batch():
+    state = ProductEvidenceSession()
+    ref = finding(state, status="supported")
+    owner = SimpleNamespace(_evidence_state=state, _evidence_validation_enabled=True)
+    proposal = plan()
+    proposal["steps"][0].update(status="completed", evidence_refs=[ref])
+    status, raw = await _create_plan(owner, proposal, [], "early", allow_completion=False)
+    assert status == "error"
+    assert "separate model response" in json.loads(raw)["error"]
+    assert state.plan is None
+    assert not state.protected_evidence_ids
+    status, raw = await _create_plan(owner, proposal, [], "later")
+    assert status == "success"
+    assert state.protected_evidence_ids == {"fact"}
 
 
 @pytest.mark.parametrize("refs", [[], ["E999"], ["S1"], ["E1", "E1"], [123], "E1"])
@@ -278,7 +340,7 @@ async def test_main_model_receives_structured_plan_repair_feedback():
             self.requests += 1
             if self.requests == 1:
                 return {"role": "assistant", "content": "", "tool_calls": [
-                    tool("bad-plan", "agent__update_plan", {
+                    tool("bad-plan", "agent__create_plan", {
                         "goal": "Check temperature",
                         "steps": [{"id": "read", "status": "in_progress"}],
                     }),
@@ -292,7 +354,7 @@ async def test_main_model_receives_structured_plan_repair_feedback():
                     {"step_index": 0, "step_id": "read", "missing_fields": ["description"]},
                 ]
                 return {"role": "assistant", "content": "", "tool_calls": [
-                    tool("corrected-plan", "agent__update_plan", plan()),
+                    tool("corrected-plan", "agent__create_plan", plan()),
                 ]}
             assert state.plan == plan()
             return {"role": "assistant", "content": "done"}

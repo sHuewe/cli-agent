@@ -37,7 +37,9 @@ def test_short_source_refs_are_stable_and_verified():
     assert refs[0]["records_path"] == "/points"
     assert refs[0]["row_count"] == 20
     assert state.compacted == {"very-long-tool-call-1", "long-call-2"}
-    source_schema = state.tool_definitions()[1]["function"]["parameters"]["properties"]["source_refs"]["items"]
+    definition = next(tool["function"] for tool in state.tool_definitions()
+                      if tool["function"]["name"] == "agent__add_evidence")
+    source_schema = definition["parameters"]["properties"]["source_refs"]["items"]
     assert "enum" not in source_schema
     snapshot = copy.deepcopy(state.snapshot())
     with pytest.raises(EvidenceInputError, match="Unbekannte"):
@@ -188,7 +190,7 @@ def test_server_owned_tool_takes_precedence_even_if_frontend_dict_is_poisoned():
             if self.step == 1:
                 return {"role": "assistant", "content": "", "tool_calls": [
                     {"id": "plan-1", "type": "function", "function": {
-                        "name": "agent__update_plan",
+                        "name": "agent__create_plan",
                         "arguments": {"goal": "X", "steps": [
                             {"id": "s1", "description": "X", "status": "in_progress"}
                         ]},
@@ -200,7 +202,7 @@ def test_server_owned_tool_takes_precedence_even_if_frontend_dict_is_poisoned():
     state = ProductEvidenceSession()
     agent = SimpleNamespace(
         _evidence_state=state, model_client=Model(),
-        _agui_frontend_tools={"agent__update_plan": {"function": {}}},
+        _agui_frontend_tools={"agent__create_plan": {"function": {}}},
         logging_config=LoggingConfig(),
 
         _trace_diagnostic=lambda *a, **k: None,
@@ -303,7 +305,7 @@ def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
             if self.i == 1:
                 return {"role": "assistant", "content": "", "tool_calls": [{
                     "id": "valid-plan", "type": "function", "function": {
-                        "name": "agent__update_plan",
+                        "name": "agent__create_plan",
                         "arguments": {"goal": "test", "steps": [
                             {"id": "read", "description": "Fetch", "status": "in_progress"}
                         ]},
@@ -347,5 +349,8 @@ def test_split_tools_trace_diagnostics_for_success_and_error(tmp_path):
     assert "debug_updates" not in state.snapshot()
     arguments = {c["id"]: c["function"]["arguments"]
                  for m in messages for c in m.get("tool_calls", [])}
-    assert arguments["valid-plan"] == {}
+    from cli_agent.security.tool_arguments import parse_tool_arguments
+    assert parse_tool_arguments(arguments["valid-plan"]) == {"goal": "test", "steps": [
+        {"id": "read", "description": "Fetch", "status": "in_progress"},
+    ]}
     assert "S900" in str(arguments["invalid-evidence"])

@@ -34,7 +34,7 @@ def test_capability_flags_control_tools_and_generated_prompt(tmp_path, evidence,
     agent._server_tools = {"example": [{"function": {"name": "example__history"}}]}
     names = {tool["function"]["name"] for tool in agent._model_tools()}
     prompt = agent._build_system_prompt()
-    for name in ("agent__update_plan", "agent__add_evidence",
+    for name in ("agent__create_plan", "agent__update_plan", "agent__add_evidence",
                  "agent__update_evidence", "agent__remove_evidence"):
         assert (name in names) is evidence
         assert (name in prompt) is evidence
@@ -532,7 +532,7 @@ def test_sub_run_evidence_tools_are_plan_independent() -> None:
     child.register_result("child-call", tool_name="sensor")
     child.evidences["existing"] = dict(parent.evidences["existing"])
     tools = child.tool_definitions()
-    for tool in tools[1:]:
+    for tool in tools:
         assert "plan_step_id" not in tool["function"]["parameters"]["properties"]
     child.add_evidence({"id": "new", "type": "observation",
                         "statement": "Child finding.", "source_refs": ["S1"]})
@@ -541,7 +541,7 @@ def test_sub_run_evidence_tools_are_plan_independent() -> None:
     assert "plan_step_id" not in child.evidences["new"]
     child.register_result("child-call-two", tool_name="sensor")
     assert all("plan_step_id" not in tool["function"]["parameters"]["properties"]
-               for tool in child.tool_definitions()[1:])
+               for tool in child.tool_definitions())
     assert "Sub-runs have no local plan" in SUB_RUN_RULES
 
 

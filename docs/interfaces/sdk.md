@@ -261,6 +261,7 @@ agent = (
             "os__analyze_image",
             "vector__knowledge_search",
             "knowledge_reentry__request_additional_knowledge",
+            "agent__create_plan",
             "agent__update_plan",
             "agent__add_evidence",
             "agent__update_evidence",

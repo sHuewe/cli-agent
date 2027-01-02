@@ -21,7 +21,7 @@ from cli_agent.security.tool_arguments import parse_tool_arguments
 from cli_agent.runtime.agent_tool_calls import process_tool_calls
 from cli_agent.runtime.knowledge_diagnostics import knowledge_stage
 from cli_agent.state.sub_runs import START_SUB_RUN, execute_sub_run
-from cli_agent.state.plan import PLAN_TOOL_NAME, PlanValidationError
+from cli_agent.state.plan import CREATE_PLAN_TOOL_NAME, PLAN_TOOL_NAME, PLAN_TOOL_NAMES, PlanValidationError
 from cli_agent.evidence.capability import (
     ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME, REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME,
 )
@@ -84,12 +84,20 @@ class PhaseRunState:
 # Product-owned handlers remain behind native deferral: their ordering is
 # part of the public batch contract (backend, plan, sub-run, publish, UI).
 async def _update_plan(agent, raw_arguments, messages, call_id, *, allow_completion=True):
+    return await _apply_plan(agent, raw_arguments, operation="update", allow_completion=allow_completion)
+
+
+async def _create_plan(agent, raw_arguments, messages, call_id, *, allow_completion=True):
+    return await _apply_plan(agent, raw_arguments, operation="create", allow_completion=allow_completion)
+
+
+async def _apply_plan(agent, raw_arguments, *, operation, allow_completion):
     evidence = agent._evidence_state
     try:
         args = parse_tool_arguments(raw_arguments)
         return "success", json.dumps(evidence.update_plan(
             args, validation_required=getattr(agent, "_evidence_validation_enabled", False),
-            allow_completion=allow_completion,
+            allow_completion=allow_completion, operation=operation,
         ), ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         details = exc.details if isinstance(exc, PlanValidationError) else {}
@@ -148,13 +156,16 @@ async def _run_internal_effect(agent, call, messages, phase, handler, *, allow_p
     recorder = getattr(agent, "_sdk_tool_argument_recorder", None)
     if recorder is not None:
         recorder(call_id, raw_args)
-    if name == PLAN_TOOL_NAME:
+    if name in PLAN_TOOL_NAMES:
         status, content = await handler(agent, raw_args, messages, call_id, allow_completion=allow_plan_completion)
     else:
         status, content = await handler(agent, raw_args, messages, call_id)
     trace_event(agent, "tool.result", phase=phase, tool=name, call_id=call_id, result=content, status=status)
-    if name == PLAN_TOOL_NAME and (status == "success" or not _bounded_plan_args(raw_args)):
-        # Successful updates are reflected in current plan state.
+    if name in PLAN_TOOL_NAMES and (
+        (name == PLAN_TOOL_NAME and status == "success") or not _bounded_plan_args(raw_args)
+    ):
+        # Successful patches are reflected in current plan state. Keep the
+        # bounded original creation call as a schema-valid example.
         function["arguments"] = {}
     result = {"role": "tool", "tool_call_id": call_id, "content": content}
     record_tool_result(agent, result, name, success=status == "success")
@@ -169,24 +180,31 @@ def _partition_effects(agent, phase, tool_calls, *, internal_handlers=None):
 
     handlers = {}
     if phase in {"main", "sub"} and getattr(agent, "_evidence_state", None) is not None:
+        handlers[CREATE_PLAN_TOOL_NAME] = _create_plan
         handlers[PLAN_TOOL_NAME] = _update_plan
     if phase == "main":
         handlers.update({START_SUB_RUN: _start_sub_run, PUBLISH_TOOL_NAME: _publish_artifact})
     handlers.update(internal_handlers or {})
     frontend_names = (
         set(getattr(agent, "_agui_frontend_tools", {}) or {}) - set(handlers) - {
-            PLAN_TOOL_NAME, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME,
+            *PLAN_TOOL_NAMES, ADD_EVIDENCE_TOOL_NAME, UPDATE_EVIDENCE_TOOL_NAME,
             REMOVE_EVIDENCE_TOOL_NAME, GET_SOURCE_TOOL_NAME, PUBLISH_TOOL_NAME, START_SUB_RUN,
         } if phase == "main" else set()
     )
     internal = {name: [] for name in handlers}
+    plan_calls = []
     backend = []
     frontend = []
     for call in tool_calls:
         function = call["function"]
         name = function["name"]
         if name in handlers:
-            internal[name].append(call)
+            if name in PLAN_TOOL_NAMES:
+                # The two plan operations are order-dependent. Preserve
+                # their relative order while keeping plans before delegation.
+                plan_calls.append((handlers[name], [call]))
+            else:
+                internal[name].append(call)
         elif name in frontend_names:
             raw = function.get("arguments")
             args = parse_tool_arguments(raw)
@@ -196,7 +214,8 @@ def _partition_effects(agent, phase, tool_calls, *, internal_handlers=None):
             ))
         else:
             backend.append(call)
-    return backend, [(handlers[name], calls) for name, calls in internal.items()], frontend
+    return backend, plan_calls + [(handlers[name], calls) for name, calls in internal.items()
+                                  if name not in PLAN_TOOL_NAMES], frontend
 
 
 async def dispatch_batch(agent, *, message, messages, tool_calls, routes,

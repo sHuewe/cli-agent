@@ -130,6 +130,7 @@
   "approval.session": "For session",
   "approval.yes": "Yes",
   "approval.fallback": "Tool approval",
+  "toolNames.agent__create_plan": "Create plan",
   "toolNames.agent__update_plan": "Update plan",
   "toolNames.agent__add_evidence": "Add evidence",
   "toolNames.agent__update_evidence": "Update evidence",

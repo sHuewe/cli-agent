@@ -158,6 +158,7 @@ user configuration or workspace `.cli-agent/project.toml`:
 
 ```toml
 [ui.tools]
+agent__create_plan = false
 agent__update_plan = false
 agent__add_evidence = false
 os__read_file = "Projektdatei lesen"

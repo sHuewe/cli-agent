@@ -1330,6 +1330,7 @@ def test_per_tool_runtime_toggle_filters_model_tools(tmp_path: Path) -> None:
         "demo__read",
         "demo__write",
         "agent__start_sub_run",
+        "agent__create_plan",
         "agent__update_plan",
         "agent__add_evidence",
         "agent__update_evidence",
@@ -1341,6 +1342,7 @@ def test_per_tool_runtime_toggle_filters_model_tools(tmp_path: Path) -> None:
     assert [tool["function"]["name"] for tool in agent._model_tools()] == [
         "demo__read",
         "agent__start_sub_run",
+        "agent__create_plan",
         "agent__update_plan",
         "agent__add_evidence",
         "agent__update_evidence",
@@ -1359,6 +1361,7 @@ def test_per_tool_runtime_toggle_filters_model_tools(tmp_path: Path) -> None:
         "demo__read",
         "demo__write",
         "agent__start_sub_run",
+        "agent__create_plan",
         "agent__update_plan",
         "agent__add_evidence",
         "agent__update_evidence",
@@ -1431,6 +1434,7 @@ def test_evidence_working_memory_guidance_is_in_system_prompt_only_with_tools(
     agent = make_agent(tmp_path)
     prompt = agent._build_system_prompt()
     assert "agent__update_plan" not in prompt
+    assert "agent__create_plan" not in prompt
 
     agent._server_tools = {
         "sensor": [{"type": "function", "function": {
@@ -1441,6 +1445,7 @@ def test_evidence_working_memory_guidance_is_in_system_prompt_only_with_tools(
     agent._active_servers = {"sensor"}
     prompt = agent._build_system_prompt()
     assert "agent__update_plan" in prompt
+    assert "agent__create_plan" in prompt
     assert "agent__add_evidence" in prompt
     assert "agent__update_evidence" in prompt
     assert "S1, S2" in prompt
