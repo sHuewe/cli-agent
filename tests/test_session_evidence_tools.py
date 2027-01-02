@@ -36,7 +36,7 @@ def test_short_source_refs_are_stable_and_verified():
     assert refs[0]["tool_name"] == "energy__history"
     assert refs[0]["records_path"] == "/points"
     assert refs[0]["row_count"] == 20
-    assert state.compacted == {"very-long-tool-call-1", "long-call-2"}
+    assert not state.compacted
     definition = next(tool["function"] for tool in state.tool_definitions()
                       if tool["function"]["name"] == "agent__add_evidence")
     source_schema = definition["parameters"]["properties"]["source_refs"]["items"]

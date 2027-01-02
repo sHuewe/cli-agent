@@ -124,7 +124,7 @@ async def test_sub_run_remaps_child_id_collision_and_restores_coordinator(monkey
     assert parent.evidences[promoted_id]["statement"] == "Child calculation"
     assert "plan_step_id" not in parent.evidences[promoted_id]
     assert parent.evidences[promoted_id]["tool_calls"][0]["call_id"] == "child-call"
-    assert "child-call" in parent.compacted
+    assert "child-call" not in parent.compacted
     assert parent.tool_results["child-call"]["source_ref"] == "S3"
     assert agent._sub_runs[0]["status"] == "completed"
 

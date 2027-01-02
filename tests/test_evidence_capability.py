@@ -119,8 +119,7 @@ async def test_native_sources_validation_projection_and_plan_independence():
         return verdict("supported")
 
     def finish(messages, _):
-        assert any(p.content == {"source_ref": "S1", "status": "success", "compacted": True,
-                                 "evidence_refs": ["E1"], "retrievable": True}
+        assert any(p.content == {"capacity": 5, "source_ref": "S1", "evidence_refs": ["E1"]}
                    for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
         assert "E1" in text(messages)
         return TextPart("done")
@@ -156,8 +155,8 @@ async def test_rejection_technical_retry_and_successful_correction():
 
     def corrected(messages, _):
         assert "Superseded evidence rejection" in text(messages)
-        assert any(p.content == {"source_ref": "S1", "status": "success", "compacted": True,
-                                 "evidence_refs": ["E1"], "retrievable": True}
+        assert any(p.tool_name == "read" and '"evidence_refs": ["E1"]' in p.model_response_str()
+                   and "5" in p.model_response_str()
                    for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
         return TextPart("ok")
 

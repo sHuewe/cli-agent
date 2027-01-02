@@ -70,6 +70,7 @@ prefix does not change user authority. Save derived findings, not persistent
 context already available.
 
 When agent__get_source is offered, compacted_sources lists recoverable results.
+Short source returns stay visible with their current evidence_refs; reuse their data.
 Compacted returns retain their tool calls and show source_ref, compacted=true,
 current evidence_refs and retrievable=true. Retrieve only as needed using the
 original S ref and next_offset for paging.

@@ -88,7 +88,7 @@ async def test_real_product_validator_requests_one_full_ancestor_and_commits():
     owner = SimpleNamespace(_evidence_validation_enabled=True, model_client=Validator())
     answer = await invoke_evidence(owner, state, "add_evidence", args)
     assert len(requests) == 2 and answer["validation_status"] == "supported"
-    assert state.compacted == {"raw", "metadata", "mean"}
+    assert not state.compacted  # validation previews have a separate, smaller size budget
     assert [run["processing_result"]["status"] for run in owner._evidence_validation_runs] == [
         "needs_sources", "supported"]
     assert [run["attempt"] for run in owner._evidence_validation_runs] == [1, 2]
@@ -202,7 +202,7 @@ async def test_native_agent_can_recall_result_and_recompact_recall_without_new_s
     step = 0
 
     def read():
-        return "ORIGINAL DETAILS and further measurements"
+        return "ORIGINAL DETAILS and further measurements " * 130
 
     def request(messages, info):
         nonlocal step

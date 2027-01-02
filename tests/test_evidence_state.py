@@ -33,7 +33,7 @@ def _history():
     ]
 
 
-def test_source_artifacts_are_attached_and_reference_is_auto_compacted():
+def test_source_artifacts_are_attached_and_short_reference_is_retained():
     state = ProductEvidenceSession()
     state.register_result("call-1", tool_name="data__select_data", content="data 1",
                           artifact_metadata={
@@ -56,10 +56,8 @@ def test_source_artifacts_are_attached_and_reference_is_auto_compacted():
     assert calls == saved[2]["tool_calls"]
     returns = {m["tool_call_id"]: m["content"] for m in projection if m["role"] == "tool"}
     assert list(returns) == ["call-1", "call-2"]
-    assert json.loads(returns["call-1"]) == {
-        "source_ref": "S1", "status": "success", "compacted": True,
-        "evidence_refs": ["E1"], "retrievable": True,
-    }
+    assert returns["call-1"] == '[Quelle S1: data__select_data]\n{"evidence_refs": ["E1"]}\ndata 1'
+    assert not state.compacted
     assert "data 2" in returns["call-2"]
     assert sum("evidence state" in str(m.get("content")) for m in projection) == 1
     assert state.model_snapshot()["source_artifacts"] == {
@@ -90,7 +88,7 @@ def test_new_evidence_preserves_only_cited_live_artifacts_without_duplicates():
                         "statement": "Derived data can be exported.",
                         "source_refs": ["S1"]})
 
-    assert state.snapshot()["compacted_tool_call_ids"] == ["data", "plain"]
+    assert state.snapshot()["compacted_tool_call_ids"] == []
     assert state.model_snapshot()["source_artifacts"] == {
         "S1": {"workspace_path": ".cli-agent/mcp-data-x/derived.json",
                "records_path": "/rows",
@@ -123,9 +121,10 @@ def test_expired_evidence_artifacts_are_not_projected_into_next_task():
 
 def test_changed_user_evidence_releases_previously_compacted_source():
     state = ProductEvidenceSession()
-    state.register_result("call-1", tool_name="sensor", content="data 1")
+    state.register_result("call-1", tool_name="sensor", content="data 1" * 1000)
     state.register_result("call-2", tool_name="sensor", content="data 2")
     state.add_evidence(_entry())
+    assert "call-1" in state.compacted
     before = copy.deepcopy(state.evidences)
     state.set_user_evidence(_entry("S2"), create=False)
     state.release_changed_evidence_sources(before)
@@ -230,8 +229,7 @@ def test_internal_evidence_tool_call_retains_arguments_in_main_loop():
     assert len(model.seen) == 2
     returns = {m["tool_call_id"]: m["content"] for m in model.seen[1] if m["role"] == "tool"}
     assert list(returns) == ["old-1", "internal-1"]
-    assert json.loads(returns["old-1"]) == {"source_ref": "S1", "status": "success", "compacted": True,
-                                          "evidence_refs": ["E1"], "retrievable": True}
+    assert returns["old-1"] == '[Quelle S1: sensor]\n{"evidence_refs": ["E1"]}\n100 W'
     assert "fact-1" in str(model.seen[1])
     assert "S1" in str(model.seen[1])
     internal = [
@@ -249,7 +247,7 @@ def test_internal_evidence_tool_call_retains_arguments_in_main_loop():
         and "successfully updated" in m.get("content", "")
         for m in messages
     )
-    assert state.snapshot()["compacted_tool_call_ids"] == ["old-1"]
+    assert state.snapshot()["compacted_tool_call_ids"] == []
 
 
 def test_evidence_is_available_by_default_with_tools(tmp_path):
@@ -310,10 +308,8 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
                 next(c["id"] for m in messages if m.get("role") == "assistant"
                      for c in m.get("tool_calls", [])
                      if c["function"]["name"] == ADD_EVIDENCE_TOOL_NAME)]
-            assert json.loads(returns[self.saw_ids[0]]) == {
-                "source_ref": "S1", "status": "success", "compacted": True,
-                "evidence_refs": ["E1"], "retrievable": True,
-            }
+            assert '"evidence_refs": ["E1"]' in returns[self.saw_ids[0]]
+            assert "100 W" in returns[self.saw_ids[0]]
             assert "reading" in str(messages)
             return {"role": "assistant", "content": "100 W"}
 
@@ -364,7 +360,7 @@ def test_idless_ollama_tool_calls_support_evidence_compaction():
     assert derived_sources[0]["label"] == "reading"
     assert derived_sources[0]["source_ref"] == state.evidence_source_refs["reading"]
     assert derived_sources[0]["source_ref"].startswith("E")
-    assert state.snapshot()["compacted_tool_call_ids"] == model.saw_ids
+    assert state.snapshot()["compacted_tool_call_ids"] == []
     assert messages[1]["tool_calls"][0]["id"] == model.saw_ids[0]
 
 
@@ -458,7 +454,7 @@ def test_evidence_requires_at_least_one_verified_source():
     assert not state.evidences
     assert not state.compacted
     state.add_evidence(_entry())
-    assert state.snapshot()["compacted_tool_call_ids"] == ["known-1"]
+    assert state.snapshot()["compacted_tool_call_ids"] == []
     state.remove_evidence({"evidence_ids": ["e0"]})
     assert state.snapshot()["evidences"] == []
 
@@ -594,7 +590,7 @@ def test_compaction_ids_are_excluded_from_model_projection_but_in_debug_snapshot
     import json
 
     state = ProductEvidenceSession()
-    state.register_result("call-1", tool_name="sensor", content="data 1")
+    state.register_result("call-1", tool_name="sensor", content="data 1" * 1000)
     state.register_result("call-2", tool_name="sensor", content="data 2")
     state.add_evidence(_entry())
 
@@ -603,7 +599,9 @@ def test_compaction_ids_are_excluded_from_model_projection_but_in_debug_snapshot
     assert "compacted_tool_call_ids" not in model_state
     assert state.snapshot()["compacted_tool_call_ids"] == ["call-1"]
 
-    projection = state.project(_history())
+    history = _history()
+    history[3]["content"] = "data 1" * 1000
+    projection = state.project(history)
     note = next(m["content"] for m in projection
                 if "[cli-agent evidence state:" in str(m.get("content")))
     payload = json.loads(note.split("\n", 1)[1])
@@ -648,8 +646,60 @@ def test_current_evidence_projection_does_not_mutate_original_history():
     assert messages == original
 
 
-@pytest.mark.parametrize("content", ["x", "long source " * 1000])
-def test_compacted_response_is_size_independent_and_recallable(content):
+@pytest.mark.parametrize("content", ["x", "x" * 5120, "ä" * 2560])
+def test_short_sources_keep_original_payload_and_evidence_refs(content):
+    state = ProductEvidenceSession()
+    ref = state.register_result("read", tool_name="sensor", content=content)
+    state.add_evidence(_entry(ref))
+    state.sync_evidence_sources()
+    history = [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "read", "type": "function", "function": {"name": "sensor", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "read", "content": content},
+    ]
+    original = copy.deepcopy(history)
+    projected = state.project(history)
+    assert not state.compacted and not state.compacted_source_catalog()
+    assert projected[1]["content"] == '[Quelle S1: sensor]\n{"evidence_refs": ["E1"]}\n' + content
+    assert history == original
+    assert state.get_source_snapshot(ref)["content"] == content
+    with pytest.raises(EvidenceInputError, match="unavailable"):
+        state.recall_source(ref)
+
+
+def test_retained_json_refs_are_current_and_preserve_original_tool_fields():
+    state = ProductEvidenceSession()
+    raw = json.dumps({"workspace_path": "data.json", "columns": ["time", "value"], "value": 21})
+    ref = state.register_result("read", tool_name="sensor", content=raw)
+    history = [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "read", "type": "function", "function": {"name": "sensor", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "read", "content": raw},
+    ]
+    state.add_evidence(_entry(ref))
+    state.sync_evidence_sources()
+    assert json.loads(state.project(history)[1]["content"]) == {
+        **json.loads(raw), "source_ref": "S1", "evidence_refs": ["E1"]}
+    state.update_evidence({"id": "e0", "statement": "Revised result"})
+    state.sync_evidence_sources()
+    assert json.loads(state.project(history)[1]["content"])["evidence_refs"] == ["E2"]
+    state.remove_evidence({"evidence_ids": ["e0"]})
+    state.sync_evidence_sources()
+    assert json.loads(state.project(history)[1]["content"]) == {**json.loads(raw), "source_ref": "S1"}
+    assert state.get_source_snapshot(ref)["content"] == raw
+    assert history[1]["content"] == raw
+
+
+def test_retained_result_does_not_trust_tool_supplied_evidence_refs():
+    from cli_agent.evidence.capability import annotate_source_result
+    payload = {"value": 1, "evidence_refs": ["E999"]}
+    result = json.loads(annotate_source_result(json.dumps(payload), source_ref="S1",
+                                              tool_name="sensor", evidence_refs=["E1"]))
+    assert result == {"result": payload, "source_ref": "S1", "evidence_refs": ["E1"]}
+
+
+@pytest.mark.parametrize("content", ["x" * 5121, "long source " * 1000, "ä" * 2561])
+def test_large_compacted_response_is_recallable(content):
     state = ProductEvidenceSession()
     ref = state.register_result("read", tool_name="sensor__read", content=content)
     state.add_evidence(_entry(ref, "first"))

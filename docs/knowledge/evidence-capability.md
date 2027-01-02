@@ -77,7 +77,13 @@ or knowledge repositories.
   model requests.
 - After storing an accepted finding, cited tool returns and their registered
   transitive ancestor tool returns are compacted in the model-facing
-  projection regardless of the result size. Every original tool call keeps its
+  projection only if the visible tool result exceeds 5 KiB (5,120 UTF-8 bytes).
+  Short returns keep their data and show the current `evidence_refs` (including
+  indirect references via registered lineage). JSON objects retain their fields;
+  if a tool itself returns an `evidence_refs` field, its original object is nested
+  under `result` to distinguish tool data from host-assigned references.
+  Plain text retains its source label and lists linked evidence when present.
+  Every original tool call keeps its
   arguments, ID and chronological position; only the corresponding tool return
   payload is replaced with a JSON object such as
   `{"source_ref":"S1","status":"success","compacted":true,"evidence_refs":["E1"],"retrievable":true}`.

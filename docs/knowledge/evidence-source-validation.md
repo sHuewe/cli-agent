@@ -25,7 +25,9 @@ remain valid whenever the corresponding source is available.
 Use the same `source_refs` field for mixed sources. Do not save raw context
 facts redundantly. Context sources are never compacted; tool results and
 their registered lineage ancestors may be compacted only after a successful
-evidence operation. The original snapshots remain available within their limits. Resource-mode skill
+evidence operation and when their visible tool result exceeds 5 KiB.
+Short results stay visible and show the current evidence references when cited.
+The original snapshots remain available within their limits. Resource-mode skill
 files become S references when read via a tool; metadata-only catalogs are
 not source content. Existing trust levels and skill permissions are unchanged.
 

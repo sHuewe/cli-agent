@@ -1063,11 +1063,9 @@ async def test_frontend_evidence_source_registered_on_resume():
     ])
     assert answer == "done"
     assert agent._evidence_state.tool_results["front-1"]["tool_name"] == "show_view"
-    assert agent._evidence_state.compacted == {"front-1"}
-    assert json.loads(next(m["content"] for m in agent.projection if m.get("tool_call_id") == "front-1")) == {
-        "source_ref": "S1", "status": "success", "compacted": True,
-        "evidence_refs": ["E1"], "retrievable": True,
-    }
+    assert not agent._evidence_state.compacted
+    result = next(m["content"] for m in agent.projection if m.get("tool_call_id") == "front-1")
+    assert '"evidence_refs": ["E1"]' in result and "view opened" in result
     assert "view_open" in str(agent.projection)
 
 

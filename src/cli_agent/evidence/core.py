@@ -16,6 +16,8 @@ from cli_agent.evidence.lineage import LINEAGE_FIELDS, expand_lineage, lineage_m
 
 MAX_SOURCE_CALLS = 1000
 MAX_SOURCE_RECALL_CHARS = 8192
+# Data MCP already bounds ordinary metadata to roughly 5 KB. Do not hide it.
+MAX_UNCOMPACTED_SOURCE_BYTES = 5 * 1024
 MAX_SOURCE_CATALOG_BYTES = 16 * 1024
 MAX_RECALL_CALLS = 2048
 USER_EVIDENCE_STATUS = "user_provided"
@@ -253,27 +255,32 @@ class EvidenceStore:
                 for call_id, source in self.tool_results.items()
                 if call_id in self.compacted and self._source_recallable(call_id)}
 
-    def compacted_result_placeholders(self) -> dict[str, dict[str, Any]]:
+    def current_evidence_refs_by_call(self) -> dict[str, list[str]]:
+        """Current finding versions citing each source, directly or through lineage."""
+        refs: dict[str, list[str]] = {}
+        for evidence_id, record in self.evidences.items():
+            ref = self.evidence_source_refs.get(evidence_id)
+            if ref is None:
+                continue
+            for source in self.lineage_sources(record["tool_calls"]):
+                refs.setdefault(source["call_id"], []).append(ref)
+        return refs
+
+    def compacted_result_placeholders(self, evidence_refs=None) -> dict[str, dict[str, Any]]:
         """Describe recoverable source returns and recalls without changing history."""
         if not self._source_recall_enabled:
             return {}
         catalog = self.compacted_source_catalog()
         by_call = {call_id: source["source_ref"] for call_id, source in self.tool_results.items()
                    if source["source_ref"] in catalog}
-        evidence_refs: dict[str, list[str]] = {call_id: [] for call_id in by_call}
         if not by_call:
             return {}
-        for evidence_id, record in self.evidences.items():
-            ref = self.evidence_source_refs.get(evidence_id)
-            if ref is None:
-                continue
-            for source in self.lineage_sources(record["tool_calls"]):
-                if source["call_id"] in evidence_refs:
-                    evidence_refs[source["call_id"]].append(ref)
+        if evidence_refs is None:
+            evidence_refs = self.current_evidence_refs_by_call()
         placeholders = {}
         for call_id, source_ref in by_call.items():
             placeholder = {"source_ref": source_ref, "status": "success", "compacted": True,
-                           "evidence_refs": evidence_refs[call_id], "retrievable": True}
+                           "evidence_refs": evidence_refs.get(call_id, []), "retrievable": True}
             placeholders[call_id] = placeholder
             for recall_id in self._source_recall_calls.get(call_id, set()) & self.compacted:
                 placeholders[recall_id] = placeholder
@@ -305,6 +312,11 @@ class EvidenceStore:
         for source in self.lineage_sources(sources):
             call_id = source["call_id"]
             if not self._source_recallable(call_id):
+                continue
+            visible_bytes = self.tool_results[call_id].get("visible_result_bytes")
+            if type(visible_bytes) is not int or visible_bytes < 0:
+                visible_bytes = len(self.source_payloads[call_id].encode("utf-8"))
+            if visible_bytes <= MAX_UNCOMPACTED_SOURCE_BYTES:
                 continue
             if call_id not in self.compacted:
                 ref = source["source_ref"]

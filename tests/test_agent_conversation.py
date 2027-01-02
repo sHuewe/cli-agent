@@ -372,10 +372,7 @@ def test_sub_run_snapshot_projects_delegated_evidence_without_mutating_transcrip
     assert calls == original[1]["tool_calls"]
     returns = [message for message in snapshot["messages"] if message.get("role") == "tool"]
     assert [message["tool_call_id"] for message in returns] == ["call-sub"]
-    assert json.loads(returns[0]["content"]) == {
-        "source_ref": "S1", "status": "success", "compacted": True,
-        "evidence_refs": ["E1"], "retrievable": True,
-    }
+    assert returns[0]["content"] == '[Quelle S1: sensor__get_value]\n{"evidence_refs": ["E1"]}\nraw sensor output'
     assert "Measured 100 W." in snapshot["messages"][-1]["content"]
     assert messages == original
 
